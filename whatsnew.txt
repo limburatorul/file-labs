@@ -1,6 +1,28 @@
 # Every release's notes, newest first, shown by What's new (WhatsNewWindow.cs).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 1.0.81 | 2026-12-09 | Lighter on its feet
+File Labs opens folders faster, and looks calmer while it works: the Transfers window was redrawn, and dialogs, Settings and tooltips got the same care.
+**Faster**
+- Opening a folder or switching tabs holds the window up about a third less: a folder of 49 files went from 106–187 ms to **79–113 ms**, System32 from 104 to 65 ms. Each row in Details is now drawn in one piece.
+- A folder with 2,000 subfolders no longer stutters while their sizes come in: a second of stutter is now **70 ms**.
+- In a folder of thousands the filter waits for a pause in your typing, and a search inside files (content:) reads them in pieces and leaves programs and pictures alone.
+- Network drives are no longer asked about folders you have not opened.
+**Transfers, redrawn**
+- The **Transfers** window is easier to read: the speed and the time left on top, as "1 h 8 min left", over a calmer chart, and each copy or move with a tile in its colour, what it does and where to, and one line of figures. The coloured stripe on the left is gone.
+- Pause, Cancel and Dismiss are small round buttons beside the name. Transfers waiting their turn have a section of their own.
+- The file being copied is named under the figures. It was meant to be there all along and never showed.
+**A calmer look**
+- In every dialog each button looks like one, and the answer Enter gives is in your accent colour. In questions it now sits on the right, where Rename and Create already were.
+- **Settings**: a sign beside every page, choices such as row height as one control with the chosen part raised, switches at the right edge.
+- Tooltips are drawn in File Labs' own style, not as Windows' white boxes, and a long one wraps.
+- The sidebar's groups lose their frames in the File Labs and macOS 27 themes; selected rows are a little rounder.
+- **Amber** and **Phosphor** show the age colours again, red for this hour through to grey for years, where they had turned everything one colour.
+**Fixed**
+- File Labs could close by itself in icon views of big folders of photos. The fault had been there since 1.0.15.
+**On Linux too**
+- The Transfers window has the same new look, and gains what it never had there: the total speed, the time left and the chart.
+
 ## 1.0.80 | 2026-11-26 | Your way
 Copies and moves stop opening a window over your files, and File Labs bends to the way you work. Most of this came from your mails: thank you.
 **Transfers out of the way**
