@@ -68,6 +68,7 @@
     <CornerRadius x:Key="r1p5">1.5</CornerRadius>
     <CornerRadius x:Key="r10">10</CornerRadius>
     <CornerRadius x:Key="r12">12</CornerRadius>
+    <CornerRadius x:Key="r13">13</CornerRadius>
     <CornerRadius x:Key="r2">2</CornerRadius>
     <CornerRadius x:Key="r2p5">2.5</CornerRadius>
     <CornerRadius x:Key="r3">3</CornerRadius>
@@ -453,8 +454,9 @@
         <Setter.Value>
           <ControlTemplate TargetType="ProgressBar">
             <Grid>
-              <Border x:Name="PART_Track" Background="{DynamicResource c1AFFFFFF}" CornerRadius="{DynamicResource r2}"/>
-              <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" CornerRadius="{DynamicResource r2}" HorizontalAlignment="Left"/>
+              <!-- r3: round ends for a bar up to 6 px thick (a thinner one is rounded as far as it can be, as before) -->
+              <Border x:Name="PART_Track" Background="{DynamicResource c1AFFFFFF}" CornerRadius="{DynamicResource r3}"/>
+              <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" CornerRadius="{DynamicResource r3}" HorizontalAlignment="Left"/>
             </Grid>
           </ControlTemplate>
         </Setter.Value>

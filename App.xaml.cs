@@ -886,6 +886,12 @@ public partial class App : Application
                 Check(topRow.DesiredSize.Width == 1500 && topRow.DesiredSize.Height >= 16, "drawn rows: as wide as the columns, " + topRow.DesiredSize);
             }
 
+            // 1.0.81 the Transfers window says counts and time the way they are said
+            Check(Job.Files(1) == "1 file" && Job.Files(63181) == $"{63181:N0} files", "transfers: 1 file, many files");
+            Check(Job.Left(20) == "under a minute left" && Job.Left(double.NaN) == "under a minute left" && Job.Left(60) == "1 min left" && Job.Left(61) == "2 min left"
+                  && Job.Left(3600) == "1 h left" && Job.Left(4100) == "1 h 9 min left" && Job.Left(double.PositiveInfinity) == "more than 100 h left",
+                  $"transfers: time to go, {Job.Left(61)} / {Job.Left(4100)}");
+
             Console.WriteLine("selftest: all passed");
             return 0;
         }

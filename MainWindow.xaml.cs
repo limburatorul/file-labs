@@ -1331,12 +1331,14 @@ public partial class MainWindow : Window
     }
 
     // ---- the Transfers window: every copy and move, apart from the panes (under them it took the files' room) ----
-    // On top the total speed and a chart as wide as the window, each running job a band in its own colour; under it the
-    // jobs in three sections, what needs you first, then what runs, then what is done (each card edged in its colour).
+    // On top the total speed with the time to go beside it, and a chart as wide as the cards, each running job a band in
+    // its own colour (the colour of its card's bar); under it the jobs in sections, what needs you first, then what runs,
+    // what waits its turn, and what is done. One margin all the way down, so every left edge is the same edge.
     Window transfersWindow;
     readonly HashSet<Job> askedForward = new(); // a job's conflicts bring the window forward once
     TotalChart totalChart;
-    TextBlock totalSpeed, totalLegend;
+    TextBlock totalSpeed, totalLeft;
+    ItemsControl jobList;
     FrameworkElement transfersTop;
     System.Windows.Data.ListCollectionView jobView;
     readonly Dictionary<Job, int> shownState = new();
@@ -1350,25 +1352,34 @@ public partial class MainWindow : Window
             jobView = new System.Windows.Data.ListCollectionView(jobs);
             jobView.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(Job.StateGroup)));
             jobView.SortDescriptions.Add(new System.ComponentModel.SortDescription(nameof(Job.StateOrder), System.ComponentModel.ListSortDirection.Ascending));
-            jobView.SortDescriptions.Add(new System.ComponentModel.SortDescription(nameof(Job.Seq), System.ComponentModel.ListSortDirection.Descending));
-            var list = new ItemsControl { ItemTemplate = (DataTemplate)FindResource("JobCard"), ItemsSource = jobView };
+            jobView.SortDescriptions.Add(new System.ComponentModel.SortDescription(nameof(Job.SeqOrder), System.ComponentModel.ListSortDirection.Ascending));
+            const double edge = 20; // the one margin: the speed, the chart, the section names and the cards all start on it
+            var list = jobList = new ItemsControl { ItemTemplate = (DataTemplate)FindResource("JobCard"), ItemsSource = jobView };
+            // a section's name, shown once there is more than one section: over a single card "Running" says nothing new
             var header = new FrameworkElementFactory(typeof(TextBlock));
             header.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Name"));
-            header.SetValue(TextBlock.ForegroundProperty, FindResource("Muted"));
-            header.SetValue(MarginProperty, new Thickness(2, 6, 0, 6));
+            header.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Tag") { Source = list, Converter = (System.Windows.Data.IValueConverter)FindResource("Vis") });
+            header.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            header.SetValue(TextBlock.FontSizeProperty, 11.0);
+            header.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
+            header.SetValue(MarginProperty, new Thickness(0, 4, 0, 8));
             list.GroupStyle.Add(new GroupStyle { HeaderTemplate = new DataTemplate { VisualTree = header } });
 
-            totalSpeed = new TextBlock { FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new(0, 0, 12, 0) };
-            totalLegend = new TextBlock { Foreground = (Brush)FindResource("Muted"), VerticalAlignment = VerticalAlignment.Bottom, Margin = new(0, 0, 0, 5), TextTrimming = TextTrimming.CharacterEllipsis };
-            var top = new DockPanel { Margin = new(14, 12, 14, 0) };
-            DockPanel.SetDock(totalSpeed, Dock.Left);
-            top.Children.Add(totalSpeed); top.Children.Add(totalLegend);
-            totalChart = new TotalChart { Height = 110, Margin = new(6, 6, 14, 4) }; // as wide as the window, whatever its size
+            // the speed is the one big thing here; its digits are all one width, so the number does not shiver as it changes
+            totalSpeed = new TextBlock { FontSize = 28, FontWeight = FontWeights.SemiBold };
+            totalSpeed.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+            totalLeft = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Bottom, Margin = new(12, 0, 0, 5) };
+            totalLeft.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            totalLeft.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+            var top = new DockPanel { Margin = new(edge, 16, edge, 0), LastChildFill = false };
+            DockPanel.SetDock(totalSpeed, Dock.Left); DockPanel.SetDock(totalLeft, Dock.Right);
+            top.Children.Add(totalSpeed); top.Children.Add(totalLeft);
+            totalChart = new TotalChart { Height = 104, Margin = new(edge, 10, edge, 0) }; // as wide as the cards, whatever the window's size
 
             var root = new DockPanel { Background = Tint() };
             DockPanel.SetDock(top, Dock.Top); DockPanel.SetDock(totalChart, Dock.Top);
             root.Children.Add(top); root.Children.Add(totalChart);
-            root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list, Padding = new(14, 6, 14, 8) });
+            root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list, Padding = new(edge, 14, edge, 8) });
             transfersTop = top;
             var w = transfersWindow = new Window
             {
@@ -1404,14 +1415,12 @@ public partial class MainWindow : Window
         bool busy = jobs.Any(j => j.Active);
         transfersTop.Visibility = busy || jobs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         totalChart.Visibility = busy && totalChart.HasData ? Visibility.Visible : Visibility.Collapsed;
-        totalSpeed.Text = jobs.Count == 0 ? "No transfers yet" : running.Count > 0 ? $"{Fmt((long)total)}/s" : jobs.Any(j => j.HasConflicts) ? "Waiting for you" : jobs.Any(j => j.Active) ? "Waiting" : "Done";
-        totalLegend.Inlines.Clear();
-        foreach (var j in running)
-        {
-            if (totalLegend.Inlines.Count > 0) totalLegend.Inlines.Add(new System.Windows.Documents.Run("   "));
-            totalLegend.Inlines.Add(new System.Windows.Documents.Run("■ ") { Foreground = j.Hue });
-            totalLegend.Inlines.Add(new System.Windows.Documents.Run($"{j.Where} {Fmt((long)j.Rate)}/s"));
-        }
+        totalSpeed.Text = jobs.Count == 0 ? "No transfers yet" : running.Count > 0 && running.All(j => j.Paused) ? "Paused" : running.Count > 0 ? $"{Fmt((long)total)}/s" : jobs.Any(j => j.HasConflicts) ? "Waiting for you" : jobs.Any(j => j.Active) ? "Waiting" : "Done";
+        // the time to go for everything counted so far; whose band is whose needs no legend, a card's bar has its band's colour
+        totalLeft.Text = total > 0 ? Job.Left(jobs.Sum(j => j.Remaining) / total) : "";
+        // one job running: the top is that job's speed and time, and its card leaves them out (under the panes there is no top)
+        foreach (var j in jobs) j.Lone = running.Count == 1 && j.Copying && Settings.TransfersShow != "bottom";
+        jobList.Tag = jobs.Select(j => j.StateOrder).Distinct().Count() > 1;
         bool moved = false;
         foreach (var j in jobs) if (!shownState.TryGetValue(j, out var was) || was != j.StateOrder) { shownState[j] = j.StateOrder; moved = true; }
         if (moved) jobView.Refresh();

@@ -121,29 +121,51 @@ public class TotalChart : FrameworkElement
     public void Clear() { samples.Clear(); peak = 0; InvalidateVisual(); }
     public bool HasData => samples.Count >= 2;
 
-    const double PadL = 58, PadR = 6, PadT = 6, PadB = 16;
+    const double PadT = 14, PadB = 18; // room for the top line's speed above it, and for "90 s ago … now" below
+
+    /// A sample's speeds evened out over the last 0.8 s: ten readings a second drew a saw's edge, not a speed.
+    double[] Smooth(Job job)
+    {
+        var smooth = new double[samples.Count];
+        double sum = 0;
+        for (int i = 0; i < samples.Count; i++)
+        {
+            sum += samples[i].rates.GetValueOrDefault(job);
+            if (i >= 8) sum -= samples[i - 8].rates.GetValueOrDefault(job);
+            smooth[i] = sum / Math.Min(i + 1, 8);
+        }
+        return smooth;
+    }
 
     protected override void OnRender(DrawingContext dc)
     {
-        double w = ActualWidth, h = ActualHeight, floor = h - PadB, right = w - PadR;
-        if (samples.Count < 2 || w < PadL + 20) return;
+        double w = ActualWidth, h = ActualHeight, floor = h - PadB;
+        if (samples.Count < 2 || w < 80) return;
         double ceiling = SpeedChart.NiceCeiling(peak), dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        foreach (var frac in new[] { 0.0, 0.5, 1.0 })
+        // the theme's own quiet colours: the lines and the small print are there to be read when wanted, not seen first
+        var quiet = TryFindResource("Muted") as Brush ?? Brushes.Gray;
+        var hair = new Pen(TryFindResource("c1AFFFFFF") as Brush ?? quiet, 1);
+        var face = new Typeface(System.Windows.Controls.TextBlock.GetFontFamily(this), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        void Say(string text, double x, double y, bool alignRight = false)
         {
-            double y = Math.Round(PadT + (floor - PadT) * frac) + 0.5;
-            dc.DrawLine(SpeedChart.Grid, new Point(PadL, y), new Point(w, y));
-            SpeedChart.Label(dc, frac == 1 ? "0" : SpeedChart.AxisSpeed(ceiling * (1 - frac)), PadL - 8, y - 7, dpi, alignRight: true);
+            var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, 10.5, quiet, dpi);
+            dc.DrawText(ft, new Point(alignRight ? x - ft.Width : x, y));
         }
+        double Line(double frac) => Math.Round(PadT + (floor - PadT) * frac) + 0.5;
+        foreach (var frac in new[] { 0.0, 0.5, 1.0 }) dc.DrawLine(hair, new Point(0, Line(frac)), new Point(w, Line(frac)));
+
         double first = samples[0].at, span = Math.Max(1, samples[^1].at - first);
-        double X(int i) => PadL + (samples[i].at - first) / span * (right - PadL);
+        double right = w - 4; // the newest point, with room for its dot
+        double X(int i) => (samples[i].at - first) / span * right;
         double Y(double v) => PadT + (floor - PadT) * (1 - Math.Min(1, v / ceiling));
         // bottom to top in the order they started, so a band never jumps from one place to another
         var jobs = samples.SelectMany(s => s.rates.Keys).Distinct().OrderBy(j => j.Seq).ToList();
         var below = new double[samples.Count];
         foreach (var job in jobs)
         {
+            var rate = Smooth(job);
             var top = new double[samples.Count];
-            for (int i = 0; i < samples.Count; i++) top[i] = below[i] + samples[i].rates.GetValueOrDefault(job);
+            for (int i = 0; i < samples.Count; i++) top[i] = below[i] + rate[i];
             var band = new StreamGeometry();
             var edge = new StreamGeometry();
             using (var b = band.Open())
@@ -156,12 +178,20 @@ public class TotalChart : FrameworkElement
             }
             band.Freeze(); edge.Freeze();
             var c = ((SolidColorBrush)job.Hue).Color;
-            dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(0x55, c.R, c.G, c.B)), null, band);
-            dc.DrawGeometry(null, new Pen(job.Hue, 1.5) { LineJoin = PenLineJoin.Round }, edge);
+            // fuller under its line, thinning downwards: the line is the reading, the fill only says whose it is
+            var fill = new LinearGradientBrush(Color.FromArgb(0x66, c.R, c.G, c.B), Color.FromArgb(0x1A, c.R, c.G, c.B), 90);
+            fill.Freeze();
+            dc.DrawGeometry(fill, null, band);
+            dc.DrawGeometry(null, new Pen(job.Hue, 1.75) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, edge);
+            // where it is now: a dot on the end of a job still running
+            if (samples[^1].rates.ContainsKey(job)) dc.DrawEllipse(job.Hue, null, new Point(right, Y(top[^1])), 3, 3);
             below = top;
         }
+        // the scale, on top of the bands so it reads over them: each line's speed just above it
+        Say(SpeedChart.AxisSpeed(ceiling), 0, Line(0) - 14);
+        Say(SpeedChart.AxisSpeed(ceiling / 2), 0, Line(0.5) - 14);
         double seconds = span / 1000;
-        if (seconds >= 1) SpeedChart.Label(dc, $"{Math.Round(seconds)}s ago", PadL, h - 13, dpi);
-        SpeedChart.Label(dc, "now", right, h - 13, dpi, alignRight: true);
+        if (seconds >= 1) Say($"{Math.Round(seconds)} s ago", 0, floor + 4);
+        Say("now", w, floor + 4, alignRight: true);
     }
 }

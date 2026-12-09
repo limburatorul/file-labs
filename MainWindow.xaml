@@ -70,29 +70,57 @@
       <Setter Property="CornerRadius" Value="{DynamicResource r10}"/>
       <Setter Property="Padding" Value="12,9,14,9"/>
     </Style>
-    <!-- the transfer window's buttons: big, filled and labelled, so they are found at a glance; Tag="on" is the
-         accent one (the default answer) -->
+    <!-- the transfer window's buttons: filled and labelled, so they are found at a glance, and quiet (no outline) so
+         the job's name and its bar stay first; Tag="on" is the accent one (the default answer). A press shows at once:
+         the button gives a little under the pointer. -->
     <Style x:Key="JobAction" TargetType="Button">
       <Setter Property="Foreground" Value="{DynamicResource cF0FFFFFF}"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontSize" Value="12"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,8,0"/>
-      <Setter Property="Padding" Value="14,7"/>
-      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Padding" Value="12,0"/>
+      <Setter Property="MinHeight" Value="28"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Bd" Background="{DynamicResource c1FFFFFFF}" BorderBrush="{DynamicResource e26FFFFFF}" BorderThickness="1" CornerRadius="{DynamicResource r7}" Padding="{TemplateBinding Padding}" MinHeight="{TemplateBinding MinHeight}">
+            <Border x:Name="Bd" Background="{DynamicResource c14FFFFFF}" CornerRadius="{DynamicResource r8}" Padding="{TemplateBinding Padding}" MinHeight="{TemplateBinding MinHeight}"
+                    RenderTransformOrigin="0.5,0.5">
               <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource c33FFFFFF}"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource c1FFFFFFF}"/></Trigger>
               <Trigger Property="Tag" Value="on">
                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSelect}"/>
-                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}"/>
                 <Setter Property="Foreground" Value="{DynamicResource AccentSelectText}"/>
               </Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.8"/></Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.8"/>
+                <Setter TargetName="Bd" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value></Setter>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- pause, cancel, dismiss: a small round button with a sign, beside the job's name as in Finder's copy window.
+         Each says what it is in a tooltip and to a screen reader. -->
+    <Style x:Key="JobRound" TargetType="Button" BasedOn="{StaticResource JobAction}">
+      <Setter Property="Width" Value="26"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="{DynamicResource c14FFFFFF}" CornerRadius="{DynamicResource r13}" RenderTransformOrigin="0.5,0.5">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource c33FFFFFF}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.8"/>
+                <Setter TargetName="Bd" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.94" ScaleY="0.94"/></Setter.Value></Setter>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -100,70 +128,72 @@
     </Style>
     <!-- the conflict choices: four equal buttons on one row, text only, smaller than the job's own buttons -->
     <Style x:Key="JobChoice" TargetType="Button" BasedOn="{StaticResource JobAction}">
-      <Setter Property="Padding" Value="8,4"/>
-      <Setter Property="MinHeight" Value="28"/>
-      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="8,0"/>
       <Setter Property="HorizontalContentAlignment" Value="Center"/>
-      <Setter Property="Margin" Value="0,0,6,0"/>
     </Style>
-    <!-- One Ferry job in the Transfers window: a band of its colour on the left (the same colour as its part of the
-         chart above), progress, figures, and what it needs from you -->
+    <!-- One Ferry job in the Transfers window, after Finder's copy window. On the left a tile in the job's colour (the
+         colour of its band in the chart above) with a sign for what it is doing. Beside it, top to bottom in the order
+         it is read: what and where, with its buttons at the end of that line; its bar, where there is progress to
+         show; the figures, how much on the left, how far and how long on the right; the file in hand. -->
     <DataTemplate x:Key="JobCard">
       <!-- a new transfer slides up into place (Motion.Enter, off with reduced motion) -->
-      <Border Background="{DynamicResource c0DFFFFFF}" BorderBrush="{Binding Hue}" BorderThickness="3,0,0,0" CornerRadius="{DynamicResource r4_10_10_4}" Margin="0,0,0,8" Loaded="JobCard_Loaded">
-        <Border BorderBrush="{DynamicResource e16FFFFFF}" BorderThickness="0,1,1,1" CornerRadius="{DynamicResource r0_10_10_0}" Padding="12,10">
-        <StackPanel>
-          <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="{Binding PercentText}" FontSize="13" Typography.NumeralAlignment="Tabular" Margin="12,0,0,0"/>
-            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
-          </DockPanel>
-          <ProgressBar Value="{Binding Fraction, Mode=OneWay}" Foreground="{Binding Hue}" Height="6" Margin="0,8,0,6"/>
-          <DockPanel Visibility="{Binding Copying, Converter={StaticResource Vis}}" Margin="0,0,0,4">
-            <ProgressBar DockPanel.Dock="Right" Width="100" Height="3" Value="{Binding CurrentFraction, Mode=OneWay}" Foreground="{DynamicResource cFF8A97AA}" Margin="10,0,0,0"/>
-            <TextBlock Text="{Binding Current}" Foreground="{DynamicResource cFF8A97AA}" FontSize="11" TextTrimming="CharacterEllipsis"/>
-          </DockPanel>
-          <TextBlock Text="{Binding ErrorSummary}" ToolTip="{Binding ErrorDetail}" Foreground="{DynamicResource cFFF87171}" FontSize="11" Margin="0,0,0,4"
-                     Visibility="{Binding HasErrors, Converter={StaticResource Vis}}"/>
-          <!-- figures on the left, its buttons on the right -->
-          <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-              <Button Style="{StaticResource JobAction}" Visibility="{Binding Copying, Converter={StaticResource Vis}}" Click="JobPause_Click">
-                <TextBlock><Run FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="{Binding PauseGlyph, Mode=OneWay}"/>  <Run Text="{Binding PauseText, Mode=OneWay}"/></TextBlock></Button>
-              <Button Style="{StaticResource JobAction}" Margin="0" Visibility="{Binding Active, Converter={StaticResource Vis}}" Click="JobCancel_Click">
-                <TextBlock><Run FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE711;"/>  Cancel</TextBlock></Button>
-              <Button Style="{StaticResource JobAction}" Visibility="{Binding CanUndo, Converter={StaticResource Vis}}" Click="JobUndo_Click"
-                      ToolTip="Take back what this transfer did, also when it was cancelled or stopped halfway">
-                <TextBlock><Run FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7A7;"/>  Undo</TextBlock></Button>
-              <Button Style="{StaticResource JobAction}" Margin="0" Visibility="{Binding Finished, Converter={StaticResource Vis}}" Click="JobDismiss_Click">
-                <TextBlock><Run FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE73E;"/>  Dismiss</TextBlock></Button>
-            </StackPanel>
-            <TextBlock Text="{Binding Stats}" Foreground="{DynamicResource cFF8A97AA}" FontSize="11" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-          </DockPanel>
+      <Border Background="{DynamicResource c0DFFFFFF}" BorderBrush="{DynamicResource e16FFFFFF}" BorderThickness="1" CornerRadius="{DynamicResource r10}" Padding="14,12" Margin="0,0,0,10" Loaded="JobCard_Loaded">
+        <DockPanel>
+          <Border DockPanel.Dock="Left" Width="32" Height="32" CornerRadius="{DynamicResource r8}" Background="{Binding HueSoft}" Margin="0,1,12,0" VerticalAlignment="Top">
+            <TextBlock Text="{Binding Glyph}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Foreground="{Binding Hue}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel>
+            <DockPanel MinHeight="34">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,-6,0">
+                <Button Style="{StaticResource JobAction}" Visibility="{Binding CanUndo, Converter={StaticResource Vis}}" Click="JobUndo_Click" Content="Undo"
+                        ToolTip="Take back what this transfer did, also when it was cancelled or stopped halfway"/>
+                <Button Style="{StaticResource JobRound}" Visibility="{Binding Copying, Converter={StaticResource Vis}}" Click="JobPause_Click" Content="{Binding PauseGlyph, Mode=OneWay}"
+                        ToolTip="{Binding PauseText, Mode=OneWay}" AutomationProperties.Name="{Binding PauseText, Mode=OneWay}"/>
+                <Button Style="{StaticResource JobRound}" Visibility="{Binding Active, Converter={StaticResource Vis}}" Click="JobCancel_Click" Content="&#xE711;"
+                        ToolTip="Cancel" AutomationProperties.Name="Cancel"/>
+                <Button Style="{StaticResource JobRound}" Visibility="{Binding Finished, Converter={StaticResource Vis}}" Click="JobDismiss_Click" Content="&#xE711;"
+                        ToolTip="Dismiss" AutomationProperties.Name="Dismiss"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" Typography.NumeralAlignment="Tabular"/>
+                <TextBlock Text="{Binding Target}" ToolTip="{Binding Destination}" Foreground="{DynamicResource Muted}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DockPanel>
+            <ProgressBar Value="{Binding Fraction, Mode=OneWay}" Foreground="{Binding Hue}" Height="6" Margin="0,10,0,0" Visibility="{Binding ShowBar, Converter={StaticResource Vis}}"/>
+            <DockPanel Margin="0,8,0,0" Visibility="{Binding HasFigures, Converter={StaticResource Vis}}">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding Pace}" Foreground="{DynamicResource Muted}" Typography.NumeralAlignment="Tabular" Margin="12,0,0,0"/>
+              <TextBlock Text="{Binding Amount}" Foreground="{DynamicResource Muted}" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+            <!-- the file being copied now -->
+            <TextBlock Text="{Binding Current}" Foreground="{DynamicResource Muted}" FontSize="11" Opacity="0.75" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
+                       Visibility="{Binding Copying, Converter={StaticResource Vis}}"/>
+            <TextBlock Text="{Binding ErrorSummary}" ToolTip="{Binding ErrorDetail}" Foreground="{DynamicResource cFFF87171}" FontSize="11" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"
+                       Visibility="{Binding HasErrors, Converter={StaticResource Vis}}"/>
 
-          <StackPanel Visibility="{Binding HasConflicts, Converter={StaticResource Vis}}" Margin="0,10,0,0">
-            <TextBlock Text="{Binding ConflictTitle}" Foreground="{DynamicResource cFFFFD23F}" FontWeight="SemiBold"/>
-            <ItemsControl ItemsSource="{Binding Conflicts}" MaxHeight="96" Margin="0,4,0,8">
-              <ItemsControl.Template>
-                <ControlTemplate><ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer></ControlTemplate>
-              </ItemsControl.Template>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <DockPanel Margin="0,1">
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="{DynamicResource cFF8A97AA}" FontSize="11" Typography.NumeralAlignment="Tabular"/>
-                    <TextBlock Text="{Binding Name}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
-                  </DockPanel>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <UniformGrid Rows="1" Margin="0,0,-6,0">
-              <Button Style="{StaticResource JobChoice}" Tag="on" Click="JobResolve_Click" CommandParameter="Rename" Content="Keep both"/>
-              <Button Style="{StaticResource JobChoice}" Click="JobResolve_Click" CommandParameter="Newer" Content="Replace if newer"/>
-              <Button Style="{StaticResource JobChoice}" Click="JobResolve_Click" CommandParameter="Overwrite" Content="Replace"/>
-              <Button Style="{StaticResource JobChoice}" Click="JobResolve_Click" CommandParameter="Skip" Content="Skip"/>
-            </UniformGrid>
+            <StackPanel Visibility="{Binding HasConflicts, Converter={StaticResource Vis}}" Margin="0,10,0,2">
+              <TextBlock Text="{Binding ConflictTitle}" Foreground="{DynamicResource cFFFFD23F}" FontWeight="SemiBold"/>
+              <ItemsControl ItemsSource="{Binding Conflicts}" MaxHeight="96" Margin="0,6,0,10">
+                <ItemsControl.Template>
+                  <ControlTemplate><ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer></ControlTemplate>
+                </ItemsControl.Template>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <DockPanel Margin="0,1">
+                      <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="{DynamicResource Muted}" FontSize="11" Typography.NumeralAlignment="Tabular"/>
+                      <TextBlock Text="{Binding Name}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
+                    </DockPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <UniformGrid Rows="1" Margin="0,0,-6,0">
+                <Button Style="{StaticResource JobChoice}" Tag="on" Click="JobResolve_Click" CommandParameter="Rename" Content="Keep both"/>
+                <Button Style="{StaticResource JobChoice}" Click="JobResolve_Click" CommandParameter="Newer" Content="Replace if newer"/>
+                <Button Style="{StaticResource JobChoice}" Click="JobResolve_Click" CommandParameter="Overwrite" Content="Replace"/>
+                <Button Style="{StaticResource JobChoice}" Click="JobResolve_Click" CommandParameter="Skip" Content="Skip"/>
+              </UniformGrid>
+            </StackPanel>
           </StackPanel>
-        </StackPanel>
-        </Border>
+        </DockPanel>
       </Border>
     </DataTemplate>
 

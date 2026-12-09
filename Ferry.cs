@@ -40,7 +40,7 @@ public class Job : INotifyPropertyChanged
     public Phase Phase { get; internal set; }
     public long TotalBytes, DoneBytes, CurrentSize, CurrentDone;
     public int TotalFiles, DoneFiles, FailedFiles, SkippedFiles; // what was planned, what arrived, what didn't (an error), what was left (a conflict's Skip)
-    public string Current = "";
+    public string Current { get; set; } = ""; // a property: the card shows it, and a binding cannot read a field
     public List<Conflict> Conflicts { get; internal set; } = new();
     public bool Merged { get; internal set; } // a folder went into a folder of the same name that was already there
     public readonly Dictionary<string, string> Duplicates = new(StringComparer.OrdinalIgnoreCase); // source → its "- Copy" beside it, which Undo removes
@@ -121,42 +121,55 @@ public class Job : INotifyPropertyChanged
     // ---- view ----
     public event PropertyChangedEventHandler PropertyChanged;
     public void Refresh() => PropertyChanged?.Invoke(this, new(null));
-    /// Only the two bars, every frame: the text and the chart change ten times a second (Refresh).
-    public void RefreshBars()
-    {
-        PropertyChanged?.Invoke(this, new(nameof(Fraction)));
-        PropertyChanged?.Invoke(this, new(nameof(CurrentFraction)));
-    }
+    /// Only the bar, every frame: the text and the chart change ten times a second (Refresh).
+    public void RefreshBars() => PropertyChanged?.Invoke(this, new(nameof(Fraction)));
 
     string Verb => IsMove ? "Moving" : "Copying";
     // What really happened: a job with failed or skipped files says so in its title, not "Moved 5000" for 4,990.
     string Outcome => (FailedFiles > 0 ? $" · {FailedFiles} failed" : "") + (SkippedFiles > 0 ? $" · {SkippedFiles} skipped" : "");
+    // The card's two lines: what is happening to how many, then where. Counts read as counts ("63,181 files", "1 file").
+    internal static string Files(long n) => n == 1 ? "1 file" : $"{n:N0} files";
+    static string Items(long n) => n == 1 ? "1 item" : $"{n:N0} items";
     public string Title => Phase switch
     {
-        Phase.Done when FailedFiles > 0 || SkippedFiles > 0 => $"{(IsMove ? "Moved" : "Copied")} {DoneFiles} of {TotalFiles + SkippedFiles} file(s) to {Destination}{Outcome}",
-        Phase.Done => $"{(IsMove ? "Moved" : "Copied")} {TotalFiles} file(s) to {Destination}",
-        Phase.Cancelled => $"Cancelled — {DoneFiles} of {TotalFiles + SkippedFiles} file(s) to {Destination}{Outcome}",
-        Phase.Scanning => $"Scanning {Sources.Count} item(s)…",
-        Phase.Verifying => $"Verifying {TotalFiles} file(s) in {Destination}",
-        _ => $"{Verb} {TotalFiles} file(s) to {Destination}",
-    } + (Paused ? "  (paused)" : "");
+        Phase.Done when FailedFiles > 0 || SkippedFiles > 0 => $"{(IsMove ? "Moved" : "Copied")} {DoneFiles:N0} of {Files(TotalFiles + SkippedFiles)}{Outcome}",
+        Phase.Done => $"{(IsMove ? "Moved" : "Copied")} {Files(TotalFiles)}",
+        Phase.Cancelled => $"Cancelled after {DoneFiles:N0} of {Files(TotalFiles + SkippedFiles)}{Outcome}",
+        Phase.Queued => $"Waiting to {(IsMove ? "move" : "copy")} {Items(Sources.Count)}",
+        Phase.Scanning => $"Scanning {Items(Sources.Count)}…",
+        Phase.Verifying => $"Verifying {Files(TotalFiles)}",
+        _ => $"{Verb} {Files(TotalFiles)}",
+    } + (Paused ? " · paused" : "");
+    public string Target => (Phase == Phase.Verifying ? "in " : "to ") + Destination;
     public double Fraction => TotalBytes > 0 ? (double)DoneBytes / TotalBytes : Phase == Phase.Done ? 1 : 0;
-    public double CurrentFraction => CurrentSize > 0 ? (double)CurrentDone / CurrentSize : 0;
-    public string Stats
+    // Under the bar: how much on the left, how far, how fast and how long on the right. Nothing before the job has been
+    // counted (waiting, scanning); a finished one keeps only what it moved.
+    public string Amount => Phase switch
     {
-        get
-        {
-            var s = $"{DoneFiles}/{TotalFiles} files · {MainWindow.Fmt(DoneBytes)} of {MainWindow.Fmt(TotalBytes)}";
-            if (Copying && rate > 0)
-                s += $" · {MainWindow.Fmt((long)rate)}/s · {TimeSpan.FromSeconds((TotalBytes - DoneBytes) / rate):hh\\:mm\\:ss} left";
-            return s;
-        }
+        Phase.Queued or Phase.Scanning => "",
+        Phase.Conflicts => $"{MainWindow.Fmt(TotalBytes)} · {Files(TotalFiles)}",
+        Phase.Done => $"{MainWindow.Fmt(DoneBytes)} · {Files(DoneFiles)}",
+        _ => $"{MainWindow.Fmt(DoneBytes)} of {MainWindow.Fmt(TotalBytes)} · {DoneFiles:N0} of {Files(TotalFiles)}",
+    };
+    public bool HasFigures => Amount != "";
+    public string Pace => !Copying ? "" : Lone || rate <= 0 ? PercentText : $"{PercentText} · {MainWindow.Fmt((long)rate)}/s · {Left((TotalBytes - DoneBytes) / rate)}";
+    /// The only job running, in the Transfers window: the window's top already says its speed and its time to go in big
+    /// letters, so the card does not say them again (MainWindow.UpdateTransfers).
+    public bool Lone { get; set; }
+    /// Time to go, the way it is said: "under a minute left", "8 min left", "1 h 8 min left".
+    internal static string Left(double seconds)
+    {
+        if (!(seconds >= 60)) return "under a minute left";
+        if (seconds > 360000) return "more than 100 h left"; // a transfer that has all but stopped
+        long m = (long)Math.Ceiling(seconds / 60);
+        return m < 60 ? $"{m} min left" : m % 60 == 0 ? $"{m / 60} h left" : $"{m / 60} h {m % 60} min left";
     }
+    public long Remaining => Active ? Math.Max(0, TotalBytes - DoneBytes) : 0;
     public bool Active => Phase is Phase.Queued or Phase.Scanning or Phase.Copying or Phase.Verifying or Phase.Conflicts;
     public bool Finished => !Active;
     public bool Copying => Phase is Phase.Copying or Phase.Verifying;
     public bool HasConflicts => Phase == Phase.Conflicts;
-    public string ConflictTitle => $"{Conflicts.Count} file(s) already exist in the destination";
+    public string ConflictTitle => Conflicts.Count == 1 ? "1 file already exists in the destination" : $"{Conflicts.Count:N0} files already exist in the destination";
     public bool HasErrors => Errors.Count > 0 || Notes.Count > 0;
     // the first error itself, not only how many: "1 error(s)" beside a note read as if the note were the error
     public string ErrorSummary => string.Join("  ·  ", new[] { Errors.Count switch { 0 => null, 1 => Errors.First(), var n => $"{Errors.First()} (and {n - 1} more)" } }.Concat(Notes).Where(x => x != null));
@@ -165,13 +178,39 @@ public class Job : INotifyPropertyChanged
     public string PauseText => Paused ? "Resume" : "Pause";
 
     // ---- the Transfers window: a colour per job (its card and its band in the total chart), and the section it sits in ----
-    public System.Windows.Media.Brush Hue { get; set; } = System.Windows.Media.Brushes.CornflowerBlue;
+    System.Windows.Media.Brush hue = System.Windows.Media.Brushes.CornflowerBlue, hueSoft;
+    public System.Windows.Media.Brush Hue { get => hue; set { hue = value; hueSoft = null; } }
+    /// The same colour, thin: the ground of the card's tile, whose sign is drawn in the full colour.
+    public System.Windows.Media.Brush HueSoft
+    {
+        get
+        {
+            if (hueSoft == null && hue is System.Windows.Media.SolidColorBrush { Color: var c })
+            {
+                hueSoft = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x33, c.R, c.G, c.B));
+                hueSoft.Freeze();
+            }
+            return hueSoft;
+        }
+    }
+    /// The tile's sign (Segoe Fluent Icons): what the job is doing, read before any word of the card.
+    public string Glyph => Phase switch
+    {
+        Phase.Queued => "",    // a clock: waiting its turn
+        Phase.Scanning => "",  // looking through what was given
+        Phase.Conflicts => "", // a question
+        Phase.Done => "",      // a check mark
+        Phase.Cancelled => "",
+        _ => Paused ? "" : IsMove ? "" : "",
+    };
+    /// A bar only where there is progress to show: not on a job that waits, asks, or has ended.
+    public bool ShowBar => Copying || Phase == Phase.Scanning;
     public int Seq { get; set; } // newest first within a section
-    public int StateOrder => HasConflicts ? 0 : Active ? 1 : 2;
-    public string StateGroup => StateOrder switch { 0 => "Needs you", 1 => "Running", _ => "Done" };
+    public int StateOrder => HasConflicts ? 0 : Phase == Phase.Queued ? 2 : Active ? 1 : 3;
+    public string StateGroup => StateOrder switch { 0 => "Needs you", 1 => "Running", 2 => "Waiting", _ => "Done" };
+    public int SeqOrder => StateOrder == 2 ? Seq : -Seq; // newest first, but those waiting in the order they will run
     public string PercentText => $"{Fraction * 100:0}%";
     public double Rate => Copying && !Paused ? rate : 0; // what this job adds to the total chart right now
-    public string Where => System.IO.Path.GetFileName(Destination.TrimEnd('\\')) is { Length: > 0 } n ? n : Destination;
 
     // Speed chart data (drawn by SpeedChart): timestamped points and the held ceiling.
     readonly List<(double at, double value)> speeds = new();
