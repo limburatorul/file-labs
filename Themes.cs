@@ -50,7 +50,7 @@ public static class Themes
 
     public static readonly Theme[] All =
     {
-        new("default", "File Labs", false, default, default, default, default, default, 1, default, 1, null, "Segoe UI Variable Text, Segoe UI", 1, false) { TabLine = false },
+        new("default", "File Labs", false, default, default, default, default, default, 1, default, 1, null, "Segoe UI Variable Text, Segoe UI", 1, false) { TabLine = false, SideCard = C("#00FFFFFF") },
         // grey 3D chrome, navy selection, Tahoma's older sibling, square corners
         new("win98", "Windows 98", true, C("#C0C0C0"), C("#C0C0C0"), C("#000000"), C("#4A4A4A"), C("#000000"), 1.5, C("#000000"), 0.35,
             "#000080", "Microsoft Sans Serif, Tahoma", 0, true, 0.7)
@@ -78,7 +78,7 @@ public static class Themes
         },
         // macOS 27: Liquid Glass, light and see-through, large corners
         new("macos27", "macOS 27", true, C("#F5F5F7"), C("#FAFAFC"), C("#1D1D1F"), C("#6E6E73"), C("#000000"), 0.85, C("#FFFFFF"), 1.2,
-            "#0071E3", "Segoe UI Variable Display, Segoe UI", 1.5, false, 0.8) { TabLine = false, Field = C("#E6FFFFFF"),
+            "#0071E3", "Segoe UI Variable Display, Segoe UI", 1.5, false, 0.8) { TabLine = false, Field = C("#E6FFFFFF"), SideCard = C("#00FFFFFF"),
             // a grey tab bar, as Safari's, so the white active tab stands out of it
             Brushes = { ["TabStripBg"] = () => new SolidColorBrush(C("#E0DEDEE3")) } },
         // the monochrome terminals: one colour glowing on black, a fixed-width font, square corners

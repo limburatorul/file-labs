@@ -12,8 +12,8 @@
       <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
         <TextBlock x:Name="Status" Foreground="{DynamicResource cFF8A97AA}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-          <Button x:Name="LaterButton" Content="Later" Style="{StaticResource Tab}" Padding="14,6" Margin="0,0,6,0" Click="Later_Click"/>
-          <Button x:Name="UpdateButton" Content="Update now" Style="{StaticResource Tab}" Tag="on" Padding="16,6" Click="Update_Click"/>
+          <Button x:Name="LaterButton" Content="Later" Style="{StaticResource Push}" Click="Later_Click"/>
+          <Button x:Name="UpdateButton" Content="Update now" Style="{StaticResource Push}" Tag="on" Click="Update_Click"/>
         </StackPanel>
       </DockPanel>
       <ProgressBar x:Name="Progress" DockPanel.Dock="Bottom" Height="4" Maximum="1" Visibility="Collapsed" Margin="0,10,0,0"/>

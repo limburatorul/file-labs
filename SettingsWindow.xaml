@@ -13,13 +13,43 @@
       <Setter Property="Padding" Value="16,12"/>
       <Setter Property="Margin" Value="0,0,0,12"/>
     </Style>
-    <!-- the page list on the left: the Tab look, full width and a little larger -->
-    <Style x:Key="NavItem" TargetType="Button" BasedOn="{StaticResource Tab}">
+    <!-- the page list on the left, as the sidebar of System Settings: a sign and a name per page, the page in view
+         filled with the accent -->
+    <Style x:Key="NavItem" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource cD0FFFFFF}"/>
       <Setter Property="FontSize" Value="12.5"/>
-      <Setter Property="MaxWidth" Value="Infinity"/>
+      <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="HorizontalContentAlignment" Value="Left"/>
-      <Setter Property="Padding" Value="0,4"/>
       <Setter Property="Margin" Value="0,0,0,2"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="{DynamicResource r6}" Padding="9,6">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource c10FFFFFF}"/></Trigger>
+              <Trigger Property="Tag" Value="on">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSelect}"/>
+                <Setter Property="Foreground" Value="{DynamicResource AccentSelectText}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.8"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- a page's sign in the list -->
+    <Style x:Key="NavSign" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Width" Value="18"/>
+      <Setter Property="Margin" Value="0,0,9,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <!-- every switch on these pages: its label on the left, the switch at the right edge of the card -->
+    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     </Style>
     <Style x:Key="H" TargetType="TextBlock">
       <Setter Property="FontSize" Value="13"/>
@@ -40,12 +70,12 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <!-- one page per group, picked here (Nav_Click); the order matches the pages below -->
       <StackPanel x:Name="Nav" Margin="12,16,4,16">
-        <Button Content="Appearance" Style="{StaticResource NavItem}" Tag="on" Click="Nav_Click"/>
-        <Button Content="Layout and motion" Style="{StaticResource NavItem}" Click="Nav_Click"/>
-        <Button Content="Files" Style="{StaticResource NavItem}" Click="Nav_Click"/>
-        <Button Content="Transfers" Style="{StaticResource NavItem}" Click="Nav_Click"/>
-        <Button Content="Windows" Style="{StaticResource NavItem}" Click="Nav_Click"/>
-        <Button Content="About" Style="{StaticResource NavItem}" Click="Nav_Click"/>
+        <Button Style="{StaticResource NavItem}" Tag="on" Click="Nav_Click" AutomationProperties.Name="Appearance"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavSign}" Text="&#xE790;"/><TextBlock Text="Appearance" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button Style="{StaticResource NavItem}" Click="Nav_Click" AutomationProperties.Name="Layout and motion"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavSign}" Text="&#xE8A9;"/><TextBlock Text="Layout and motion" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button Style="{StaticResource NavItem}" Click="Nav_Click" AutomationProperties.Name="Files"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavSign}" Text="&#xE8B7;"/><TextBlock Text="Files" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button Style="{StaticResource NavItem}" Click="Nav_Click" AutomationProperties.Name="Transfers"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavSign}" Text="&#xE8AB;"/><TextBlock Text="Transfers" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button Style="{StaticResource NavItem}" Click="Nav_Click" AutomationProperties.Name="Windows"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavSign}" Text="&#xE7F4;"/><TextBlock Text="Windows" VerticalAlignment="Center"/></StackPanel></Button>
+        <Button Style="{StaticResource NavItem}" Click="Nav_Click" AutomationProperties.Name="About"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavSign}" Text="&#xE946;"/><TextBlock Text="About" VerticalAlignment="Center"/></StackPanel></Button>
       </StackPanel>
       <ScrollViewer x:Name="Scroller" Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="8,16,18,16">
         <Grid x:Name="Pages">
@@ -67,11 +97,11 @@
                   </DockPanel>
                   <TextBlock Style="{StaticResource Hint}" Margin="0,-4,0,10" Text="Double-click a slider's handle to put it back to its default."/>
                   <TextBlock Text="Backdrop"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="BdAcrylic" Content="Blur" Style="{StaticResource Tab}" Click="Backdrop_Click"/>
-                    <Button x:Name="BdMica" Content="Tint" Style="{StaticResource Tab}" Click="Backdrop_Click"/>
-                    <Button x:Name="BdSolid" Content="Solid" Style="{StaticResource Tab}" Click="Backdrop_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="BdAcrylic" Content="Blur" Style="{StaticResource Seg}" Click="Backdrop_Click"/>
+                    <Button x:Name="BdMica" Content="Tint" Style="{StaticResource Seg}" Click="Backdrop_Click"/>
+                    <Button x:Name="BdSolid" Content="Solid" Style="{StaticResource Seg}" Click="Backdrop_Click"/>
+                  </StackPanel></Border>
                   <TextBlock Style="{StaticResource Hint}" Text="Blur: frosted acrylic of whatever is behind the window. Tint: the wallpaper's colour, no blur. Solid: no transparency. Blur strength is set by Windows."/>
                   <DockPanel>
                     <TextBlock x:Name="OpacityText" DockPanel.Dock="Right" Width="40" TextAlignment="Right" Foreground="{DynamicResource cFF8A97AA}" Typography.NumeralAlignment="Tabular"/>
@@ -81,10 +111,10 @@
                   <TextBlock Style="{StaticResource Hint}" Text="How dark the layer over the backdrop is. Stops at 30% so text stays readable on bright wallpapers."/>
 
                   <TextBlock Text="Background image"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="BgChoose" Content="Choose…" Style="{StaticResource Tab}" Click="BgChoose_Click"/>
-                    <Button x:Name="BgNone" Content="None" Style="{StaticResource Tab}" Click="BgNone_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="BgChoose" Content="Choose…" Style="{StaticResource Seg}" Click="BgChoose_Click"/>
+                    <Button x:Name="BgNone" Content="None" Style="{StaticResource Seg}" Click="BgNone_Click"/>
+                  </StackPanel></Border>
                   <DockPanel Margin="0,6,0,0">
                     <TextBlock x:Name="BgOpacityText" DockPanel.Dock="Right" Width="40" TextAlignment="Right" Foreground="{DynamicResource cFF8A97AA}" Typography.NumeralAlignment="Tabular"/>
                     <TextBlock Text="Strength" Width="70" VerticalAlignment="Center"/>
@@ -144,20 +174,20 @@
                 <StackPanel>
                   <TextBlock Text="Layout" Style="{StaticResource H}"/>
                   <TextBlock Text="Row height"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="RowCompact" Content="Compact" Style="{StaticResource Tab}" Click="RowHeight_Click"/>
-                    <Button x:Name="RowNormal" Content="Normal" Style="{StaticResource Tab}" Click="RowHeight_Click"/>
-                    <Button x:Name="RowRoomy" Content="Roomy" Style="{StaticResource Tab}" Click="RowHeight_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="RowCompact" Content="Compact" Style="{StaticResource Seg}" Click="RowHeight_Click"/>
+                    <Button x:Name="RowNormal" Content="Normal" Style="{StaticResource Seg}" Click="RowHeight_Click"/>
+                    <Button x:Name="RowRoomy" Content="Roomy" Style="{StaticResource Seg}" Click="RowHeight_Click"/>
+                  </StackPanel></Border>
                   <TextBlock Style="{StaticResource Hint}" Text="How much room each row takes in Details and List. Compact fits more on screen."/>
 
                   <TextBlock Text="Text size"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="Text100" Content="100%" Style="{StaticResource Tab}" Click="TextSize_Click"/>
-                    <Button x:Name="Text115" Content="115%" Style="{StaticResource Tab}" Click="TextSize_Click"/>
-                    <Button x:Name="Text130" Content="130%" Style="{StaticResource Tab}" Click="TextSize_Click"/>
-                    <Button x:Name="Text150" Content="150%" Style="{StaticResource Tab}" Click="TextSize_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="Text100" Content="100%" Style="{StaticResource Seg}" Click="TextSize_Click"/>
+                    <Button x:Name="Text115" Content="115%" Style="{StaticResource Seg}" Click="TextSize_Click"/>
+                    <Button x:Name="Text130" Content="130%" Style="{StaticResource Seg}" Click="TextSize_Click"/>
+                    <Button x:Name="Text150" Content="150%" Style="{StaticResource Seg}" Click="TextSize_Click"/>
+                  </StackPanel></Border>
                   <TextBlock Style="{StaticResource Hint}" Text="Makes the whole window larger, text, icons and rows together, on top of Windows' own scaling."/>
                   <DockPanel Margin="0,4,0,0">
                     <TextBlock x:Name="ScaleSidebarText" DockPanel.Dock="Right" Width="40" TextAlignment="Right" Foreground="{DynamicResource cFF8A97AA}" Typography.NumeralAlignment="Tabular"/>
@@ -240,18 +270,18 @@
                   <CheckBox x:Name="DeleteSoundBox" Content="Play a sound when deleting permanently" Click="DeleteSound_Click"/>
                   <TextBlock Style="{StaticResource Hint}" Text="Shift+Delete: the warning when it asks, and Windows' recycle sound when it deletes. Off: both are silent."/>
                   <TextBlock Text="Search in subfolders stops after"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="Limit1k" Content="1,000" Style="{StaticResource Tab}" Click="SearchLimit_Click"/>
-                    <Button x:Name="Limit10k" Content="10,000" Style="{StaticResource Tab}" Click="SearchLimit_Click"/>
-                    <Button x:Name="Limit100k" Content="100,000" Style="{StaticResource Tab}" Click="SearchLimit_Click"/>
-                    <Button x:Name="LimitNone" Content="No limit" Style="{StaticResource Tab}" Click="SearchLimit_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="Limit1k" Content="1,000" Style="{StaticResource Seg}" Click="SearchLimit_Click"/>
+                    <Button x:Name="Limit10k" Content="10,000" Style="{StaticResource Seg}" Click="SearchLimit_Click"/>
+                    <Button x:Name="Limit100k" Content="100,000" Style="{StaticResource Seg}" Click="SearchLimit_Click"/>
+                    <Button x:Name="LimitNone" Content="No limit" Style="{StaticResource Seg}" Click="SearchLimit_Click"/>
+                  </StackPanel></Border>
                   <TextBlock Style="{StaticResource Hint}" Text="Results found when you press Enter in the filter box. When a search stops there, Enter again carries on from where it stopped."/>
                   <TextBlock Text="Right-click menu"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="MenuOwn" Content="File Labs" Style="{StaticResource Tab}" Click="Menu_Click"/>
-                    <Button x:Name="MenuWin" Content="Windows" Style="{StaticResource Tab}" Click="Menu_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="MenuOwn" Content="File Labs" Style="{StaticResource Seg}" Click="Menu_Click"/>
+                    <Button x:Name="MenuWin" Content="Windows" Style="{StaticResource Seg}" Click="Menu_Click"/>
+                  </StackPanel></Border>
                   <TextBlock Style="{StaticResource Hint}" Text="File Labs: a compact menu that matches the app. Windows: the full Explorer menu, with Send to, Open with and extensions like 7-Zip. The File Labs menu has a 'Windows menu…' item."/>
                   <CheckBox x:Name="MissingAppsBox" Content="Show items for our other apps that aren't installed" Margin="0,8,0,0" Click="MissingApps_Click"/>
                   <TextBlock Style="{StaticResource Hint}" Text="Scan with SpaceScan, Add to Shelf, Add to Reel and Back up with Backup Labs. When the app isn't on this PC, the item opens its web page. Off: the item shows only once the app is installed."/>
@@ -273,11 +303,11 @@
                   <CheckBox x:Name="ParallelBox" Content="Copy small files several at once" Margin="0,10,0,0" Click="Parallel_Click"/>
                   <TextBlock Style="{StaticResource Hint}" Text="Files under 16 MB go four at a time when both drives are SSDs or network shares, where a small file is mostly waiting. To or from a spinning disk they still go one by one, and big files always do."/>
                   <TextBlock Text="Show copies and moves" Margin="0,10,0,0"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
-                    <Button x:Name="TransfersButtonTab" Content="Only the button" Style="{StaticResource Tab}" Click="TransfersAt_Click"/>
-                    <Button x:Name="TransfersWindowTab" Content="In their own window" Style="{StaticResource Tab}" Click="TransfersAt_Click"/>
-                    <Button x:Name="TransfersBottomTab" Content="Under the panes" Style="{StaticResource Tab}" Click="TransfersAt_Click"/>
-                  </StackPanel>
+                  <Border Style="{StaticResource Segments}"><StackPanel Orientation="Horizontal">
+                    <Button x:Name="TransfersButtonTab" Content="Only the button" Style="{StaticResource Seg}" Click="TransfersAt_Click"/>
+                    <Button x:Name="TransfersWindowTab" Content="In their own window" Style="{StaticResource Seg}" Click="TransfersAt_Click"/>
+                    <Button x:Name="TransfersBottomTab" Content="Under the panes" Style="{StaticResource Seg}" Click="TransfersAt_Click"/>
+                  </StackPanel></Border>
                   <TextBlock Style="{StaticResource Hint}" Text="Only the button: nothing opens, the Transfers button at the bottom lights up in your accent colour while a copy or move runs, red if one failed; a click shows them all. Their own window: it opens with each copy or move, with the total speed and its chart. Under the panes: each transfer is a card below the file lists. A question (files already there) always opens the window, except under the panes, where it is on the card. Ctrl+Z takes the last transfer back."/>
                   <CheckBox x:Name="CloseTransfersBox" Content="Close the window when everything is done" Margin="0,4,0,0" Click="CloseTransfers_Click"/>
                   <TextBlock Style="{StaticResource Hint}" Text="Once every copy and move has finished, the window goes away by itself after a moment. It stays when something failed or a question waits for you."/>

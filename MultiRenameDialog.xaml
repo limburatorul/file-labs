@@ -81,8 +81,8 @@
 
       <DockPanel Margin="0,14,0,0">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-          <Button Content="Cancel" Style="{StaticResource Tab}" Padding="14,6" Margin="0,0,6,0" Click="Cancel_Click"/>
-          <Button x:Name="OkButton" Content="Rename" Style="{StaticResource Tab}" Tag="on" Padding="16,6" Click="Ok_Click"/>
+          <Button Content="Cancel" Style="{StaticResource Push}" Click="Cancel_Click"/>
+          <Button x:Name="OkButton" Content="Rename" Style="{StaticResource Push}" Tag="on" Click="Ok_Click"/>
         </StackPanel>
         <TextBlock x:Name="Problem" Foreground="{DynamicResource cFFF87171}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
       </DockPanel>

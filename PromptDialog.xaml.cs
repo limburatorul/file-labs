@@ -49,21 +49,21 @@ public partial class PromptDialog : Window
         };
         w.SourceInitialized += (_, _) => MainWindow.ApplyAcrylic(w);
         int result = -1;
-        var panel = new System.Windows.Controls.StackPanel { Margin = new(20, 18, 18, 14) };
-        panel.Children.Add(new System.Windows.Controls.TextBlock { Text = question, FontSize = 14, TextWrapping = TextWrapping.Wrap });
+        var panel = new System.Windows.Controls.StackPanel { Margin = new(20, 18, 20, 16) };
+        panel.Children.Add(new System.Windows.Controls.TextBlock { Text = question, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         if (!string.IsNullOrEmpty(detail))
             panel.Children.Add(new System.Windows.Controls.TextBlock { Text = detail, Foreground = MainWindow.Hex("#8A97AA"), TextWrapping = TextWrapping.Wrap, Margin = new(0, 8, 0, 0) });
-        var row = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 16, 0, 0) };
+        var row = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 18, 0, 0) };
         for (int i = 0; i < buttons.Length; i++)
         {
             int index = i;
             var b = new System.Windows.Controls.Button
             {
-                Content = buttons[i], Style = (Style)Application.Current.FindResource("Tab"), Padding = new(14, 6, 14, 6), Margin = new(6, 0, 0, 0),
-                Tag = i == 0 ? "on" : null, IsDefault = i == 0, MaxWidth = double.PositiveInfinity,
+                Content = buttons[i], Style = (Style)Application.Current.FindResource("Push"),
+                Tag = i == 0 ? "on" : null, IsDefault = i == 0,
             };
             b.Click += (_, _) => { result = index; w.Close(); };
-            row.Children.Add(b);
+            row.Children.Insert(0, b); // the first answer is the default one: it ends up last, at the right edge
         }
         panel.Children.Add(row);
         w.Content = new System.Windows.Controls.Grid { Background = MainWindow.Tint(), Children = { panel } };
@@ -136,9 +136,10 @@ public partial class PromptDialog : Window
             w.Close();
         }
         var buttons = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 8, 0, 0) };
-        var cancel = new System.Windows.Controls.Button { Content = "Cancel", Style = tab, Padding = new(14, 6, 14, 6), Margin = new(0, 0, 6, 0) };
+        var push = (Style)Application.Current.FindResource("Push");
+        var cancel = new System.Windows.Controls.Button { Content = "Cancel", Style = push };
         cancel.Click += (_, _) => w.Close();
-        var ok = new System.Windows.Controls.Button { Content = "Use", Style = tab, Tag = "on", Padding = new(16, 6, 16, 6) };
+        var ok = new System.Windows.Controls.Button { Content = "Use", Style = push, Tag = "on" };
         ok.Click += (_, _) => Accept();
         buttons.Children.Add(cancel);
         buttons.Children.Add(ok);

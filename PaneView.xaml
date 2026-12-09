@@ -45,10 +45,10 @@
         <Setter.Value>
           <ControlTemplate TargetType="ListViewItem">
             <Grid>
-              <Border x:Name="Bd" Background="Transparent" Opacity="{Binding RowFade, RelativeSource={RelativeSource AncestorType=ListView}, FallbackValue=1}" CornerRadius="{DynamicResource r2}" Padding="{TemplateBinding Padding}">
+              <Border x:Name="Bd" Background="Transparent" Opacity="{Binding RowFade, RelativeSource={RelativeSource AncestorType=ListView}, FallbackValue=1}" CornerRadius="{DynamicResource r5}" Padding="{TemplateBinding Padding}">
                 <local:DetailsRow x:Name="Cells" Quiet="{DynamicResource c70FFFFFF}" BarCorner="{DynamicResource r2}" BadgeCorner="{DynamicResource r3}" Badge="{DynamicResource AgeBadge}"/>
               </Border>
-              <Border x:Name="Focus" CornerRadius="{DynamicResource r2}" BorderThickness="1" IsHitTestVisible="False"/>
+              <Border x:Name="Focus" CornerRadius="{DynamicResource r5}" BorderThickness="1" IsHitTestVisible="False"/>
             </Grid>
             <ControlTemplate.Triggers>
               <MultiTrigger>
@@ -156,9 +156,10 @@
                     ToolTip="Search by size, date, a regular expression or text inside files" Click="SearchOptions_Click"/>
             <Button x:Name="FilterClear" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Visibility="Collapsed"
                     ToolTip="Clear (Esc)" AutomationProperties.Name="Clear the filter" Click="FilterClear_Click"/>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Foreground="{DynamicResource c66FFFFFF}" Margin="8,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
             <Grid>
-              <TextBlock x:Name="FilterHint" Text="Type to filter · Enter searches" Foreground="{DynamicResource c66FFFFFF}" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-              <TextBox x:Name="FilterBox" Style="{StaticResource Bare}" Margin="6,3" TextChanged="Filter_Changed"/>
+              <TextBlock x:Name="FilterHint" Text="Filter · Enter searches" Foreground="{DynamicResource c66FFFFFF}" Margin="6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+              <TextBox x:Name="FilterBox" Style="{StaticResource Bare}" Margin="4,3" TextChanged="Filter_Changed"/>
             </Grid>
           </DockPanel>
         </Border>

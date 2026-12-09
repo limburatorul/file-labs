@@ -55,7 +55,7 @@ public class WhatsNewWindow : Window
             else if (e.Key is Key.Down or Key.Up && e.OriginalSource is not TextBox) { Show(Math.Clamp(shown + (e.Key == Key.Down ? 1 : -1), 0, releases.Count - 1)); e.Handled = true; }
         };
 
-        var close = new Button { Content = "Close", Style = (Style)FindResource("Tab"), Tag = "on", Padding = new(16, 6, 16, 6), HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 12, 0, 0) };
+        var close = new Button { Content = "Close", Style = (Style)FindResource("Push"), Tag = "on", HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 12, 0, 0) };
         close.Click += (_, _) => Close();
 
         var navScroll = new ScrollViewer { Content = nav, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Width = 200, Margin = new(0, 0, 16, 0) };

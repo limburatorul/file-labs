@@ -412,7 +412,7 @@ public partial class MainWindow
             return sp;
         }
         if (b.Encrypted) sp.Children.Add(new TextBlock { Text = $"Encrypted — open it in {b.App} with its password", TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 12) });
-        var open = new Button { Content = $"Open in {b.App}", Style = (Style)FindResource("Tab"), Tag = "on", Padding = new(14, 6, 14, 6), HorizontalAlignment = HorizontalAlignment.Left };
+        var open = new Button { Content = $"Open in {b.App}", Style = (Style)FindResource("Push"), Tag = "on", Margin = new(0), HorizontalAlignment = HorizontalAlignment.Left };
         open.Click += (_, _) => OpenBackup(b.Id, e.Path);
         sp.Children.Add(open);
         var rows = new Grid { Margin = new(0, 14, 0, 0) };
