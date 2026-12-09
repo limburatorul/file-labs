@@ -48,28 +48,34 @@
       <Setter Property="Background" Value="#1AFFFFFF"/><Setter Property="Foreground" Value="#F0FFFFFF"/>
     </Style>
 
-    <!-- the transfer window's buttons: filled, labelled; .on is the accent one -->
+    <!-- the transfer window's buttons: filled and labelled, quiet (no outline) so the job's name and its bar stay first;
+         .on is the accent one; .round is the small round kind with a sign (pause, cancel, dismiss), as in Finder's copy window -->
     <Style Selector="Button.job">
       <Setter Property="Foreground" Value="#F0FFFFFF"/>
-      <Setter Property="Background" Value="#1FFFFFFF"/>
-      <Setter Property="BorderBrush" Value="#26FFFFFF"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="7"/>
-      <Setter Property="FontSize" Value="13"/>
-      <Setter Property="Padding" Value="14,7"/>
-      <Setter Property="MinHeight" Value="34"/>
-      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Background" Value="#14FFFFFF"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="12,0"/>
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="Cursor" Value="Hand"/>
     </Style>
     <Style Selector="Button.job:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="#33FFFFFF"/><Setter Property="BorderBrush" Value="#26FFFFFF"/><Setter Property="Foreground" Value="#F0FFFFFF"/>
+      <Setter Property="Background" Value="#1FFFFFFF"/><Setter Property="Foreground" Value="#F0FFFFFF"/>
     </Style>
     <Style Selector="Button.job.on /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource AccentSelect}"/><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+      <Setter Property="Background" Value="{DynamicResource AccentSelect}"/>
       <Setter Property="Foreground" Value="{DynamicResource AccentSelectText}"/>
     </Style>
-    <Style Selector="Button.choice"><Setter Property="Padding" Value="8,4"/><Setter Property="MinHeight" Value="28"/><Setter Property="FontSize" Value="12"/>
-      <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="HorizontalAlignment" Value="Stretch"/><Setter Property="Margin" Value="0,0,6,0"/></Style>
+    <Style Selector="Button.choice"><Setter Property="Padding" Value="8,0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="HorizontalAlignment" Value="Stretch"/></Style>
+    <Style Selector="Button.round">
+      <Setter Property="Width" Value="26"/><Setter Property="Height" Value="26"/><Setter Property="MinHeight" Value="26"/><Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="13"/><Setter Property="FontSize" Value="13"/><Setter Property="HorizontalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.round:pointerover /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#33FFFFFF"/></Style>
 
     <!-- the window's own buttons -->
     <Style Selector="Button.caption">

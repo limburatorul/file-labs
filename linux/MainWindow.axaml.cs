@@ -55,6 +55,10 @@ public partial class MainWindow : Window
         jobTimer.Tick += (_, _) =>
         {
             foreach (var j in jobs.Where(j => j.Active)) j.Refresh();
+            // the Transfers window's chart is fed whether that window is open or not, and its top follows the jobs
+            var copying = jobs.Where(j => j.Copying).ToList();
+            if (copying.Count > 0) TotalChart.Sample(Environment.TickCount64, copying);
+            transfers?.Tick();
             // a question waits (files already there): the window comes up with it, once per job; under the panes it is on the card
             if (Settings.TransfersShow != "bottom") foreach (var j in jobs.Where(j => j.HasConflicts).ToList()) if (askedForward.Add(j)) ShowTransfers();
             UpdateLamp();
@@ -637,6 +641,7 @@ public partial class MainWindow : Window
         if (files.Count == 0) return;
         var j = Ferry.Submit(files, into, move, names, journal ? Path.Combine(Settings.Dir, "journal", $"{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt") : null);
         j.Hue = F.Brush(Hues[jobs.Count % Hues.Length]);
+        j.Seq = ++jobSeq;
         jobs.Insert(0, j);
         Settings.AddRecent(Settings.RecentDestinations, into, Settings.DestinationsMax);
         jobTimer.Start();
@@ -646,6 +651,7 @@ public partial class MainWindow : Window
     }
 
     readonly HashSet<Job> askedForward = new();
+    int jobSeq;
     bool transfersFailed;
     int lampTick;
 
@@ -725,7 +731,7 @@ public partial class MainWindow : Window
         // what was pasted or dropped is selected where it landed
         var target = new[] { Left, Right }.FirstOrDefault(p => p.Dir == job.Destination);
         if (target != null && job.Phase == Phase.Done) Dispatcher.UIThread.Post(() => target.SelectNames(job.Completed.Select(c => Path.GetRelativePath(job.Destination, c.To).Split('/')[0]).Distinct()), DispatcherPriority.Background);
-        Say(job.Title);
+        Say($"{job.Title} {job.Target}");
         transfers?.Rebuild();
         // a failure nobody saw: under the panes it is on the card, in an open window on screen
         if ((!job.Errors.IsEmpty || job.FailedFiles > 0) && Settings.TransfersShow != "bottom" && transfers?.IsVisible != true) transfersFailed = true;
@@ -735,7 +741,7 @@ public partial class MainWindow : Window
         UpdateLamp();
     }
 
-    public void DismissJob(Job j) { jobs.Remove(j); askedForward.Remove(j); transfers?.Rebuild(); if (jobs.Count == 0) transfers?.Close(); RebuildBottom(); }
+    public void DismissJob(Job j) { jobs.Remove(j); askedForward.Remove(j); transfers?.Rebuild(); if (jobs.Count == 0) { transfers?.Close(); TotalChart.Clear(); } RebuildBottom(); }
     public void UndoJob(Job j) { if (jobUndo.TryGetValue(j, out var e)) Undo(e); }
 
     async void Delete(bool permanent)
