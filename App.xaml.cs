@@ -310,6 +310,10 @@ public partial class App : Application
             // names sort the way Explorer sorts them: symbols first, numbers by value
             var order = string.Join(",", new[] { "b", "file10", "_drafts", "file2", "A", "(old)" }.OrderBy(x => x, ExplorerOrder.Instance));
             Check(order == "(old),_drafts,A,b,file2,file10", "Explorer name order, got " + order);
+            // a pane's rows the same way: they compare sort keys made once per name (ExplorerOrder.Key)
+            var keyed = new[] { "b", "file10", "_drafts", "file2", "A", "(old)" }.Select(n => new Entry { Name = n, Path = n }).ToList();
+            keyed.Sort((x, y) => new EntrySort("Name", false).Compare(x, y));
+            Check(string.Join(",", keyed.Select(r => r.Name)) == order, "rows by sort key in the same order, got " + string.Join(",", keyed.Select(r => r.Name)));
 
             // copy with verification on
             Settings.Verify = true;

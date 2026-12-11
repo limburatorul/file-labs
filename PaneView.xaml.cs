@@ -27,6 +27,10 @@ public class Entry : INotifyPropertyChanged
     }
     public bool IsUp => Name == "..";
 
+    byte[] nameKey;
+    /// The name as a sort key (ExplorerOrder.Key), made once: off the UI thread for a folder read from disk (Navigate, StartPrefetch).
+    internal byte[] NameKey => nameKey ??= ExplorerOrder.Key(Name);
+
     /// Group by date (Details): Explorer's groups, newest first. ".." heads the list in a group of its own.
     public string DateGroup => IsUp ? "" : DateGroups[DateGroupOf(Modified, DateTime.Now)];
     internal static readonly string[] DateGroups =
@@ -167,6 +171,26 @@ public sealed class ExplorerOrder : IComparer<string>
     [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     static extern int StrCmpLogicalW(string a, string b);
     public int Compare(string a, string b) => StrCmpLogicalW(a ?? "", b ?? "");
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int LCMapStringEx(string locale, uint flags, string text, int length, byte[] key, int size, nint version, nint reserved, nint handle);
+    const uint KeyFlags = 0x400 | 0x1 | 0x8; // LCMAP_SORTKEY | NORM_IGNORECASE | SORT_DIGITSASNUMBERS
+    [ThreadStatic] static byte[] keyBuffer;
+
+    /// A name as bytes that compare, byte by byte, the way Compare orders names: made once per row, so sorting a
+    /// folder asks Windows once per name instead of once per comparison (100,000 names: 1.7 million calls, 200 ms
+    /// of the UI thread). The same order on 126,000 real names; they part only on names such as "a½" beside "a12",
+    /// where StrCmpLogicalW is not a consistent order (the same names sorted twice came out differently) and this is.
+    public static byte[] Key(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return Array.Empty<byte>(); // Windows refuses an empty string
+        var buffer = keyBuffer ??= new byte[2048]; // a 255-character name needs 1025 at most (measured)
+        int n = LCMapStringEx(null, KeyFlags, name, name.Length, buffer, buffer.Length, 0, 0, 0);
+        if (n > 0) return buffer.AsSpan(0, n).ToArray();
+        var key = new byte[LCMapStringEx(null, KeyFlags, name, name.Length, null, 0, 0, 0, 0)]; // longer than a file name: asked its size first
+        LCMapStringEx(null, KeyFlags, name, name.Length, key, key.Length, 0, 0, 0);
+        return key;
+    }
 }
 
 // Folders first, ".." always on top, then by the chosen column. With Settings → Files → "Sort shortcuts to folders
@@ -175,6 +199,7 @@ class EntrySort(string key, bool desc) : IComparer
 {
     readonly bool shortcuts = Settings.ShortcutsWithFolders;
     bool Folder(Entry e) => e.IsDir || shortcuts && e.FolderTarget != null;
+    static int ByName(Entry x, Entry y) => x.NameKey.AsSpan().SequenceCompareTo(y.NameKey);
 
     public int Compare(object a, object b)
     {
@@ -184,10 +209,10 @@ class EntrySort(string key, bool desc) : IComparer
         int r = key switch
         {
             "Size" => x.Size.CompareTo(y.Size),
-            "Type" => ExplorerOrder.Instance.Compare(x.Ext, y.Ext) is var t && t != 0 ? t : ExplorerOrder.Instance.Compare(x.Name, y.Name),
+            "Type" => ExplorerOrder.Instance.Compare(x.Ext, y.Ext) is var t && t != 0 ? t : ByName(x, y),
             "Modified" => x.Modified.CompareTo(y.Modified),
-            "Version" => ExplorerOrder.Instance.Compare(x.Version, y.Version) is var v && v != 0 ? v : ExplorerOrder.Instance.Compare(x.Name, y.Name),
-            _ => ExplorerOrder.Instance.Compare(x.Name, y.Name),
+            "Version" => ExplorerOrder.Instance.Compare(x.Version, y.Version) is var v && v != 0 ? v : ByName(x, y),
+            _ => ByName(x, y),
         };
         return desc ? -r : r;
     }
@@ -864,6 +889,10 @@ public partial class PaneView : UserControl
             // when a file inside is rewritten — a growing download or log kept its old size forever.
             long stamp = Stamp(di.FullName);
             var list = ReadFolder(di, ShowHidden, out var error);
+            // The names' sort keys, made here so the sort that shows the rows only compares bytes on the UI thread. Not
+            // for a refresh with as many rows as before: those are almost always the same files, patched and dropped
+            // (55 ms and 6 MB of keys thrown away at each refresh of 100,000 files).
+            if (cached == null || cached.Items.Count != list.Count) foreach (var e in list) _ = e.NameKey;
 
             Dispatcher.BeginInvoke(() =>
             {
@@ -891,7 +920,7 @@ public partial class PaneView : UserControl
                 else
                 {
                     Remember(di.FullName, list, stamp);
-                    ShowItems(list, select, animate: cached == null, keep: shown);
+                    ShowItems(list, select, animate: cached == null, keep: shown, stats: false); // both follow below, with the folder listed
                     StartPasses();
                 }
                 if (pendingSelect != null) ApplyPendingSelect();
@@ -1014,6 +1043,7 @@ public partial class PaneView : UserControl
                 long stamp = Stamp(path);
                 if (stamp == 0 || Cached(path) is { } hit && hit.Stamp == stamp) continue; // already fresh
                 var list = ReadFolder(new DirectoryInfo(path), hidden, out var error);
+                foreach (var e in list) _ = e.NameKey; // ready for the sort when the folder is opened from the cache
                 if (error == null && !cts.IsCancellationRequested) Dispatcher.BeginInvoke(() => Remember(path, list, stamp));
             }
         }, cts.Token);
@@ -1049,7 +1079,8 @@ public partial class PaneView : UserControl
 
     /// `keep`: the same folder, read again — the selection (by name) and the scroll position survive,
     /// unless `select` names a row to show instead (a rename, a new folder).
-    void ShowItems(IList<Entry> list, string select, bool animate = true, bool keep = false)
+    /// `stats: false`: the caller updates the footer and raises StatsChanged itself, once, when the rest is in place.
+    void ShowItems(IList<Entry> list, string select, bool animate = true, bool keep = false, bool stats = true)
     {
         bool focused = List.IsKeyboardFocusWithin;
         var scroller = keep ? FindScroller(List) : null;
@@ -1079,12 +1110,16 @@ public partial class PaneView : UserControl
         }
         else
         {
-            List.SelectedItem = items.FirstOrDefault(e => e.Name.Equals(select, StringComparison.OrdinalIgnoreCase)) ?? view.Cast<Entry>().FirstOrDefault();
+            // the footer and the stats come once, below, not once more for this selection: 25-35 ms each time on 100,000 files
+            bulkSelect = true;
+            try { List.SelectedItem = items.FirstOrDefault(e => e.Name.Equals(select, StringComparison.OrdinalIgnoreCase)) ?? view.Cast<Entry>().FirstOrDefault(); }
+            finally { bulkSelect = false; }
             if (select != null && List.SelectedItem != null) List.ScrollIntoView(List.SelectedItem);
         }
         // the rows the keyboard was on are gone; without this the next arrow key started over at the first row
         if (focused) Dispatcher.BeginInvoke(FocusSelectedRow, DispatcherPriority.Loaded);
         if (animate) FadeInList();
+        if (!stats) return;
         UpdateFooter();
         StatsChanged?.Invoke();
     }
