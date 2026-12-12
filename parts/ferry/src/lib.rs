@@ -76,6 +76,7 @@ struct Inner {
     data: Mutex<Data>, cv: Condvar,
     rate: Mutex<Rate>,
     dirty: Arc<AtomicBool>,
+    journal: Mutex<Option<(PathBuf, fs::File)>>, // what arrived, line by line as it lands: outlives a crash
 }
 
 #[derive(Clone)]
@@ -93,7 +94,16 @@ impl Inner {
     fn note(&self, m: String) { self.data().notes.push(m); }
     fn wait_paused(&self) { while self.paused() && !self.cancelled() { std::thread::sleep(Duration::from_millis(60)) } }
     fn arrived(&self, from: &Path, to: &Path, moved: bool) {
+        self.write(&format!("{}\t{}\t{}\t{}", if moved { "moved" } else { "came" }, from.display(), to.display(), stamp(to)));
         self.data().completed.push(Arrived { from: from.into(), to: to.into(), moved });
+    }
+    fn made_dir(&self, dir: PathBuf) {
+        self.write(&format!("dir\t{}", dir.display()));
+        self.data().dirs.push(dir);
+    }
+    fn write(&self, line: &str) {
+        use std::io::Write;
+        if let Some((_, f)) = &mut *self.journal.lock().unwrap() { let _ = writeln!(f, "{line}"); }
     }
 
     fn add_bytes(&self, delta: u64) {
@@ -149,6 +159,14 @@ impl Job {
         let _g = i.cv.wait_while(i.data(), |d| !matches!(d.phase, Some(Phase::Done | Phase::Failed | Phase::Cancelled))).unwrap();
     }
     pub fn id(&self) -> u64 { self.inner.id }
+    /// The job's journal: "move|copy\tdestination", then "moved|came\tfrom\tto\tstamp" per item that arrived and
+    /// "dir\tpath" per folder it made. Closed once the job is finished; whoever keeps its steps deletes it.
+    pub fn journal(&self) -> Option<PathBuf> {
+        let mut j = self.inner.journal.lock().unwrap();
+        let path = j.as_ref().map(|(p, _)| p.clone());
+        if self.finished() { *j = None; }
+        path
+    }
     /// Every conflict the scan found (empty before the scan is done).
     pub fn conflict_details(&self) -> Vec<Conflict> { self.inner.data().conflicts.clone() }
     /// Things worth saying that are not errors ("Moved within the same drive", skipped links).
@@ -229,6 +247,7 @@ struct Shared {
     lanes: Mutex<HashMap<String, Sender<Job>>>,
     waker: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     dirty: Arc<AtomicBool>,
+    journal_dir: Mutex<Option<PathBuf>>,
 }
 
 pub struct Engine { shared: Arc<Shared> }
@@ -239,7 +258,7 @@ impl Engine {
     pub fn new() -> Self {
         let shared = Arc::new(Shared {
             next_id: AtomicU64::new(1), jobs: Default::default(), lanes: Default::default(),
-            waker: Default::default(), dirty: Arc::new(AtomicBool::new(false)),
+            waker: Default::default(), dirty: Arc::new(AtomicBool::new(false)), journal_dir: Default::default(),
         });
         // one ticker for all jobs: progress changes call the waker at most ~30 times a second, and never get lost
         let weak: Weak<Shared> = Arc::downgrade(&shared);
@@ -253,6 +272,9 @@ impl Engine {
         Engine { shared }
     }
 
+    /// Each job from now on keeps a journal here of what it did (see `Job::journal`); without one, none is kept.
+    pub fn set_journal_dir(&self, dir: PathBuf) { *self.shared.journal_dir.lock().unwrap() = Some(dir); }
+
     pub fn set_waker(&self, f: impl Fn() + Send + Sync + 'static) { *self.shared.waker.lock().unwrap() = Some(Box::new(f)); }
 
     /// Same destination drive: runs after the previous job there. Other drives run together.
@@ -264,8 +286,18 @@ impl Engine {
             failed_files: 0.into(), skipped_files: 0.into(),
             data: Mutex::new(Data { phase: Some(Phase::Queued), answer: policy, ..Default::default() }), cv: Condvar::new(),
             rate: Mutex::new(Rate { start: Instant::now(), last_at: 0.0, last_sample: 0.0, rate: 0.0, samples: vec![] }),
-            dirty: s.dirty.clone(),
+            dirty: s.dirty.clone(), journal: Mutex::new(None),
         });
+        if let Some(dir) = &*s.journal_dir.lock().unwrap() {
+            use std::io::Write;
+            let _ = fs::create_dir_all(dir);
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let path = dir.join(format!("{stamp}-{}.txt", inner.id));
+            if let Ok(mut f) = fs::File::create(&path) {
+                let _ = writeln!(f, "{}\t{}", if kind == Kind::Move { "move" } else { "copy" }, dest_dir.display());
+                *inner.journal.lock().unwrap() = Some((path, f));
+            }
+        }
         let job = Job { inner };
         s.jobs.lock().unwrap().push(job.clone());
         let mut lanes = s.lanes.lock().unwrap();
@@ -507,7 +539,7 @@ fn transfer(j: &Inner, plan: &Plan, policy: Policy) -> Result<(), String> {
         let made = j.dest.join(d);
         if made.is_dir() { continue }
         match fs::create_dir_all(&made) {
-            Ok(()) => j.data().dirs.push(made),
+            Ok(()) => j.made_dir(made),
             Err(e) => j.err(format!("{d}: {e}")),
         }
     }
@@ -667,6 +699,17 @@ fn remove_empty_tree(root: &Path) {
 }
 
 // ---------------------------------------------------------------- undo
+
+/// What an item looks like now, to tell later whether something else was put in its place: a file by its time and
+/// size, a folder by when it was made. 0 when it isn't there.
+/// Puts a moved item back where it was (another drive included, for a file).
+pub fn move_back(from: &Path, to: &Path) -> std::io::Result<()> { win::move_file(from, to, false) }
+
+pub fn stamp(path: &Path) -> i64 {
+    let Ok(m) = fs::metadata(path) else { return 0 };
+    let ticks = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_nanos() / 100) as i64).unwrap_or(0);
+    if m.is_dir() { ticks(m.created()) } else { ticks(m.modified()).wrapping_mul(1_000_003).wrapping_add(m.len() as i64) }
+}
 
 /// Puts things back: deletes copies, moves moved files back, removes folders the job made (when empty).
 /// Returns what could not be done.

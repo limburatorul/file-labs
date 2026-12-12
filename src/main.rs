@@ -43,7 +43,8 @@ pub struct App {
     pub maximized: bool,
     pub d: dialogs::Dialogs,
     pub qv: quickview::QuickView,
-    pub undo: Vec<ops::Undo>,
+    pub undo: Vec<ops::UndoEntry>,
+    pub undoing: bool,
     pub dropbin: Vec<String>,
     pub tree: chrome::Tree,
     pub side_icons: std::collections::HashMap<String, Option<egui::TextureHandle>>,
@@ -127,6 +128,7 @@ impl App {
         let engine = ferry::Engine::new();
         let wake = ctx.clone();
         engine.set_waker(move || wake.request_repaint());
+        engine.set_journal_dir(ops::journal_dir(&s.dir));
         let hwnd = chrome::hwnd_of(cc);
         chrome::hide_system_caption(hwnd);
         chrome::backdrop(hwnd, theme::backdrop_kind(&th, &s), &th);
@@ -137,7 +139,7 @@ impl App {
         }
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
-            maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
+            maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, transfers_done_at: None, tray_start, s,
         };
@@ -288,6 +290,8 @@ impl App {
                 Msg::BinStatus(text) => self.d.bin_status(text),
                 Msg::DeleteForever(paths) => self.confirmed(crate::dialogs::Confirmed::Delete(paths)),
                 Msg::Picked(path) => { self.s.bg_image = path; self.s.dirty = true; }
+                Msg::Remember(e, journal) => self.remember(e, journal),
+                Msg::Undone(e, left, gone, changed, error) => self.undone(e, left, gone, changed, error),
             }
         }
     }

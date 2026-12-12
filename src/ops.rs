@@ -11,7 +11,159 @@ use crate::pane_ui::Cmd;
 use crate::settings::{bump, DEST_MAX};
 use crate::App;
 
-pub enum Undo { Transfer(Vec<ferry::Done>), Rename { from: String, to: String }, Created(String), Recycled(Vec<PathBuf>) }
+// ---- Undo (Ctrl+Z, the right-click menu, a transfer's Undo button) ----
+// Each operation is kept as the steps that take it back, in undo.txt beside the settings, so it outlives a restart:
+// renames, new folders and files, zips, shortcuts, copies and moves (finished, or cancelled or failed halfway: what they
+// did, from the transfer's journal, which also brings back a transfer File Labs was closed or crashed in), and deletes,
+// put back from the Recycle Bin (each the very item that was deleted). The stamp is what the item looked like when the
+// operation left it: something put in its place since is left alone, and said so. An entry stays until each of its
+// steps has worked: what failed is tried again next time.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StepKind { Recycle, Move, Rename, Rmdir, Restore }
+/// Recycle: `path`, made by the operation. Move: `path` back to `to`. Rename: `path` to the old name `to` (a full path).
+/// Rmdir: `path`, a folder it made, once empty. Restore: `path` was deleted; `to` is that item in the Recycle Bin.
+#[derive(Clone, Debug)]
+pub struct Step { pub kind: StepKind, pub path: String, pub to: String, pub stamp: i64 }
+#[derive(Clone, Debug)]
+pub struct UndoEntry { pub what: String, pub steps: Vec<Step>, pub job: Option<u64> }
+
+const KINDS: [(StepKind, &str); 5] = [(StepKind::Recycle, "recycle"), (StepKind::Move, "move"), (StepKind::Rename, "rename"), (StepKind::Rmdir, "rmdir"), (StepKind::Restore, "restore")];
+
+/// Something an operation just made: to the Recycle Bin on Undo, while it still looks the same.
+pub fn made(path: &str) -> Step { Step { kind: StepKind::Recycle, path: path.to_string(), to: String::new(), stamp: ferry::stamp(Path::new(path)) } }
+fn step(kind: StepKind, path: &str, to: &str) -> Step { Step { kind, path: path.to_string(), to: to.to_string(), stamp: ferry::stamp(Path::new(path)) } }
+
+pub fn journal_dir(dir: &Path) -> PathBuf { dir.join("undo-journal") }
+
+/// The history, plus what transfers that never finished wrote in their journals (those are then deleted). A history
+/// that can't be read is kept aside as undo.txt.bad, not overwritten.
+pub fn load_undo(dir: &Path) -> Vec<UndoEntry> {
+    let file = dir.join("undo.txt");
+    let mut list = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts[..] {
+                ["E", what] => list.push(UndoEntry { what: what.to_string(), steps: Vec::new(), job: None }),
+                ["S", kind, path, to, stamp] => match (list.last_mut(), KINDS.iter().find(|k| k.1 == kind), stamp.parse()) {
+                    (Some(e), Some(k), Ok(stamp)) => e.steps.push(Step { kind: k.0, path: path.into(), to: to.into(), stamp }),
+                    _ => { let _ = std::fs::copy(&file, dir.join("undo.txt.bad")); return Vec::new(); }
+                },
+                _ => {}
+            }
+        }
+    }
+    let journals: Vec<PathBuf> = std::fs::read_dir(journal_dir(dir)).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect()).unwrap_or_default();
+    for j in &journals { if let Some(e) = read_journal(j, " (interrupted)") { list.push(e); } }
+    list.retain(|e| !e.steps.is_empty());
+    if !journals.is_empty() && write_undo(dir, &list).is_ok() { for j in journals { let _ = std::fs::remove_file(j); } }
+    list
+}
+
+/// Written whole to a side file, then put in place in one rename: a crash mid-write leaves the old history whole.
+fn write_undo(dir: &Path, list: &[UndoEntry]) -> std::io::Result<()> {
+    let mut out = String::new();
+    for e in list {
+        out += &format!("E\t{}\n", e.what.replace(['\t', '\n'], " "));
+        for s in &e.steps { out += &format!("S\t{}\t{}\t{}\t{}\n", KINDS.iter().find(|k| k.0 == s.kind).map_or("", |k| k.1), s.path, s.to, s.stamp); }
+    }
+    let tmp = dir.join("undo.txt.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(tmp, dir.join("undo.txt"))
+}
+
+/// A transfer's journal as an undo entry: a copy goes to the Recycle Bin (a folder it made as a whole), a move goes back
+/// item by item, and the folders it made go last, once empty.
+pub fn read_journal(file: &Path, suffix: &str) -> Option<UndoEntry> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut lines = text.lines();
+    let (kind, dest) = lines.next()?.split_once('\t')?;
+    let mv = kind == "move";
+    let (mut items, mut dirs) = (Vec::new(), Vec::new());
+    for l in lines {
+        match l.split('\t').collect::<Vec<_>>()[..] {
+            ["dir", d] => dirs.push(d.to_string()),
+            [how, from, to, stamp] => if let Ok(stamp) = stamp.parse::<i64>() { items.push((how == "moved", from.to_string(), to.to_string(), stamp)); },
+            _ => {}
+        }
+    }
+    let under = |p: &str, d: &str| p.len() > d.len() && p[..d.len()].eq_ignore_ascii_case(d) && p.as_bytes()[d.len()] == b'\\';
+    let mut steps = Vec::new();
+    if mv {
+        for (moved, from, to, stamp) in &items {
+            steps.push(if *moved || !Path::new(from).exists() { Step { kind: StepKind::Move, path: to.clone(), to: from.clone(), stamp: *stamp } } else { Step { kind: StepKind::Recycle, path: to.clone(), to: String::new(), stamp: *stamp } });
+        }
+        steps.extend(dirs.iter().map(|d| Step { kind: StepKind::Rmdir, path: d.clone(), to: String::new(), stamp: 0 }));
+    } else {
+        // a folder the copy made holds only what it brought: it goes as one item
+        let top: Vec<&String> = dirs.iter().filter(|d| !dirs.iter().any(|o| under(d, o))).collect();
+        steps.extend(top.iter().map(|d| made(d)));
+        steps.extend(items.iter().filter(|(_, _, to, _)| !top.iter().any(|d| under(to, d))).map(|(_, _, to, stamp)| Step { kind: StepKind::Recycle, path: to.clone(), to: String::new(), stamp: *stamp }));
+    }
+    let n = items.len().max(steps.iter().filter(|s| s.kind != StepKind::Rmdir).count());
+    if n == 0 { return None; }
+    let one = (items.len() == 1).then(|| name_of(&items[0].2));
+    let _ = dest;
+    Some(UndoEntry { what: format!("{} of {}{suffix}", if mv { "move" } else { "copy" }, one.unwrap_or_else(|| format!("{} items", crate::pane_ui::group(n)))), steps, job: None })
+}
+
+/// Renames all at once, through temporary names, so names swapped among themselves never collide. On a failure the ones
+/// already done are put back; what could not be put back is returned (where it is now, the name it should have).
+pub fn rename_all(pairs: &[(String, String)]) -> Result<(), (String, Vec<(String, String)>)> {
+    let tmp: Vec<String> = pairs.iter().enumerate().map(|(i, (from, _))| join(&parent_of(from).unwrap_or_default(), &format!("~flr{}-{i}.tmp", std::process::id()))).collect();
+    let back = |upto: usize, at_to: usize| -> Vec<(String, String)> {
+        let mut lost = Vec::new();
+        for i in 0..upto { // those still on their temporary name, and those already on their new one
+            let now = if i < at_to { &pairs[i].1 } else { &tmp[i] };
+            if std::fs::rename(now, &pairs[i].0).is_err() { lost.push((now.clone(), pairs[i].0.clone())); }
+        }
+        lost
+    };
+    for (i, (from, _)) in pairs.iter().enumerate() {
+        if let Err(e) = std::fs::rename(from, &tmp[i]) { return Err((format!("{}: {e}", name_of(from)), back(i, 0))); }
+    }
+    for (i, (from, to)) in pairs.iter().enumerate() {
+        let taken = Path::new(to).exists() && !from.eq_ignore_ascii_case(to);
+        let r = if taken { Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the name is taken")) } else { std::fs::rename(&tmp[i], to) };
+        if let Err(e) = r { return Err((format!("{}: {e}", name_of(to)), back(pairs.len(), i))); }
+    }
+    Ok(())
+}
+
+/// Undoes the steps, off the UI thread. Returns what is left to try again, and the notes for the status line.
+fn run_undo(steps: Vec<Step>) -> (Vec<Step>, usize, usize, Option<String>) {
+    shell::com_init_sta();
+    let (mut left, mut gone, mut changed, mut error) = (Vec::new(), 0, 0, None::<String>);
+    let exists = |p: &str| Path::new(p).exists();
+    let ready: Vec<Step> = steps.into_iter().filter(|s| {
+        let moved_on = matches!(s.kind, StepKind::Recycle | StepKind::Move | StepKind::Rename) && s.stamp != 0 && exists(&s.path) && ferry::stamp(Path::new(&s.path)) != s.stamp;
+        if moved_on { changed += 1; }
+        !moved_on
+    }).collect();
+    let renames: Vec<(String, String)> = ready.iter().filter(|s| s.kind == StepKind::Rename && exists(&s.path)).map(|s| (s.path.clone(), s.to.clone())).collect();
+    if !renames.is_empty() { if let Err((e, lost)) = rename_all(&renames) { left.extend(lost.iter().map(|(now, want)| step(StepKind::Rename, now, want))); error.get_or_insert(e); } }
+    for s in ready.iter().filter(|s| s.kind == StepKind::Restore) {
+        if !exists(&s.to) { gone += 1; continue; } // emptied from the bin: nothing left to bring back
+        if let Err(e) = shell::bin_restore(std::slice::from_ref(&s.to)) { left.push(s.clone()); error.get_or_insert(e); }
+    }
+    let recycle: Vec<PathBuf> = ready.iter().filter(|s| s.kind == StepKind::Recycle && exists(&s.path)).map(|s| PathBuf::from(&s.path)).collect();
+    if !recycle.is_empty() { if let Err(e) = shell::recycle(&recycle) { error.get_or_insert(e); } }
+    for s in ready.iter().filter(|s| s.kind == StepKind::Move && exists(&s.path)) {
+        if let Some(p) = Path::new(&s.to).parent() { let _ = std::fs::create_dir_all(p); }
+        if Path::new(&s.to).exists() { error.get_or_insert(format!("{} is back in its place already", name_of(&s.to))); continue; }
+        if let Err(e) = ferry::move_back(Path::new(&s.path), Path::new(&s.to)) { error.get_or_insert(format!("{}: {e}", name_of(&s.path))); }
+    }
+    let mut dirs: Vec<&Step> = ready.iter().filter(|s| s.kind == StepKind::Rmdir).collect();
+    dirs.sort_by_key(|s| std::cmp::Reverse(s.path.len()));
+    for s in &dirs { let _ = std::fs::remove_dir(&s.path); } // fails while something is still in it: then it stays
+    // what still stands where the operation put it is tried again next time (a folder still holding something stays, quietly)
+    let mut stays: Vec<Step> = ready.iter().filter(|s| matches!(s.kind, StepKind::Recycle | StepKind::Move) && exists(&s.path)).cloned().collect();
+    if !stays.is_empty() || !left.is_empty() { stays.extend(dirs.iter().filter(|s| exists(&s.path)).map(|s| (*s).clone())); }
+    left.extend(stays);
+    (left, gone, changed, error)
+}
+
 
 #[link(name = "user32")]
 extern "system" {
@@ -141,7 +293,7 @@ impl App {
             Cmd::NewFolder => if p.can_write() {
                 let name = tools::names::new_name(Path::new(&dir), "New folder", "");
                 match std::fs::create_dir(join(&dir, &name)) {
-                    Ok(()) => { self.undo.push(Undo::Created(join(&dir, &name))); p.pending_rename = Some(name); p.refresh(&mut self.s, &self.bg); }
+                    Ok(()) => { let path = join(&dir, &name); self.remember(UndoEntry { what: format!("new folder {name}"), steps: vec![made(&path)], job: None }, None); let p = &mut self.panes[side]; p.pending_rename = Some(name); p.refresh(&mut self.s, &self.bg); }
                     Err(e) => self.say(format!("Can't create a folder here: {e}")),
                 }
             },
@@ -167,23 +319,29 @@ impl App {
                         if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct { bg.send(Msg::Status(format!("Compressing to {name}… {pct}%"))); }
                     }).map_err(|e| format!("Can't compress: {e}"))?;
                     bg.send(Msg::Select { side, names: vec![name.clone()] });
+                    bg.send(Msg::Remember(UndoEntry { what: format!("zip {name}"), steps: vec![made(&zip)], job: None }, None));
                     Ok(format!("Compressed to {name}"))
                 });
             },
             Cmd::ExtractHere => if let Some(path) = first_path.filter(|_| p.can_write()) {
                 self.say("Extracting…");
                 // "here" must not overwrite anything: a name already there stops it before anything is written
-                work(&self.bg, move || find::archive::extract_all(Path::new(&path), Path::new(&dir)).map(|_| format!("Extracted {}", name_of(&path)))
+                let bg = self.bg.clone();
+                work(&self.bg, move || find::archive::extract_all(Path::new(&path), Path::new(&dir)).map(|_| {
+                        let top: Vec<Step> = find::archive::list(Path::new(&path), "").unwrap_or_default().iter().map(|i| made(&join(&dir, &i.name))).collect();
+                        bg.send(Msg::Remember(UndoEntry { what: format!("extract {}", name_of(&path)), steps: top, job: None }, None));
+                        format!("Extracted {}", name_of(&path)) })
                     .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{e} — use Extract to folder") } else { format!("Extract failed: {e}") }));
             },
             Cmd::ExtractToFolder => if let Some(path) = first_path.filter(|_| p.can_write()) {
                 let name = name_of(&path);
                 let stem = name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(name.clone());
                 let target = join(&dir, &tools::names::new_name(Path::new(&dir), &stem, ""));
-                self.undo.push(Undo::Created(target.clone()));
                 self.say("Extracting…");
                 let (bg, folder) = (self.bg.clone(), name_of(&target));
-                work(&self.bg, move || { std::fs::create_dir_all(&target).map_err(|e| e.to_string())?; find::archive::extract_all(Path::new(&path), Path::new(&target)).map_err(|e| format!("Extract failed: {e}"))?; bg.send(Msg::Select { side, names: vec![folder] }); Ok(format!("Extracted {name}")) });
+                work(&self.bg, move || { std::fs::create_dir_all(&target).map_err(|e| e.to_string())?; find::archive::extract_all(Path::new(&path), Path::new(&target)).map_err(|e| format!("Extract failed: {e}"))?;
+                    bg.send(Msg::Remember(UndoEntry { what: format!("extract {name}"), steps: vec![made(&target)], job: None }, None));
+                    bg.send(Msg::Select { side, names: vec![folder] }); Ok(format!("Extracted {name}")) });
             },
             Cmd::ExtractTo => self.d.ask(Ask::ExtractTo, "Extract to", "Folder", &other),
             Cmd::Mount => if let Some(path) = first_path {
@@ -211,7 +369,11 @@ impl App {
                     let name = tools::names::shortcut_name(Path::new(&dir), &name_of(&path.to_string_lossy()));
                     match shell::create_shortcut(path, Path::new(&join(&dir, &name))) { Ok(()) => made.push(name), Err(e) => { self.status = e; break; } }
                 }
-                if !made.is_empty() { p.pending_select = Some(made); p.refresh(&mut self.s, &self.bg); }
+                if !made.is_empty() {
+                    let steps = made.iter().map(|n| self::made(&join(&dir, n))).collect();
+                    p.pending_select = Some(made.clone()); p.refresh(&mut self.s, &self.bg);
+                    self.remember(UndoEntry { what: if made.len() == 1 { format!("shortcut {}", made[0]) } else { format!("{} shortcuts", made.len()) }, steps, job: None }, None);
+                }
             },
             Cmd::RunAdmin => if let Some(path) = first_path { shell::run_as_admin(Path::new(&path)); },
             Cmd::Duplicates => {
@@ -369,7 +531,18 @@ impl App {
                     let arrived: Vec<String> = log.iter().filter_map(|d| match d { ferry::Done::Copied { dst } | ferry::Done::Moved { dst, .. } | ferry::Done::CreatedDir { dst } => Some(dst) })
                         .filter(|d| d.parent() == Some(snap.dest.as_path())).filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
                     for p in self.panes.iter_mut() { if !arrived.is_empty() && Path::new(p.dir()) == snap.dest.as_path() { p.pending_select = Some(arrived.clone()); } }
-                    if !log.is_empty() { self.undo.push(Undo::Transfer(log)); }
+                    let suffix = match snap.phase { ferry::Phase::Cancelled => " (cancelled)", ferry::Phase::Failed => " (stopped)", _ => "" };
+                    match job.journal() {
+                        Some(file) => { let bg = self.bg.clone(); std::thread::spawn(move || match read_journal(&file, suffix) {
+                            Some(mut e) => { e.job = Some(id); bg.send(Msg::Remember(e, Some(file))); }
+                            None => { let _ = std::fs::remove_file(&file); }
+                        }); }
+                        None if !log.is_empty() => {
+                            let steps = log.iter().map(|d| match d { ferry::Done::Copied { dst } => made(&dst.to_string_lossy()), ferry::Done::Moved { src, dst } => step(StepKind::Move, &dst.to_string_lossy(), &src.to_string_lossy()), ferry::Done::CreatedDir { dst } => step(StepKind::Rmdir, &dst.to_string_lossy(), "") }).collect();
+                            self.remember(UndoEntry { what: format!("{}{suffix}", snap.title), steps, job: Some(id) }, None);
+                        }
+                        None => {}
+                    }
                     self.drives_at = std::time::Instant::now() - std::time::Duration::from_secs(60); // the drives' free space, read again
                     self.status = snap.errors.first().cloned().unwrap_or(snap.title);
                     if !snap.errors.is_empty() && self.s.transfers == "window" { self.d.transfers = true; }
@@ -404,11 +577,7 @@ impl App {
             let mut roots: std::collections::HashMap<String, bool> = Default::default();
             paths.iter().cloned().partition(|p| { let r = pane::drive_root(&p.to_string_lossy()).to_lowercase(); !*roots.entry(r.clone()).or_insert_with(|| shell::recycle_bin_enabled(Path::new(&r))) })
         };
-        if !on.is_empty() {
-            self.undo.push(Undo::Recycled(on.clone()));
-            let n = on.len();
-            work(&self.bg, move || shell::recycle(&on).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
-        }
+        if !on.is_empty() { self.recycle_undoably(on); }
         if !off.is_empty() {
             let what = if let [one] = &off[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", off.len()) };
             let paths = off;
@@ -430,12 +599,7 @@ impl App {
             }
             Confirmed::Gather(sources, dest) => { self.d.gather_ok = true; self.submit(ferry::Kind::Move, sources, dest); }
             Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
-            Confirmed::Recycle(paths) => { // Duplicates: Ctrl+Z in the main window brings them back
-                self.undo.push(Undo::Recycled(paths.clone()));
-                let n = paths.len();
-                let bg = self.bg.clone();
-                work(&self.bg, move || { let r = shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))); bg.send(Msg::RefreshAll); r });
-            }
+            Confirmed::Recycle(paths) => self.recycle_undoably(paths), // Duplicates: Ctrl+Z in the main window brings them back
             Confirmed::Reset(groups) => {
                 let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale);
                 for g in groups { self.s.reset(g); }
@@ -467,6 +631,7 @@ impl App {
                 if ask == Ask::Group {
                     let target = join(&dir, &text);
                     if let Err(e) = std::fs::create_dir(&target) { self.say(format!("Can't create {text}: {e}")); return; }
+                    self.remember(UndoEntry { what: format!("new folder {text}"), steps: vec![step(StepKind::Rmdir, &target, "")], job: None }, None);
                     let sources = self.panes[side].selected_paths();
                     self.submit(ferry::Kind::Move, sources, target);
                     self.panes[side].pending_select = Some(vec![text]);
@@ -478,7 +643,7 @@ impl App {
                     let path = join(&dir, &name);
                     if Path::new(&path).exists() { self.say(format!("{name} already exists")); return; }
                     match std::fs::write(&path, ty.map(|t| t.content.as_slice()).unwrap_or(&[])) {
-                        Ok(()) => { self.undo.push(Undo::Created(path)); self.panes[side].pending_select = Some(vec![name]); self.panes[side].refresh(&mut self.s, &self.bg); }
+                        Ok(()) => { self.remember(UndoEntry { what: format!("new file {name}"), steps: vec![made(&path)], job: None }, None); self.panes[side].pending_select = Some(vec![name]); self.panes[side].refresh(&mut self.s, &self.bg); }
                         Err(e) => self.say(format!("Can't create {name}: {e}")),
                     }
                 }
@@ -496,45 +661,91 @@ impl App {
         // only a change of case may land on a name that exists
         if Path::new(&new).exists() && !old.eq_ignore_ascii_case(&new) { self.say(format!("{name} already exists")); return; }
         match std::fs::rename(&old, &new) {
-            Ok(()) => { self.undo.push(Undo::Rename { from: old, to: new }); p.pending_select = Some(vec![name.to_string()]); p.refresh(&mut self.s, &self.bg); }
+            Ok(()) => { let e = UndoEntry { what: format!("rename to {name}"), steps: vec![step(StepKind::Rename, &new, &old)], job: None }; let p = &mut self.panes[side]; p.pending_select = Some(vec![name.to_string()]); p.refresh(&mut self.s, &self.bg); self.remember(e, None); }
             Err(e) => self.say(format!("Can't rename: {e}")),
         }
     }
 
-    /// Multi-rename, applied: through temporary names when two files swap, so no step lands on a name still in use.
+    /// Multi-rename, applied all at once (through temporary names, so two files may swap); a failure puts every name back.
     pub fn rename_many(&mut self, dir: &str, pairs: Vec<(String, String)>) {
-        let mut done = 0;
-        let temp: Vec<(String, String, String)> = pairs.into_iter().filter(|(a, b)| a != b).enumerate().map(|(i, (a, b))| (a, format!("~flr{i}.tmp"), b)).collect();
-        for (from, mid, _) in &temp { if let Err(e) = std::fs::rename(join(dir, from), join(dir, mid)) { self.status = format!("Can't rename {from}: {e}"); } }
-        for (from, mid, to) in &temp {
-            if !Path::new(&join(dir, mid)).exists() { continue; }
-            match std::fs::rename(join(dir, mid), join(dir, to)) {
-                Ok(()) => { done += 1; self.undo.push(Undo::Rename { from: join(dir, from), to: join(dir, to) }); }
-                Err(e) => { let _ = std::fs::rename(join(dir, mid), join(dir, from)); self.status = format!("Can't rename {from}: {e}"); }
+        let pairs: Vec<(String, String)> = pairs.into_iter().filter(|(a, b)| a != b).map(|(a, b)| (join(dir, &a), join(dir, &b))).collect();
+        if pairs.is_empty() { return; }
+        match rename_all(&pairs) {
+            Ok(()) => {
+                let steps = pairs.iter().map(|(from, to)| step(StepKind::Rename, to, from)).collect();
+                self.remember(UndoEntry { what: format!("rename of {}", plural(pairs.len(), "item")), steps, job: None }, None);
+                self.say(format!("{} renamed", plural(pairs.len(), "item")));
+            }
+            Err((e, lost)) if lost.is_empty() => self.say(format!("Nothing renamed: {e}")),
+            Err((e, lost)) => {
+                let n = lost.len(); // some couldn't get their old name back: Ctrl+Z tries again
+                self.remember(UndoEntry { what: format!("rename of {}", plural(n, "item")), steps: lost.iter().map(|(now, want)| step(StepKind::Rename, now, want)).collect(), job: None }, None);
+                self.say(format!("Nothing renamed: {e}. {} couldn't get their old name back; Ctrl+Z tries again", plural(n, "item")));
             }
         }
-        if self.status.is_empty() || done > 0 { self.say(format!("{} renamed", plural(done, "item"))); }
         self.bg.send(Msg::RefreshAll);
     }
 
-    fn undo_last(&mut self) {
-        let Some(step) = self.undo.pop() else { self.say("Nothing to undo"); return };
-        match step {
-            Undo::Transfer(log) => work(&self.bg, move || { let errors = ferry::undo(&log); if let Some(e) = errors.into_iter().next() { Err(e) } else { Ok("Undone".into()) } }),
-            Undo::Rename { from, to } => { match std::fs::rename(&to, &from) { Ok(()) => self.say(format!("Renamed back to {}", name_of(&from))), Err(e) => self.say(format!("Can't undo the rename: {e}")) } self.bg.send(Msg::RefreshAll); }
-            // what was created is removed only while it is still empty
-            Undo::Created(path) => {
-                let p = Path::new(&path);
-                let ok = if p.is_dir() { std::fs::remove_dir(p).is_ok() } else { std::fs::metadata(p).map(|m| m.len() == 0).unwrap_or(false) && std::fs::remove_file(p).is_ok() };
-                self.say(if ok { format!("Removed {}", name_of(&path)) } else { format!("{} is no longer empty: left in place", name_of(&path)) });
-                self.bg.send(Msg::RefreshAll);
+    /// An operation's steps, kept (the last 50) and saved off the UI thread; `journal` (a transfer's) is deleted once saved.
+    pub fn remember(&mut self, e: UndoEntry, journal: Option<PathBuf>) {
+        if e.steps.is_empty() { if let Some(j) = journal { let _ = std::fs::remove_file(j); } return; }
+        self.undo.push(e);
+        if self.undo.len() > 50 { self.undo.remove(0); }
+        self.save_undo(journal);
+    }
+
+    fn save_undo(&mut self, journal: Option<PathBuf>) {
+        let (list, dir, bg) = (self.undo.clone(), self.s.dir.clone(), self.bg.clone());
+        std::thread::spawn(move || {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _g = LOCK.lock();
+            match write_undo(&dir, &list) {
+                Ok(()) => if let Some(j) = journal { let _ = std::fs::remove_file(j); },
+                Err(e) => bg.send(Msg::Status(format!("Undo history not saved: {e}"))),
             }
-            Undo::Recycled(paths) => work(&self.bg, move || {
-                let ids: Vec<String> = shell::bin_list().into_iter().filter(|b| paths.contains(&b.original)).map(|b| b.id).collect();
-                if ids.is_empty() { return Err("Not in the Recycle Bin any more".into()); }
-                shell::bin_restore(&ids).map(|_| format!("{} restored", plural(ids.len(), "item")))
-            }),
-        }
+        });
+    }
+
+    /// To the Recycle Bin, as one Undo entry. Right after, off the UI thread, each path is matched to the item it became
+    /// in the bin, so Undo restores exactly that one and never a later deletion from the same place.
+    fn recycle_undoably(&mut self, paths: Vec<PathBuf>) {
+        let (bg, n) = (self.bg.clone(), paths.len());
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(2); // the bin's clock and ours may differ a little
+        work(&self.bg, move || {
+            let r = shell::recycle(&paths);
+            let want: std::collections::HashSet<String> = paths.iter().filter(|p| !p.exists()).map(|p| p.to_string_lossy().to_lowercase()).collect();
+            let mut seen = std::collections::HashSet::new();
+            let steps: Vec<Step> = shell::bin_list().into_iter().filter(|b| b.deleted >= when && want.contains(&b.original.to_string_lossy().to_lowercase()))
+                .filter(|b| seen.insert(b.original.to_string_lossy().to_lowercase())) // the newest of each (the list is newest first)
+                .map(|b| Step { kind: StepKind::Restore, path: b.original.to_string_lossy().into_owned(), to: b.id, stamp: 0 }).collect();
+            let what = if let [one] = &paths[..] { format!("delete of {}", name_of(&one.to_string_lossy())) } else { format!("delete of {} items", crate::pane_ui::group(n)) };
+            bg.send(Msg::Remember(UndoEntry { what, steps, job: None }, None));
+            r.map(|_| format!("{} moved to the Recycle Bin", plural(n, "item")))
+        });
+    }
+
+    fn undo_last(&mut self) { let at = self.undo.len().checked_sub(1); self.undo_at(at); }
+
+    /// Ctrl+Z (the last entry), a transfer's Undo button.
+    pub fn undo_at(&mut self, at: Option<usize>) {
+        if self.undoing { self.say("Still undoing"); return; }
+        let Some(e) = at.filter(|&i| i < self.undo.len()).map(|i| self.undo.remove(i)) else { self.say("Nothing to undo"); return };
+        self.undoing = true;
+        self.say(format!("Undoing {}\u{2026}", e.what));
+        let bg = self.bg.clone();
+        std::thread::spawn(move || { let (left, gone, changed, error) = run_undo(e.steps.clone()); bg.send(Msg::Undone(e, left, gone, changed, error)); });
+    }
+
+    pub fn undone(&mut self, e: UndoEntry, left: Vec<Step>, gone: usize, changed: usize, error: Option<String>) {
+        self.undoing = false;
+        let partly = !left.is_empty();
+        let what = e.what.clone();
+        if partly { self.undo.push(UndoEntry { steps: left, ..e }); }
+        self.save_undo(None);
+        let notes: Vec<String> = [(gone, "no longer in the Recycle Bin"), (changed, "changed since, left alone")].iter().filter(|(n, _)| *n > 0).map(|(n, t)| format!("{n} {t}")).collect();
+        self.say(format!("{}{}{}", if partly { format!("Partly undone: {what}. Ctrl+Z tries the rest") } else { format!("Undone: {what}") },
+            if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) }, match (&error, partly) { (Some(e), true) => format!(": {e}"), _ => String::new() }));
+        self.bg.send(Msg::RefreshAll);
     }
 
     /// Shift+F2: what differs between the two folders is selected in both (missing on the other side, or not the same size and date).
@@ -586,5 +797,41 @@ impl App {
         let kind = if ctrl { ferry::Kind::Copy } else if shift || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
         self.active = side;
         self.submit(kind, files, dest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_survives_a_restart_and_puts_names_back() {
+        let dir = std::env::temp_dir().join(format!("flr-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        std::fs::write(p("a.txt"), "a").unwrap();
+        std::fs::write(p("b.txt"), "bb").unwrap();
+        // two files swap names: no step may land on a name still in use
+        rename_all(&[(p("a.txt"), p("b.txt")), (p("b.txt"), p("a.txt"))]).unwrap();
+        assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "bb");
+        let e = UndoEntry { what: "rename of 2 items".into(), steps: vec![step(StepKind::Rename, &p("b.txt"), &p("a.txt")), step(StepKind::Rename, &p("a.txt"), &p("b.txt"))], job: None };
+        write_undo(&dir, &[e]).unwrap();
+        let back = load_undo(&dir);
+        assert_eq!(back.len(), 1);
+        let (left, _, changed, _) = run_undo(back[0].steps.clone());
+        assert!(left.is_empty() && changed == 0);
+        assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "a");
+        // a journal left by a transfer that never finished comes back as an entry, and goes once read
+        std::fs::create_dir_all(journal_dir(&dir)).unwrap();
+        std::fs::write(journal_dir(&dir).join("1-1.txt"), format!("move\t{}\nmoved\t{}\t{}\t5\n", dir.display(), p("x"), p("a.txt"))).unwrap();
+        let back = load_undo(&dir);
+        assert_eq!(back.last().unwrap().what, "move of a.txt (interrupted)");
+        assert_eq!(back.last().unwrap().steps[0].kind, StepKind::Move);
+        assert!(std::fs::read_dir(journal_dir(&dir)).unwrap().next().is_none());
+        // something put in its place since is left alone
+        let (left, _, changed, _) = run_undo(back.last().unwrap().steps.clone());
+        assert!(left.is_empty() && changed == 1 && Path::new(&p("a.txt")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -161,7 +161,8 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
         let h = job_card_h(job);
         let r = Rect::from_min_size(pos2(right.left(), y), vec2(right.width(), h));
         card(ui, r, &app.th, None);
-        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))), |ui| crate::dialogs::job_ui(ui, job, &app.th, true));
+        let at = app.undo.iter().position(|e| e.job == Some(job.id()));
+        if ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))), |ui| crate::dialogs::job_ui(ui, job, &app.th, true, at.is_some())).inner { app.undo_at(at); }
         y += h + 8.0;
     }
     if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), y - 8.0 + if app.s.stats == 2 { 10.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
@@ -171,7 +172,7 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
 /// A transfer's card under the panes: taller while it asks what to do with files already there.
 fn job_card_h(job: &ferry::Job) -> f32 {
     let s = job.snapshot();
-    if s.phase == ferry::Phase::Conflicts { 140.0 } else if job.finished() { 54.0 + 18.0 * s.errors.len().min(3) as f32 } else { 92.0 }
+    if s.phase == ferry::Phase::Conflicts { 140.0 } else if job.finished() { 76.0 + 18.0 * s.errors.len().min(3) as f32 } else { 92.0 }
 }
 
 /// Settings → Background image: the picture cropped to fill the window, as much of it as Strength says, darkened or

@@ -747,6 +747,8 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     // ---- Transfers: the total over a card for each copy or move ----
     if d.transfers {
         let jobs = app.engine.jobs();
+        let undo_of: Vec<Option<usize>> = jobs.iter().map(|j| app.undo.iter().position(|e| e.job == Some(j.id()))).collect();
+        let mut undo_job = None;
         let open = os_window(ctx, &mut wins, &look, "transfers", "Transfers \u{2014} File Labs", [640.0, 0.0], Some([460.0, 120.0]), egui::Margin::ZERO, |ui| {
             let snaps: Vec<_> = jobs.iter().map(|j| (j.finished(), j.snapshot())).collect();
             let running: Vec<_> = snaps.iter().filter(|(f, s)| !f && !s.paused && s.phase != ferry::Phase::Conflicts).map(|(_, s)| s).collect();
@@ -778,13 +780,16 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 8 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                    for job in jobs.iter().rev() { card(ui, &th, |ui| job_ui(ui, job, &th, false)); }
+                    for (job, &at) in jobs.iter().zip(&undo_of).rev() {
+                        card(ui, &th, |ui| if job_ui(ui, job, &th, false, at.is_some()) { undo_job = at; });
+                    }
                     if jobs.iter().any(|j| j.finished()) && tab_with(ui, &th, None, "Clear finished", false, egui::vec2(9.0, 3.0)).clicked() { app.engine.remove_finished(); }
                 });
             });
             if jobs.iter().any(|j| !j.finished()) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
         });
         if !open { d.transfers = false; wins.remove("transfers"); }
+        if undo_job.is_some() { app.undo_at(undo_job); }
     }
 
     // ---- History (History_Click): a menu hanging from the button's right edge, the closed tabs, then the folders visited ----
@@ -1188,7 +1193,9 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 
 /// A copy or move: its title, where it goes, progress, its questions and buttons. In the Transfers window, and on its
 /// card under the panes (`card`: no speed chart, fewer lines).
-pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool) {
+/// A transfer's card; true when its Undo button was clicked (`undo`: there is still something of it to undo).
+pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool, undo: bool) -> bool {
+    let mut undone = false;
     let s = job.snapshot();
     ui.horizontal(|ui| {
         ui.label(RichText::new(&s.title).font(theme::semibold(12.5)));
@@ -1226,6 +1233,8 @@ pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool
     }
     for e in s.errors.iter().take(if card { 3 } else { 6 }) { ui.colored_label(theme::hex("#F87171"), e); }
     if !card { for n in job.notes().iter().take(3) { ui.label(dim(n.clone(), th)); } }
+    if undo && job.finished() { undone = ui.small_button("Undo").on_hover_text("Takes this transfer back").clicked(); }
+    undone
 }
 
 // ---- Settings: a window of its own, as File Labs' SettingsWindow.xaml: a page per group, picked on the left ----

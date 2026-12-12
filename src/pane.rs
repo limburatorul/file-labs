@@ -37,7 +37,9 @@ pub enum Msg {
     Host(shell::HostEvent),
     DupFolder(bool, PathBuf),                 // Duplicates: a folder picked to search too (true), or to move the copies into
     BinStatus(String),                        // the Recycle Bin window's status line
-    Picked(String),                            // Settings → Background image → Choose…: the picture picked                    // the icon by the clock, a copy handing over a folder
+    Picked(String),
+    Remember(crate::ops::UndoEntry, Option<std::path::PathBuf>), // an operation's undo steps, worked out on a worker; the journal they came from
+    Undone(crate::ops::UndoEntry, Vec<crate::ops::Step>, usize, usize, Option<String>), // what is left, gone from the bin, changed since, the error                            // Settings → Background image → Choose…: the picture picked                    // the icon by the clock, a copy handing over a folder
 }
 
 pub struct Loaded { pub listing: Shared, pub order: Vec<u32>, pub sort: Sort, pub stats: Stats }
