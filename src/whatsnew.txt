@@ -1,6 +1,12 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.1 | 2026-12-13 | Icons back
+Two things 2.0 lost on the way, put back.
+**Fixed**
+- Folders you open often (subfolders of the one on screen, your other tabs) showed drawn signs instead of Windows' icons, and no folder sizes. They were read ahead to open at once, and once on screen nobody asked for their icons. They get their icons, sizes and versions again, and File Labs notices new files in them as it should.
+- **FileLabs.exe** has its icon again: docks, taskbars and shortcuts that read it from the program showed a blank window instead of File Labs.
+
 ## 2.0.0 | 2026-12-12 | Rewritten in Rust
 File Labs 2.0 is the same file manager written again from the first line, in Rust instead of .NET. It opens in a third of the time, shows a folder of 100,000 files eight times sooner, and is one 9 MB program instead of 223 MB of runtime. Your settings, Quick access, folder sizes and default file manager carry over.
 **How much faster**
