@@ -77,6 +77,8 @@ struct Doc {
     diff: Option<(String, String)>, // a comparison: the other file's path and text; read-only
     rows: Vec<(Option<usize>, Option<usize>)>, // the comparison's lines, lined up
     hl: Option<(String, usize, f32, LayoutJob)>, line: usize, col: usize, chosen: usize,
+    caret: usize, // where the cursor is (a character), kept with the open files so a file reopens where it was left
+    put: Option<(usize, usize)>, // a selection to put in the text box on the next frame (a find, Go to line, a reopened file)
 }
 impl Doc {
     fn dirty(&self) -> bool { self.diff.is_none() && (self.text != self.saved || self.enc != self.enc_saved || self.crlf != self.crlf_saved) }
@@ -92,6 +94,26 @@ pub struct Editor {
     preview: bool, scroll_to: Option<f32>, // the Markdown preview beside the text; where the minimap sends the view
     gear: bool, menu: Option<u8>, asking: Option<Asking>, checked: f64,
     answer: Option<usize>, // the self-test's answer to the question
+    find: Option<Find>, goto: Option<String>, // Ctrl+F / Ctrl+H, and Ctrl+G
+}
+
+/// The find bar: what to look for, what to put instead (Ctrl+H shows it), match case; `at` the match in hand.
+struct Find { query: String, with: String, replace: bool, case: bool, at: usize, focus: bool, jump: bool }
+
+/// Where `q` is in `text`, as character ranges.
+fn matches(text: &str, q: &str, case: bool) -> Vec<(usize, usize)> {
+    if q.is_empty() { return vec![]; }
+    let (hay, needle) = if case { (text.to_string(), q.to_string()) } else { (text.to_lowercase(), q.to_lowercase()) };
+    if hay.len() != text.len() { return vec![]; } // ponytail: a lowercase that changes byte lengths (rare scripts) finds nothing; per-char folding if it matters
+    let qn = q.chars().count();
+    let mut out = vec![];
+    let (mut chars, mut last) = (0usize, 0usize);
+    for (b, _) in hay.match_indices(&needle) {
+        chars += text[last..b].chars().count();
+        last = b;
+        out.push((chars, chars + qn));
+    }
+    out
 }
 
 fn state_file() -> std::path::PathBuf { crate::settings::data_dir().join("editor.txt") }
@@ -156,13 +178,13 @@ fn read(path: &str) -> Result<Doc, String> {
     let tabs = text.lines().any(|l| l.starts_with('\t'));
     let two = text.lines().filter_map(|l| { let n = l.len() - l.trim_start_matches(' ').len(); (n > 0 && !l.trim().is_empty()).then_some(n) }).min() == Some(2);
     Ok(Doc { path: path.into(), saved: text.clone(), text, enc, enc_saved: enc, legacy: enc == Enc::Legacy, crlf, crlf_saved: crlf, spaces: !tabs, tab: if two { 2 } else { 4 },
-             lang: lang_of(&name_of(path)), stamp: stamp(path), disk: None, diff: None, rows: Vec::new(), hl: None, line: 1, col: 1, chosen: 0 })
+             lang: lang_of(&name_of(path)), stamp: stamp(path), disk: None, diff: None, rows: Vec::new(), hl: None, line: 1, col: 1, chosen: 0, caret: 0, put: None })
 }
 
 impl Editor {
     /// The editor as it was left: its settings and the files it had open, `except` the one being opened now.
     pub fn new(except: &str) -> Editor {
-        let mut e = Editor { docs: Vec::new(), on: 0, note: String::new(), font: 13.0, wrap: false, spaces: true, tab: 4, minimap: true, whitespace: false, preview: false, scroll_to: None, gear: false, menu: None, asking: None, checked: 0.0, answer: None };
+        let mut e = Editor { docs: Vec::new(), on: 0, note: String::new(), font: 13.0, wrap: false, spaces: true, tab: 4, minimap: true, whitespace: false, preview: false, scroll_to: None, gear: false, menu: None, asking: None, checked: 0.0, answer: None, find: None, goto: None };
         let saved = std::fs::read_to_string(state_file()).unwrap_or_default();
         let mut lines = saved.lines();
         if let Some(s) = lines.next() {
@@ -172,12 +194,16 @@ impl Editor {
                 if let [m, ws] = rest { e.minimap = *m == "1"; e.whitespace = *ws == "1"; }
             }
         }
-        for p in lines.filter(|p| !p.eq_ignore_ascii_case(except) && Path::new(p).is_file()) { if let Ok(d) = read(p) { e.docs.push(d); } }
+        for l in lines {
+            let (p, caret) = l.split_once('\t').map(|(p, c)| (p, c.parse().unwrap_or(0))).unwrap_or((l, 0));
+            if p.eq_ignore_ascii_case(except) || !Path::new(p).is_file() { continue; }
+            if let Ok(mut d) = read(p) { let c = caret.min(d.text.chars().count()); d.caret = c; d.put = Some((c, c)); e.docs.push(d); }
+        }
         e
     }
     pub fn remember(&self) {
         let mut s = format!("{} {} {} {} {} {}\n", self.font, self.wrap as u8, self.spaces as u8, self.tab, self.minimap as u8, self.whitespace as u8);
-        for d in self.docs.iter().filter(|d| d.diff.is_none()) { s += &d.path; s.push('\n'); }
+        for d in self.docs.iter().filter(|d| d.diff.is_none()) { s += &format!("{}\t{}\n", d.path, d.caret); }
         let _ = std::fs::create_dir_all(crate::settings::data_dir());
         let _ = std::fs::write(state_file(), s);
     }
@@ -218,7 +244,21 @@ impl Editor {
         let d = &mut self.docs[i];
         if d.diff.is_some() { return true; }
         let text = if d.crlf { d.text.replace('\n', "\r\n") } else { d.text.clone() };
-        match std::fs::write(&d.path, encode(&text, d.enc)) {
+        // written whole beside the file, then put in its place in one step: a save cut short leaves the old file whole.
+        // Where that isn't allowed (Program Files, another user's folder), through the temp folder with Windows' consent.
+        let path = Path::new(&d.path);
+        let tmp = path.with_file_name(format!(".{}.flsave", name_of(&d.path)));
+        let r = std::fs::write(&tmp, encode(&text, d.enc)).and_then(|_| shell::replace_file(&tmp, path)).map_err(|e| { let _ = std::fs::remove_file(&tmp); e });
+        let r = match r {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let tmp = std::env::temp_dir().join(format!("flsave-{}", name_of(&d.path)));
+                let ok = std::fs::write(&tmp, encode(&text, d.enc)).is_ok() && shell::copy_elevated(&tmp, path);
+                let _ = std::fs::remove_file(&tmp);
+                if ok { Ok(()) } else { Err(e) }
+            }
+            r => r,
+        };
+        match r {
             Ok(()) => { d.saved = d.text.clone(); d.enc_saved = d.enc; d.crlf_saved = d.crlf; d.stamp = stamp(&d.path); d.disk = None; true }
             Err(e) => { self.note = format!("Couldn't save {}: {e}", name_of(&d.path)); false }
         }
@@ -251,6 +291,7 @@ pub(super) fn draw(e: &mut Editor, ctx: &egui::Context, wins: &mut HashMap<&'sta
         tabs(e, ui, th, bar);
         let mut top = bar.bottom();
         if !e.note.is_empty() || e.docs[e.on].disk.is_some() { top += disk_bar(e, ui, th, egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), top + 34.0))); }
+        if e.find.is_some() || e.goto.is_some() { top += find_bar(e, ui, egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), top + if e.find.as_ref().is_some_and(|f| f.replace) { 36.0 } else { 34.0 }))); }
         let status = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - 24.0), full.max);
         let main = egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), status.top()));
         let on = e.on;
@@ -285,6 +326,83 @@ fn keys(e: &mut Editor, ui: &mut egui::Ui) {
     if next && n > 1 { e.on = (e.on + 1) % n; }
     if prev && n > 1 { e.on = (e.on + n - 1) % n; }
     if zoom != 1.0 { e.font = (e.font * zoom).clamp(8.0, 40.0).round(); }
+    let (find, replace, goto) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::CTRL, egui::Key::F), i.consume_key(egui::Modifiers::CTRL, egui::Key::H), i.consume_key(egui::Modifiers::CTRL, egui::Key::G)));
+    if find || replace {
+        // what is selected becomes what is looked for, when it is on one line
+        let d = &e.docs[e.on];
+        let picked: String = egui::TextEdit::load_state(ui.ctx(), egui::Id::new(("editor-text", &d.path))).and_then(|s| s.cursor.char_range())
+            .map(|r| { let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)); d.text.chars().skip(a).take(b - a).collect() }).filter(|t: &String| !t.contains('\n')).unwrap_or_default();
+        let f = e.find.get_or_insert(Find { query: String::new(), with: String::new(), replace: false, case: false, at: 0, focus: true, jump: false });
+        if !picked.is_empty() { f.query = picked; f.jump = true; }
+        f.replace = replace || f.replace && !find; f.focus = true;
+    }
+    if goto { e.goto = Some(String::new()); e.find = None; }
+}
+
+/// The find bar (Ctrl+F; Ctrl+H adds Replace), or Go to line (Ctrl+G), under the tabs. Its height.
+fn find_bar(e: &mut Editor, ui: &mut egui::Ui, r: egui::Rect) -> f32 {
+    ui.painter().rect_filled(r, 0.0, theme::hex("#1f242c"));
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0_f32, line()));
+    let on = e.on;
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(egui::vec2(12.0, 5.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let ui = &mut inner;
+    if let Some(text) = &mut e.goto {
+        let lines = e.docs[on].text.matches('\n').count() + 1;
+        ui.label(format!("Go to line (1–{lines})"));
+        let resp = ui.add(egui::TextEdit::singleline(text).desired_width(90.0).id(egui::Id::new("editor-goto")));
+        if !resp.has_focus() && !resp.lost_focus() { resp.request_focus(); }
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if let Ok(n) = text.trim().parse::<usize>() {
+                let d = &mut e.docs[on];
+                let n = n.clamp(1, lines);
+                let at: usize = d.text.split('\n').take(n - 1).map(|l| l.chars().count() + 1).sum();
+                d.put = Some((at, at));
+            }
+            e.goto = None;
+        } else if esc || resp.lost_focus() { e.goto = None; }
+        return r.height();
+    }
+    let Some(f) = &mut e.find else { return 0.0 };
+    let d = &mut e.docs[on];
+    let found = matches(&d.text, &f.query, f.case);
+    let q = ui.add(egui::TextEdit::singleline(&mut f.query).desired_width(220.0).hint_text("Find").id(egui::Id::new("editor-find")));
+    if f.focus { q.request_focus(); f.focus = false; }
+    if q.changed() { f.at = 0; f.jump = true; }
+    let (enter, shift, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Escape)));
+    let step = |f: &mut Find, by: isize| if !found.is_empty() { f.at = ((f.at as isize + by).rem_euclid(found.len() as isize)) as usize; f.jump = true; };
+    if q.lost_focus() && enter { step(f, if shift { -1 } else { 1 }); q.request_focus(); }
+    ui.label(egui::RichText::new(if f.query.is_empty() { String::new() } else if found.is_empty() { "No results".into() } else { format!("{} of {}", f.at.min(found.len() - 1) + 1, found.len()) }).color(Color32::from_rgb(0x9d, 0xa5, 0xb4)));
+    if ui.small_button("\u{2191}").on_hover_text("Previous (Shift+Enter)").clicked() { step(f, -1); }
+    if ui.small_button("\u{2193}").on_hover_text("Next (Enter)").clicked() { step(f, 1); }
+    if ui.selectable_label(f.case, "Aa").on_hover_text("Match case").clicked() { f.case = !f.case; f.at = 0; f.jump = true; }
+    if f.replace {
+        ui.add_space(10.0);
+        ui.add(egui::TextEdit::singleline(&mut f.with).desired_width(180.0).hint_text("Replace"));
+        if ui.button("Replace").clicked() && !found.is_empty() {
+            let (a, b) = found[f.at.min(found.len() - 1)];
+            let (ba, bb) = (d.text.char_indices().nth(a).map_or(d.text.len(), |x| x.0), d.text.char_indices().nth(b).map_or(d.text.len(), |x| x.0));
+            d.text.replace_range(ba..bb, &f.with);
+            f.jump = true;
+        }
+        if ui.button("Replace all").clicked() && !found.is_empty() {
+            let n = found.len();
+            for &(a, b) in found.iter().rev() {
+                let (ba, bb) = (d.text.char_indices().nth(a).map_or(d.text.len(), |x| x.0), d.text.char_indices().nth(b).map_or(d.text.len(), |x| x.0));
+                d.text.replace_range(ba..bb, &f.with);
+            }
+            e.note = format!("Replaced {n}");
+        }
+    } else if ui.small_button("Replace\u{2026}").clicked() { f.replace = true; }
+    let Some(f) = &mut e.find else { return r.height() };
+    if f.jump { if let Some(&(a, b)) = found.get(f.at.min(found.len().saturating_sub(1))) { e.docs[on].put = Some((a, b)); } f.jump = false; }
+    if esc || ui.add(egui::Button::new("\u{2715}").frame(false)).on_hover_text("Close (Esc)").clicked() {
+        // what was found stays selected, in the text, for typing over
+        if let Some(&(a, b)) = found.get(f.at.min(found.len().saturating_sub(1))) { e.docs[on].put = Some((a, b)); }
+        e.find = None;
+        ui.memory_mut(|m| m.request_focus(egui::Id::new(("editor-text", &e.docs[on].path))));
+    }
+    r.height()
 }
 
 /// The tabs: the one shown lighter with the accent along its top, a dot instead of the × while it has changes.
@@ -374,6 +492,15 @@ fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
             }
         }
     }
+    // a selection asked for (a find, Go to line, a reopened file): into the text box, which then scrolls to it
+    if let Some((a, b)) = d.put.take() {
+        let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+        st.store(ui.ctx(), id);
+        d.caret = b;
+        if ui.memory(|m| m.focused().is_none()) { ui.memory_mut(|m| m.request_focus(id)); }
+        ui.data_mut(|m| m.insert_temp(id.with("reveal"), b));
+    }
     let lang = d.lang;
     let mut hl = d.hl.take();
     let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
@@ -400,7 +527,24 @@ fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
     d.hl = hl;
     let offset = shown.state.offset.y;
     let (g, out) = shown.inner;
+    // the place asked for, brought into view (the text box only does that for its own cursor while it has the keyboard)
+    if let Some(at) = ui.data_mut(|m| m.remove_temp::<usize>(id.with("reveal"))) {
+        let y = out.galley.pos_from_ccursor(egui::text::CCursor::new(at)).top() + 4.0;
+        if y < offset || y > offset + area.height() - 40.0 { e.scroll_to = Some((y - area.height() / 3.0).max(0.0)); ui.ctx().request_repaint(); }
+    }
+    // what the find bar finds: each match marked, the one in hand brighter
+    if let Some(f) = e.find.as_ref().filter(|f| !f.query.is_empty()) {
+        let p = ui.painter_at(area);
+        for (k, (a, b)) in matches(&d.text, &f.query, f.case).into_iter().enumerate() {
+            let (ra, rb) = (out.galley.pos_from_ccursor(egui::text::CCursor::new(a)), out.galley.pos_from_ccursor(egui::text::CCursor::new(b)));
+            if (ra.top() - rb.top()).abs() > 1.0 { continue; } // across a wrap: left unmarked
+            let rect = egui::Rect::from_min_max(egui::pos2(ra.left(), ra.top()), egui::pos2(rb.left().max(ra.left() + 2.0), ra.bottom())).translate(out.galley_pos.to_vec2());
+            if !area.intersects(rect) { continue; }
+            p.rect_filled(rect, 2.0, if k == f.at { Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 0x70) } else { Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 0x30) });
+        }
+    }
     if let Some(r) = out.cursor_range {
+        d.caret = r.primary.ccursor.index;
         let (a, b) = (r.primary.ccursor.index, r.secondary.ccursor.index);
         let before: String = d.text.chars().take(a).collect();
         d.line = before.matches('\n').count() + 1;
@@ -810,6 +954,13 @@ fn ask(e: &mut Editor, a: Asking, ctx: &egui::Context, wins: &mut HashMap<&'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn find_counts_in_characters() {
+        // "ț" is two bytes: the ranges are characters, as the text box wants them
+        assert_eq!(matches("țară Ară ară", "ară", false), vec![(1, 4), (5, 8), (9, 12)]);
+        assert_eq!(matches("țară Ară ară", "Ară", true), vec![(5, 8)]);
+        assert!(matches("abc", "", false).is_empty());
+    }
     #[test]
     fn every_encoding_comes_back_as_it_was() {
         for e in [Enc::Utf8, Enc::Utf8Bom, Enc::Utf16Le, Enc::Utf16Be] {

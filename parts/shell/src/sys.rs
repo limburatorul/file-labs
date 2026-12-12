@@ -145,6 +145,37 @@ pub fn terminal_here(dir: &Path) {
     }
 }
 
+/// Puts `tmp` in the place of `dst` in one step (ReplaceFile: `dst` keeps its attributes and permissions); a new file
+/// is simply renamed into place. A save cut short leaves the old file whole.
+pub fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    if !dst.exists() { return std::fs::rename(tmp, dst); }
+    let (t, d) = (wide(tmp), wide(dst));
+    unsafe { ReplaceFileW(PCWSTR(d.as_ptr()), PCWSTR(t.as_ptr()), PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None) }.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+/// Copies `from` over `to` with administrator rights (Windows asks first); waits for it. False when declined or failed.
+pub fn copy_elevated(from: &Path, to: &Path) -> bool {
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    let args = wide(format!("/c copy /y \"{}\" \"{}\"", from.display(), to.display()));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: w!("cmd.exe"),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: 0, // SW_HIDE
+        ..Default::default()
+    };
+    unsafe {
+        if ShellExecuteExW(&mut info).is_err() || info.hProcess.is_invalid() { return false; }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = windows::Win32::Foundation::CloseHandle(info.hProcess);
+        code == 0
+    }
+}
+
 /// Windows mounts the image as Explorer's Mount does: its class's own "mount" verb (the extension's
 /// default program may be another one, here .vhd belonged to VirtualBox). False when it didn't start.
 pub fn mount_image(path: &Path) -> bool {
