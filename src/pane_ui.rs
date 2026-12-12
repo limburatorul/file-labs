@@ -49,6 +49,7 @@ pub struct Cx<'a> {
     pub typing: bool,     // a text box has the keyboard: the list doesn't take keys
     pub drop_pt: Option<Pos2>, // files from another app are being dragged over the window, here
     pub cut: &'a [String],     // cut and not yet pasted: drawn faded, as in Explorer
+    pub single: bool,          // one pane on screen
 }
 
 /// The folder a drop at `pt` goes into: a folder's row (or a shortcut to a folder) under it, else none.
@@ -84,10 +85,19 @@ pub fn glyph_btn(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash, glyph: char,
 }
 
 /// A menu that opens from a button, under it or (at the window's bottom) above it.
-pub fn popup(ui: &Ui, resp: &Response, above: bool, add: impl FnOnce(&mut Ui)) {
+pub fn popup(ui: &Ui, resp: &Response, above: bool, add: impl FnOnce(&mut Ui)) { popup_with(ui, resp, above, egui::PopupCloseBehavior::CloseOnClick, add) }
+pub fn popup_with(ui: &Ui, resp: &Response, above: bool, close: egui::PopupCloseBehavior, add: impl FnOnce(&mut Ui)) {
     let id = resp.id.with("menu");
     if resp.clicked() { ui.memory_mut(|m| m.toggle_popup(id)); }
-    egui::popup::popup_above_or_below_widget(ui, id, resp, if above { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below }, egui::PopupCloseBehavior::CloseOnClick, |ui| { ui.set_min_width(170.0); add(ui) });
+    egui::popup::popup_above_or_below_widget(ui, id, resp, if above { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below }, close, |ui| { ui.set_min_width(170.0); add(ui) });
+}
+
+/// A folder's subfolders, by name, for the path bar's chevrons and suggestions (at most 300).
+fn subfolders(dir: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().to_string_lossy().into_owned())).filter(|(n, _)| !n.starts_with('$')).take(300).collect()).unwrap_or_default();
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
 }
 
 pub fn row_height(s: &Settings) -> f32 { (17.0 + 2.0 * s.row_pad) * s.scale[3] }
@@ -173,8 +183,20 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let mut x = rect.left();
     for i in 0..n {
         let tr = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(tw - 4.0, rect.height() - 4.0));
-        let resp = ui.interact(tr, Id::new(("tab", p.side, i)), Sense::click());
+        let resp = ui.interact(tr, Id::new(("tab", p.side, i)), Sense::click_and_drag()).on_hover_text(&p.tabs[i]);
         let on = i == p.tab;
+        // dragged: along the row it moves there; let go over the other pane, it moves to that pane
+        if resp.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
+        if resp.drag_stopped() { if let Some(pt) = resp.interact_pointer_pos() {
+            let toward_other = if p.side == 0 { pt.x > rect.right() } else { pt.x < rect.left() };
+            if toward_other && !cx.single { cx.acts.push(Act::NewTab(1 - p.side, p.tabs[i].clone(), true)); if !p.pinned[i] { cx.acts.push(Act::CloseTab(p.side, i)); } }
+            else if rect.x_range().contains(pt.x) {
+                let to = (((pt.x - rect.left()) / tw) as usize).min(n - 1);
+                let pins = p.pinned.iter().filter(|x| **x).count();
+                let to = if p.pinned[i] { to.min(pins.saturating_sub(1)) } else { to.max(pins) }; // pinned tabs keep to the left
+                p.move_tab(i, to, cx.s);
+            }
+        } }
         if on && th.strip.is_some() { ui.painter().rect_filled(tr, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, if th.own_field { th.field } else { th.window }); } // the active tab: the pane's own ground
         else if on { ui.painter().rect_filled(tr, CornerRadius::same(6), th.veil(20)); }
         else if resp.hovered() { ui.painter().rect_filled(tr, CornerRadius::same(6), if th.dark_strip { Color32::from_white_alpha(0x18) } else { th.veil(10) }); }
@@ -192,11 +214,21 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let mut close_others = false;
         resp.context_menu(|ui| {
             if ui.button(if pinned { "Unpin tab" } else { "Pin tab" }).clicked() { toggle_pin = true; ui.close_menu(); }
+            if !pinned && n > 1 && ui.button("Close tab").clicked() { cx.acts.push(Act::CloseTab(side, i)); ui.close_menu(); }
             if ui.button("Close the other tabs").clicked() { close_others = true; ui.close_menu(); }
             if ui.button("Open in the other pane").clicked() { cx.acts.push(Act::NewTab(1 - side, dir.clone(), true)); ui.close_menu(); }
         });
-        if toggle_pin { p.pinned[i] = !p.pinned[i]; p.save_tabs(cx.s); }
-        if close_others { for k in (0..p.tabs.len()).rev() { if k != i { cx.acts.push(Act::CloseTab(p.side, k)); } } }
+        if toggle_pin { // a pinned tab goes left, after the pinned ones; unpinned, it goes to the first unpinned place
+            p.pinned[i] = !p.pinned[i];
+            let pins = p.pinned.iter().filter(|x| **x).count();
+            let to = if p.pinned[i] { pins - 1 } else { pins };
+            p.move_tab(i, to.min(n - 1), cx.s);
+            p.save_tabs(cx.s);
+        }
+        if close_others { // the one kept comes to the front first
+            if i != p.tab { cx.acts.push(Act::SwitchTab(p.side, i)); }
+            for k in (0..p.tabs.len()).rev() { if k != i { cx.acts.push(Act::CloseTab(p.side, k)); } }
+        }
         x += tw;
     }
     let plus = Rect::from_center_size(pos2(x + 16.0, rect.center().y), vec2(26.0, 24.0));
@@ -224,6 +256,11 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let br = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(bw, rect.height() - 4.0));
         let resp = glyph_btn(ui, br, ("nav", p.side, which), glyph, 12.0, if enabled { th.fg } else { th.faint }, th, tip);
         if resp.clicked() && enabled { cx.acts.push(Act::Navigate(p.side, ["<back>", "<forward>", "<up>"][which as usize].into())); }
+        if resp.middle_clicked() && enabled { // where it would go, in a new tab behind this one
+            let dir = p.dir().to_string();
+            let to = match which { 0 => p.back.last().cloned(), 1 => p.fwd.last().cloned(), _ => Some(parent_of(&dir).unwrap_or_else(|| THIS_PC.to_string())) };
+            if let Some(to) = to { cx.acts.push(Act::NewTab(p.side, to, false)); }
+        }
         x += bw;
     }
     x += 6.0;
@@ -234,7 +271,26 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let id = Id::new(("path", p.side));
         let resp = ui.put(path_rect.shrink2(vec2(0.0, 3.0)), egui::TextEdit::singleline(text).id(id).font(theme::ui_font(12.5)).desired_width(path_rect.width()));
         if p.edit_focus { resp.request_focus(); p.edit_focus = false; }
-        if resp.lost_focus() {
+        // suggestions: the folders that start with what is typed after the last backslash
+        let mut picked = None;
+        if resp.has_focus() {
+            let typed = expand_env(text.trim());
+            if let Some(cut) = typed.rfind('\\') {
+                let (dir, start) = (&typed[..=cut], typed[cut + 1..].to_lowercase());
+                let key = Id::new(("suggest", p.side));
+                let cached: Option<(String, Vec<(String, String)>)> = ui.data(|d| d.get_temp(key));
+                let subs = match cached { Some((d, s)) if d == dir => s, _ => { let s = subfolders(dir); ui.data_mut(|d| d.insert_temp(key, (dir.to_string(), s.clone()))); s } };
+                let hits: Vec<&(String, String)> = subs.iter().filter(|(n, _)| n.to_lowercase().starts_with(&start) && n.len() > start.len()).take(10).collect();
+                if !hits.is_empty() {
+                    egui::Area::new(Id::new(("suggestbox", p.side))).order(egui::Order::Foreground).fixed_pos(pos2(path_rect.left(), path_rect.bottom()))
+                        .show(ui.ctx(), |ui| egui::Frame::popup(ui.style()).show(ui, |ui| { ui.set_min_width(path_rect.width().min(420.0));
+                            for (n, path) in hits { if ui.selectable_label(false, n).clicked() { picked = Some(path.clone()); } } }));
+                    if ui.input(|i| i.key_pressed(egui::Key::Tab)) { *text = format!("{}\\", subs.iter().find(|(n, _)| n.to_lowercase().starts_with(&start)).map(|x| x.1.clone()).unwrap_or_default()); }
+                }
+            }
+        }
+        if let Some(to) = picked { p.edit_path = None; cx.acts.push(Act::Navigate(p.side, to)); }
+        else if resp.lost_focus() {
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let to = expand_env(text.trim());
             p.edit_path = None;
@@ -258,7 +314,23 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
             if resp.clicked() { cx.acts.push(Act::Navigate(p.side, parts[i].1.clone())); }
             if resp.middle_clicked() { cx.acts.push(Act::NewTab(p.side, parts[i].1.clone(), false)); }
             cx_x += w + 10.0;
-            ui.painter().text(pos2(cx_x + 8.0, sr.center().y), Align2::CENTER_CENTER, '\u{E76C}', theme::icons(8.0), th.faint);
+            // the chevron after a part: its subfolders, to go straight to one
+            let chev = Rect::from_min_size(pos2(cx_x, sr.top()), vec2(16.0, sr.height()));
+            let cr = ui.interact(chev, Id::new(("chev", p.side, i)), Sense::click());
+            if cr.hovered() { ui.painter().rect_filled(chev, CornerRadius::same(4), th.veil(22)); }
+            ui.painter().text(chev.center(), Align2::CENTER_CENTER, '\u{E76C}', theme::icons(8.0), th.faint);
+            let (side, here) = (p.side, parts[i].1.clone());
+            let next = parts.get(i + 1).map(|x| x.0.to_lowercase());
+            popup_with(ui, &cr, false, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    let subs = subfolders(&here);
+                    if subs.is_empty() { ui.weak("No folders"); }
+                    for (name, path) in subs {
+                        let on = next.as_deref() == Some(&name.to_lowercase()); // the one the path goes on through
+                        if ui.selectable_label(on, &name).clicked() { cx.acts.push(Act::Navigate(side, path)); }
+                    }
+                });
+            });
             cx_x += 16.0;
         }
         let rest = Rect::from_min_max(pos2(cx_x.min(path_rect.right()), path_rect.top()), path_rect.max);
@@ -287,14 +359,40 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         if glyph_btn(ui, funnel, ("filterx", p.side), '\u{E711}', 9.0, th.dim, th, "Clear (Esc)").clicked() { cx.acts.push(Act::LeaveSearch(p.side)); }
     } else {
         let resp = glyph_btn(ui, funnel, ("funnel", p.side), '\u{E71C}', 11.0, th.dim, th, "Search terms");
-        let mut add: Option<&str> = None;
-        popup(ui, &resp, false, |ui| {
+        let mut add: Option<String> = None;
+        let filter = p.filter.clone();
+        let has = |term: &str| filter.split_whitespace().any(|t| term.trim() == t);
+        let custom = Id::new(("funnelcustom", p.side));
+        let (mut mb, mut date): (f32, String) = ui.data(|d| d.get_temp(custom)).unwrap_or((100.0, chrono::Local::now().format("%Y-%m-%d").to_string()));
+        popup_with(ui, &resp, false, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             for (label, term) in [("Bigger than 10 MB", "size:>10MB "), ("Smaller than 1 KB", "size:<1KB "), ("Changed today", "within:today "), ("Changed this week", "within:7d "),
-                ("After a date", "after:2026-01-01 "), ("Before a date", "before:2026-01-01 "), ("Regular expression", "re:\"^IMG_\\d+\" "), ("Text inside files (Enter)", "content:\"text\" ")] {
-                if ui.button(label).clicked() { add = Some(term); }
+                ("Regular expression", "re:\"^IMG_\\d+\" "), ("Text inside files (Enter)", "content:\"text\" ")] {
+                if ui.selectable_label(has(term), label).clicked() { add = Some(term.into()); ui.memory_mut(|m| m.close_popup()); }
             }
+            ui.separator();
+            ui.horizontal(|ui| { // a size of your own
+                ui.add(egui::DragValue::new(&mut mb).range(0.001..=1_000_000.0).speed(1.0).suffix(" MB"));
+                if ui.small_button("Bigger").clicked() { add = Some(format!("size:>{mb}MB ")); ui.memory_mut(|m| m.close_popup()); }
+                if ui.small_button("Smaller").clicked() { add = Some(format!("size:<{mb}MB ")); ui.memory_mut(|m| m.close_popup()); }
+            });
+            ui.horizontal(|ui| { // a date of your own
+                ui.add(egui::TextEdit::singleline(&mut date).desired_width(90.0).hint_text("2026-01-31"));
+                let ok = chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").is_ok();
+                if ui.add_enabled(ok, egui::Button::new("After").small()).clicked() { add = Some(format!("after:{} ", date.trim())); ui.memory_mut(|m| m.close_popup()); }
+                if ui.add_enabled(ok, egui::Button::new("Before").small()).clicked() { add = Some(format!("before:{} ", date.trim())); ui.memory_mut(|m| m.close_popup()); }
+            });
         });
-        if let Some(term) = add { p.filter.push_str(term); p.filter_focus = true; p.apply_filter(); }
+        ui.data_mut(|d| d.insert_temp(custom, (mb, date)));
+        if let Some(term) = add {
+            // a term of the same kind is replaced (one size, one date each way), the same one again is taken out
+            let kind = |t: &str| t.split(':').next().map(|k| if k == "size" { t.get(..6).unwrap_or(t).to_string() } else { k.to_string() }).unwrap_or_default();
+            let again = has(&term);
+            let k = kind(term.trim());
+            let mut kept: Vec<&str> = p.filter.split_whitespace().filter(|t| !t.contains(':') || kind(t) != k).collect();
+            if !again { kept.push(term.trim()); }
+            p.filter = kept.join(" ") + " ";
+            p.filter_focus = true; p.apply_filter();
+        }
     }
 }
 

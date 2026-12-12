@@ -328,10 +328,12 @@ impl Pane {
 
     // ---- tabs ----
 
+    /// A new tab opens right after the one in front, as in a browser.
     pub fn new_tab(&mut self, dir: &str, front: bool, s: &mut Settings, bg: &Bg) {
-        self.tabs.push(dir.to_string());
-        self.pinned.push(false);
-        if front { self.switch_tab(self.tabs.len() - 1, s, bg); }
+        let at = (self.tab + 1).min(self.tabs.len());
+        self.tabs.insert(at, dir.to_string());
+        self.pinned.insert(at, false);
+        if front { self.switch_tab(at, s, bg); }
         self.save_tabs(s);
     }
 
@@ -363,6 +365,16 @@ impl Pane {
         if at < self.tab { self.tab -= 1; } else if at == self.tab { let to = self.tab.min(self.tabs.len() - 1); self.tab = to; self.switch_tab(to, s, bg); }
         self.save_tabs(s);
         true
+    }
+
+    /// A tab moved to `to` (a drag along the row, or pinning: pinned tabs keep to the left).
+    pub fn move_tab(&mut self, from: usize, to: usize, s: &mut Settings) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to { return; }
+        let (t, pin) = (self.tabs.remove(from), self.pinned.remove(from));
+        self.tabs.insert(to, t);
+        self.pinned.insert(to, pin);
+        self.tab = if self.tab == from { to } else if from < self.tab && to >= self.tab { self.tab - 1 } else if from > self.tab && to <= self.tab { self.tab + 1 } else { self.tab };
+        self.save_tabs(s);
     }
 
     pub fn save_tabs(&self, s: &mut Settings) {
