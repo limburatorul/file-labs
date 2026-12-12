@@ -357,11 +357,51 @@ mod tests {
 
 /// The main window keeps its style without WS_SYSMENU: winit sets the style again on every change of state, and
 /// with the system-menu style back Windows draws its caption buttons, faintly, behind File Labs' own.
+static MAX_BUTTON: [std::sync::atomic::AtomicI32; 4] = [const { std::sync::atomic::AtomicI32::new(0) }; 4];
+static MAX_HOT: AtomicBool = AtomicBool::new(false);
+
+/// Where the app draws its maximize button, in the window's pixels (all 0: none drawn). Over it the window answers
+/// Windows as its maximize button, so Windows 11 shows its snap layouts there.
+pub fn set_max_button(l: i32, t: i32, r: i32, b: i32) { for (a, v) in MAX_BUTTON.iter().zip([l, t, r, b]) { a.store(v, Ordering::Relaxed); } }
+static ENDING: AtomicBool = AtomicBool::new(false);
+/// Windows is signing out or shutting down: the app quits for real (not to the tray) and saves on the way.
+pub fn session_ending() -> bool { ENDING.load(Ordering::Relaxed) }
+
+/// The mouse is over the maximize button (Windows, not the app, has the mouse there).
+pub fn max_button_hot() -> bool { MAX_HOT.load(Ordering::Relaxed) }
+
 pub fn keep_without_system_menu(h: isize) {
     unsafe extern "system" fn strip(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
-        if msg == WM_STYLECHANGING && wp.0 as i32 == GWL_STYLE.0 {
-            let s = &mut *(lp.0 as *mut STYLESTRUCT);
-            s.styleNew &= !WS_SYSMENU.0;
+        const HTMAXBUTTON: usize = 9;
+        match msg {
+            WM_STYLECHANGING if wp.0 as i32 == GWL_STYLE.0 => {
+                let s = &mut *(lp.0 as *mut STYLESTRUCT);
+                s.styleNew &= !WS_SYSMENU.0;
+            }
+            WM_NCHITTEST => {
+                let r: Vec<i32> = MAX_BUTTON.iter().map(|a| a.load(Ordering::Relaxed)).collect();
+                if r[2] > r[0] {
+                    let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut pt);
+                    if pt.x >= r[0] && pt.x < r[2] && pt.y >= r[1] && pt.y < r[3] { return LRESULT(HTMAXBUTTON as isize); }
+                }
+            }
+            WM_NCMOUSEMOVE => {
+                let hot = wp.0 == HTMAXBUTTON;
+                if hot != MAX_HOT.swap(hot, Ordering::Relaxed) {
+                    if hot { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false);
+                }
+            }
+            WM_NCMOUSELEAVE | WM_MOUSEMOVE => if MAX_HOT.swap(false, Ordering::Relaxed) { let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false); },
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp.0 == HTMAXBUTTON => return LRESULT(0),
+            // signing out: a close of our own goes in the queue now, ahead of the end, so settings and tabs are saved
+            WM_QUERYENDSESSION => if !ENDING.swap(true, Ordering::Relaxed) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); },
+            WM_NCLBUTTONUP if wp.0 == HTMAXBUTTON => {
+                let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+                return LRESULT(0);
+            }
+            _ => {}
         }
         unsafe { DefSubclassProc(h, msg, wp, lp) }
     }

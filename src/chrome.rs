@@ -834,12 +834,18 @@ pub fn window_buttons(ui: &mut Ui, right: f32, top: f32, h: f32, th: &Theme, max
     ui.painter().text(hist.center(), Align2::CENTER_CENTER, '\u{E81C}', theme::icons(15.0), if th.dark_strip { Color32::WHITE } else { th.fg });
     if resp.clicked() { acts.push(Act::ShowHistory(hist)); }
     x += 46.0;
-    if th.buttons == "lights" { return; } // they sit in the sidebar's corner
+    if th.buttons == "lights" { shell::set_max_button(0, 0, 0, 0); return; } // they sit in the sidebar's corner
     let p = ui.painter().clone();
     for (role, win) in [Win::Minimize, Win::Maximize, Win::Close].into_iter().enumerate() {
         let w = match th.buttons { "98" => 25.0 + if role == 2 { 2.0 } else { 0.0 }, "xp" => 29.0, _ => 46.0 };
         let cell = Rect::from_min_size(pos2(x, top), vec2(w - 2.0, h));
-        let resp = ui.interact(cell, Id::new(("winbtn", role)), Sense::click());
+        let mut resp = ui.interact(cell, Id::new(("winbtn", role)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, ["Minimize", if maximized { "Restore" } else { "Maximize" }, "Close"][role]));
+        if role == 1 { // Windows has the mouse over this one (snap layouts): its hover comes from there
+            let k = ui.ctx().pixels_per_point();
+            shell::set_max_button((cell.left() * k) as i32, (cell.top() * k) as i32, (cell.right() * k) as i32, (cell.bottom() * k) as i32);
+            if shell::max_button_hot() { resp = resp.on_hover_text("Maximize"); resp.flags |= egui::response::Flags::HOVERED; }
+        }
         match th.buttons {
             "98" => {
                 // pixel for pixel: a 24×21 raised grey button with its black glyph on a 20×17 face

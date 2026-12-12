@@ -84,6 +84,9 @@ pub fn glyph_btn(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash, glyph: char,
     let resp = ui.interact(rect, Id::new(id), Sense::click());
     if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(4), th.veil(if resp.is_pointer_button_down_on() { 46 } else { 26 })); }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, theme::icons(size), color);
+    // a screen reader hears its name (the tooltip's text up to the key in brackets), not a nameless button
+    let name = tip.split(" (").next().unwrap_or(tip).to_string();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
 }
 
@@ -187,6 +190,8 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     for i in 0..n {
         let tr = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(tw - 4.0, rect.height() - 4.0));
         let resp = ui.interact(tr, Id::new(("tab", p.side, i)), Sense::click_and_drag()).on_hover_text(&p.tabs[i]);
+        let tab_name = title_of(&p.tabs[i]);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, i == p.tab, &tab_name));
         let on = i == p.tab;
         // dragged: along the row it moves there; let go over the other pane, it moves to that pane
         if resp.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }

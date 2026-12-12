@@ -227,6 +227,19 @@ fn work(bg: &Bg, job: impl FnOnce() -> Result<String, String> + Send + 'static) 
 fn plural(n: usize, what: &str) -> String { if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") } }
 
 /// The "exe" of a sister app's card (%APPDATA%\ProtagonistLabs\apps\<id>.json), when that exe is on disk.
+/// A backup a sister app made (a .stash from Stash 2.1, a .bkl from Backup Labs 1.3), told by its first bytes, and
+/// the app and switch that open it; None when it isn't one or the app is missing or too old (Windows opens it then).
+fn backup_app(path: &str) -> Option<(String, &'static str)> {
+    let ext = Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
+    let (id, switch, min, magic): (&str, &str, (u32, u32), &[u8]) = match ext.as_str() { "stash" => ("stash", "--browse", (2, 1), b"STASHENC"), "bkl" => ("backuplabs", "--open", (1, 3), b"BKLENC1\0"), _ => return None };
+    let mut head = [0u8; 8];
+    let n = std::io::Read::read(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
+    if !(head[..n].starts_with(b"PK\x03\x04") || head[..n] == *magic) { return None; } // a zip, or the app's own encrypted form
+    let exe = sister_exe(id)?;
+    let v: Vec<u32> = shell::file_version(Path::new(&exe))?.split('.').filter_map(|x| x.parse().ok()).collect();
+    ((v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0)) >= min).then_some((exe, switch))
+}
+
 fn sister_exe(id: &str) -> Option<String> {
     let card = crate::reel::root().join("apps").join(format!("{id}.json"));
     let text = std::fs::read_to_string(card).ok()?;
@@ -467,6 +480,7 @@ impl App {
             let to = if e.is_dir { Some(path.clone()) } else { pane::lnk_folder(&p.listing.dir, e).or_else(|| (p.archive.is_none() && find::archive::is_archive_name(&path)).then(|| path.clone())) };
             if let Some(to) = to { p.navigate(&to, None, true, &mut self.s, &self.bg); return; }
             if p.archive.is_none() && self.s.internal_editor && is_text(&e.name) { self.d.open_editor(&path, None); return; }
+            if p.archive.is_none() { if let Some((exe, switch)) = backup_app(&path) { let _ = std::process::Command::new(exe).arg(switch).arg(&path).spawn(); return; } }
             if let Some((zip, inner)) = p.archive.clone() {
                 // a file inside an archive is opened from a copy in the temp folder
                 let (name, bg) = (e.name.to_string(), self.bg.clone());

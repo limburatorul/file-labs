@@ -101,6 +101,8 @@ pub fn bump(list: &mut Vec<String>, path: &str, max: usize) {
 
 pub(crate) fn data_dir() -> PathBuf {
     if let Ok(p) = std::env::var("FLR_PROFILE") { if !p.is_empty() { return PathBuf::from(p); } }
+    // a portable copy (portable.txt beside the exe) keeps everything in Data beside it, so the folder can travel
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) { if dir.join("portable.txt").exists() { return dir.join("Data"); } }
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("ProtagonistLabs").join("File Labs Rust")
 }

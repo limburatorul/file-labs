@@ -1906,9 +1906,10 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
             card(ui, th, |ui| {
                 heading(ui, th, "About", None);
                 para(ui, format!("File Labs Rust {} \u{00B7} Protagonist Labs\nTransfers run on the Ferry engine. Settings live in {}", crate::VERSION, s.dir.display()), 12.0, muted(th), 0.0);
-                if app.first_frame_ms > 0 {
+                // the last start, from startup.log (a start hidden at sign-in isn't timed: the one before shows)
+                if let Some(last) = std::fs::read_to_string(s.dir.join("startup.log")).ok().and_then(|t| t.lines().last().map(str::to_string)) {
                     ui.add_space(6.0);
-                    para(ui, format!("This start: the window was drawn {} ms after launch.", app.first_frame_ms), 12.0, muted(th), 0.0);
+                    para(ui, format!("Last start: {last}"), 12.0, muted(th), 0.0);
                 }
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {

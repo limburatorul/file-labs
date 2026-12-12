@@ -71,6 +71,7 @@ pub struct App {
     pub ql_used: bool,   // QuickLook was asked to show something: it follows the selection from then on
     pub ql_last: String,
     pub first_frame_ms: u128,
+    pub start_logged: bool,
     pub transfers_done_at: Option<Instant>,
     tray_start: bool, // started by --tray: hidden on the second frame; maximized again when first shown // everything finished cleanly with the window open: it closes a moment later
 }
@@ -143,7 +144,7 @@ impl App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, transfers_done_at: None, tray_start, s,
+            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, tray_start, s,
         };
         // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
         if !path.is_empty() { app.open_path(0, &path); }
@@ -485,12 +486,30 @@ impl eframe::App for App {
         self.frame_start = Instant::now();
         self.frames += 1;
         if self.frames == 1 { bench::trace("first frame"); self.first_frame_ms = self.started.elapsed().as_millis(); }
+        // the start, kept in startup.log (the last 30): window drawn, files shown, on battery or not
+        if !self.start_logged && self.frames > 1 && !self.tray_start && self.panes.iter().all(|p| !p.loading) {
+            self.start_logged = true;
+            let (window, files, dir) = (self.first_frame_ms, self.started.elapsed().as_millis(), self.s.dir.clone());
+            std::thread::spawn(move || {
+                #[repr(C)] struct Power { ac: u8, flag: u8, percent: u8, saver: u8, life: u32, full: u32 }
+                #[link(name = "kernel32")] extern "system" { fn GetSystemPowerStatus(p: *mut Power) -> i32; }
+                let mut p = Power { ac: 255, flag: 0, percent: 0, saver: 0, life: 0, full: 0 };
+                let battery = unsafe { GetSystemPowerStatus(&mut p) } != 0 && p.ac == 0;
+                let line = format!("{}  window {window} ms  files {files} ms  {}  {VERSION}", chrono::Local::now().format("%Y-%m-%d %H:%M"), if battery { "on battery" } else { "plugged in" });
+                let log = dir.join("startup.log");
+                let mut lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+                lines.push(line);
+                let keep = lines.len().saturating_sub(30);
+                let _ = std::fs::write(&log, lines[keep..].join("\r\n") + "\r\n");
+            });
+        }
         if self.frames == 2 && self.tray_start {
             shell::hide_window(self.hwnd);
             let at = self.s.window.map(|w| egui::pos2(w[0], w[1])).unwrap_or(egui::pos2(100.0, 60.0));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
         }
         // the close button with Close to the notification area on: hidden instead, the icon brings it back
+        if shell::session_ending() { QUITTING.store(true, std::sync::atomic::Ordering::Relaxed); }
         if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && self.host.is_some() && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_tray(ctx);
