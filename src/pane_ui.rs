@@ -12,7 +12,7 @@ use crate::theme::{self, Theme};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cmd {
     Open, OpenNewTab, OpenWith, Edit, QuickView, Cut, Copy, Paste, PasteInto, CopyPath, CopyName, Rename, Delete, DeleteForever,
-    NewFolder, NewFile, CopyOther, MoveOther, CopyTo, MoveTo, Group, Zip, ExtractHere, ExtractTo, Mount, Checksum, Shortcut,
+    NewFolder, NewFile, CopyOther, MoveOther, CopyTo, MoveTo, Group, Zip, ExtractHere, ExtractTo, ExtractToFolder, Mount, Checksum, Shortcut,
     RunAdmin, Duplicates, CompareEditor, Terminal, ShowInExplorer, NativeMenu, Properties, Refresh, SelectAll, Invert,
     SelectPattern, DeselectPattern, Pin, ToDropBin, ComparePanes, Undo, ToggleHidden, GroupDates, SpaceScan, AddShelf, AddReel, Backup,
 }
@@ -260,7 +260,11 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     if p.filter_focus { resp.request_focus(); p.filter_focus = false; }
     if p.filter != before && p.search.is_none() { p.apply_filter(); }
     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !p.filter.trim().is_empty() { cx.acts.push(Act::Search(p.side, p.filter.trim().to_string())); }
-    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) { resp.surrender_focus(); }
+    // Down leaves the box for the list: when what was selected is filtered away, the first match is, so Enter opens it
+    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+        resp.surrender_focus();
+        if !p.rows().iter().any(|&i| p.sel[i as usize]) { p.select_only(0); p.scroll_to = Some(0); }
+    }
     let funnel = Rect::from_center_size(pos2(fr.right() - 13.0, fr.center().y), vec2(20.0, 20.0));
     if !p.filter.is_empty() || p.search.is_some() {
         if glyph_btn(ui, funnel, ("filterx", p.side), '\u{E711}', 9.0, th.dim, th, "Clear (Esc)").clicked() { cx.acts.push(Act::LeaveSearch(p.side)); }
@@ -366,7 +370,7 @@ fn header(ui: &mut Ui, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             if grip.hovered() || grip.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
             if grip.dragged() {
                 let now = cols.x[i + 1] - cols.x[i];
-                cx.s.column_widths.insert(COL_NAMES[i].into(), (now + grip.drag_delta().x).clamp(40.0, 1500.0));
+                cx.s.column_widths.insert(COL_NAMES[i].into(), (now + grip.drag_delta().x).clamp(if i == 0 { 40.0 } else { 0.0 }, 1500.0));
                 cx.s.dirty = true;
             }
             if grip.double_clicked() { cx.s.column_widths.remove(COL_NAMES[i]); cx.s.dirty = true; }
@@ -408,6 +412,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let grid = Grid::of(p.view, view_w, row_h);
     p.d_cols = grid.cols;
     p.view_h = rect.height();
+    p.page_lines = ((rect.height() / grid.cell.y) as usize).max(1);
     let total = grid.lines(n) as f32 * grid.cell.y;
     let max_scroll = (total - rect.height()).max(0.0);
     let list_id = Id::new(("list", p.side));
@@ -701,9 +706,9 @@ pub fn date_group(ft: i64, now: i64) -> &'static str {
 fn footer(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let th = cx.th;
     let total = p.listing.entries.len();
-    let text = if let Some(q) = &p.search {
-        format!("{} found{}", group(p.rows().len()), if q.searching { " · searching…" } else if q.paused { " · paused: Enter in the filter box carries on" } else { "" })
-    } else if p.shown.is_some() { format!("{} of {} match “{}”", group(p.rows().len()), group(total), p.filter.trim()) }
+    let text = if let (Some(q), 0) = (&p.search, p.sel_count) {
+        format!("{} found for “{}”{}  ·  Esc goes back", group(p.rows().len()), q.query, if q.searching { "  ·  searching…" } else if q.paused { "  ·  paused, Enter carries on" } else { "" })
+    } else if p.shown.is_some() && p.sel_count == 0 { format!("{} of {} match “{}”", group(p.rows().len()), group(total), p.filter.trim()) }
     else if p.sel_count > 0 { // summed each frame: a folder's size arrives after it was selected
         let bytes: i64 = p.rows().iter().filter(|&&i| p.sel.get(i as usize) == Some(&true)).filter_map(|&i| p.listing.entries.get(i as usize)).map(|e| e.size().max(0)).sum(); // for a frame after a search the rows can be of the listing before
         format!("{} selected  ·  {}", group(p.sel_count), fmt_size(bytes)) }
@@ -711,12 +716,14 @@ fn footer(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let folders = p.listing.entries.iter().filter(|e| e.is_dir).count();
         let bytes: i64 = p.listing.entries.iter().map(|e| e.size().max(0)).sum();
         let left = p.listing.entries.iter().filter(|e| e.is_dir && e.size() == -1).count();
-        format!("{} folders  ·  {} files  ·  {}{}", group(folders), group(total - folders), fmt_size(bytes), if left > 0 { format!("  ·  measuring {left} folders") } else { String::new() }) };
+        let cached = p.listing.entries.iter().filter(|e| e.is_dir && e.size() >= 0).count();
+        format!("{} folders  ·  {} files  ·  {}{}", group(folders), group(total - folders), fmt_size(bytes),
+            if left == 0 { String::new() } else if cached > 0 { format!("  ·  measuring {left} folders ({cached} cached)") } else { format!("  ·  measuring {left} folders") }) };
     text_in(ui, Rect::from_min_max(pos2(rect.left() + 6.0, rect.top()), pos2(rect.right() - 200.0, rect.bottom())), Align2::LEFT_CENTER, &text, theme::ui_font(11.5), th.dim);
 
     let sort_w = 28.0 + ui.fonts(|f| f.layout_no_wrap(p.sort.key.label().to_string(), theme::ui_font(11.5), th.fg).size().x);
     let sr = Rect::from_min_max(pos2(rect.right() - sort_w - 4.0, rect.top() + 3.0), pos2(rect.right() - 4.0, rect.bottom() - 3.0));
-    let resp = ui.interact(sr, Id::new(("sortbtn", p.side)), Sense::click());
+    let resp = ui.interact(sr, Id::new(("sortbtn", p.side)), Sense::click()).on_hover_text("Sort");
     if resp.hovered() { ui.painter().rect_filled(sr, CornerRadius::same(4), th.veil(22)); }
     ui.painter().text(pos2(sr.left() + 11.0, sr.center().y), Align2::CENTER_CENTER, if p.sort.desc { '\u{E74B}' } else { '\u{E74A}' }, theme::icons(10.0), th.fg);
     ui.painter().text(pos2(sr.left() + 22.0, sr.center().y), Align2::LEFT_CENTER, p.sort.key.label(), theme::ui_font(11.5), th.fg);
@@ -726,9 +733,9 @@ fn footer(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let title = p.view.title();
     let view_w = 28.0 + ui.fonts(|f| f.layout_no_wrap(title.to_string(), theme::ui_font(11.5), th.fg).size().x);
     let vr = Rect::from_min_max(pos2(sr.left() - view_w - 8.0, sr.top()), pos2(sr.left() - 8.0, sr.bottom()));
-    let resp = ui.interact(vr, Id::new(("viewbtn", p.side)), Sense::click());
+    let resp = ui.interact(vr, Id::new(("viewbtn", p.side)), Sense::click()).on_hover_text("View (Ctrl+Shift+1…5)");
     if resp.hovered() { ui.painter().rect_filled(vr, CornerRadius::same(4), th.veil(22)); }
-    ui.painter().text(pos2(vr.left() + 11.0, vr.center().y), Align2::CENTER_CENTER, '\u{E8FD}', theme::icons(11.0), th.fg);
+    ui.painter().text(pos2(vr.left() + 11.0, vr.center().y), Align2::CENTER_CENTER, match p.view { ViewMode::Details => '\u{E8EF}', ViewMode::List => '\u{E8FD}', _ => '\u{E8B9}' }, theme::icons(11.0), th.fg);
     ui.painter().text(pos2(vr.left() + 22.0, vr.center().y), Align2::LEFT_CENTER, title, theme::ui_font(11.5), th.fg);
     let view = p.view;
     popup(ui, &resp, true, |ui| view_menu(ui, side, view, cx.acts));
@@ -752,7 +759,7 @@ pub fn sort_menu(ui: &mut Ui, side: usize, sort: Sort, grouped: bool, acts: &mut
 }
 
 pub fn view_menu(ui: &mut Ui, side: usize, view: ViewMode, acts: &mut Vec<Act>) {
-    for (i, m) in ViewMode::ALL.into_iter().enumerate() {
+    for (i, m) in ViewMode::ALL.into_iter().enumerate().rev() { // the biggest first, as File Labs lists them
         if ui.selectable_label(view == m, format!("{}    Ctrl+Shift+{}", m.title(), i + 1)).clicked() { acts.push(Act::View(side, m)); ui.close_menu(); }
     }
 }
@@ -760,7 +767,7 @@ pub fn view_menu(ui: &mut Ui, side: usize, view: ViewMode, acts: &mut Vec<Act>) 
 // ---- the right-click menu (the compact one; "Windows menu…" opens Windows' own) ----
 
 pub struct MenuState { on_row: bool, count: usize, one: bool, dir: bool, archive: bool, image: bool, lnk: bool, exe: bool, writable: bool, in_search: bool, in_archive: bool,
-    destinations: Vec<String>, view: ViewMode, sort: Sort, grouped: bool, text_file: bool, missing_apps: bool }
+    destinations: Vec<String>, view: ViewMode, sort: Sort, grouped: bool, text_file: bool, missing_apps: bool, stem: String }
 impl MenuState {
     fn of(p: &Pane, on_row: bool, s: &Settings) -> MenuState {
         let sel = p.selected();
@@ -772,6 +779,7 @@ impl MenuState {
             lnk: ext == "lnk", exe: ["exe", "bat", "cmd", "msi", "ps1"].contains(&ext.as_str()), writable: p.can_write(), in_search: p.in_search(),
             in_archive: p.archive.is_some(), destinations: s.destinations.clone(), view: p.view, sort: p.sort, grouped: p.group_dates,
             text_file: first.is_some_and(|e| !e.is_dir), missing_apps: s.missing_apps,
+            stem: first.map(|e| e.name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_else(|| e.name.to_string())).unwrap_or_default(),
         }
     }
 }
@@ -811,7 +819,11 @@ fn menu(ui: &mut Ui, side: usize, m: &MenuState, acts: &mut Vec<Act>) {
         mi(ui, acts, side, "Group into new folder…", "", Cmd::Group, m.writable);
         ui.separator();
         mi(ui, acts, side, "Compress to ZIP", "", Cmd::Zip, m.writable);
-        if m.archive { mi(ui, acts, side, "Extract here", "", Cmd::ExtractHere, m.writable); mi(ui, acts, side, "Extract to…", "", Cmd::ExtractTo, true); }
+        if m.archive {
+            mi(ui, acts, side, "Extract here", "", Cmd::ExtractHere, m.writable);
+            if m.one { mi(ui, acts, side, &format!("Extract to {}\\", m.stem), "", Cmd::ExtractToFolder, m.writable); }
+            mi(ui, acts, side, "Extract to…", "", Cmd::ExtractTo, true);
+        }
         if m.in_archive { mi(ui, acts, side, "Extract to…", "", Cmd::ExtractTo, true); }
         if m.image && m.one { mi(ui, acts, side, "Mount", "", Cmd::Mount, true); }
         if m.one && !m.dir { mi(ui, acts, side, "Checksum (SHA-256)", "", Cmd::Checksum, !m.in_archive); }

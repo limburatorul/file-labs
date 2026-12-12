@@ -219,6 +219,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let cds = &*(lp.0 as *const COPYDATASTRUCT);
             let words = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
             let path = String::from_utf16_lossy(words).trim_end_matches('\0').to_string();
+            if path == "--tray" { return LRESULT(1); } // started at sign-in while it already runs: nothing to show
             forward();
             if !path.is_empty() { emit(HostEvent::Open(path)); }
             LRESULT(1)

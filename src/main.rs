@@ -60,7 +60,8 @@ pub struct App {
     frames: u64,
     pub full_fonts: bool,
     last_save: Instant,
-    drives_at: Instant,
+    pub drives_at: Instant,
+    last_sizes: Instant,
     pub host: Option<shell::Host>,
     pub bg_tex: Option<(String, egui::TextureHandle)>, // Settings → Background image, as shown (its key: path and blur)
     bg_asked: String,
@@ -86,15 +87,16 @@ fn main() -> eframe::Result {
     let s = Settings::load();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tray_start = args.iter().any(|a| a == "--tray");
-    let path = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+    let path = path_arg(&args);
     // one copy per profile: a second start hands its folder to the running one, which comes forward
     let class: String = format!("FileLabsRs {}", s.dir.display()).chars().take(200).collect();
-    let shell::Start::Running(host) = shell::Host::start(&class, &path, include_bytes!("../assets/app.ico"), "File Labs Rust", |e| if let Some(bg) = BG.get() { bg.send(Msg::Host(e)) }) else { return Ok(()) };
+    let shell::Start::Running(host) = shell::Host::start(&class, if tray_start { "--tray" } else { &path }, include_bytes!("../assets/app.ico"), "File Labs Rust", |e| if let Some(bg) = BG.get() { bg.send(Msg::Host(e)) }) else { return Ok(()) };
     let crash = s.dir.join("crash.txt"); // there is no console: a panic leaves its message and where it happened here
     std::panic::set_hook(Box::new(move |info| { let _ = std::fs::write(&crash, format!("{info}\n{}", std::backtrace::Backtrace::force_capture())); }));
     let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_transparent(true).with_min_inner_size([760.0, 420.0])
         .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized && !tray_start).with_visible(!tray_start);
-    if let Some(w) = s.window { viewport = viewport.with_position([w[0], w[1]]); }
+    // the place it had, only while it is still on a connected screen
+    if let Some(w) = s.window.filter(|w| on_screen(*w)) { viewport = viewport.with_position([w[0], w[1]]); }
     // --tray: eframe shows the window after its first frame whatever it was told, so it starts off-screen and is
     // hidden, then put back, on the second
     if tray_start { viewport = viewport.with_position([-32000.0, -32000.0]).with_active(false); }
@@ -133,14 +135,41 @@ impl App {
             h.tray(s.close_to_tray);
             h.hook_win_e(!test_copy() && s.take_win_e && shell::is_default_file_manager());
         }
-        // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
-        if !path.is_empty() { let p = &mut panes[0]; p.new_tab(&path, true, &mut s, &bg); }
-        App {
+        let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, transfers_done_at: None, tray_start, s,
+            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, transfers_done_at: None, tray_start, s,
+        };
+        // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
+        if !path.is_empty() { app.open_path(0, &path); }
+        app
+    }
+
+    /// A folder opens as a new tab; a file opens its folder with the file selected ("show in folder"). A folder already
+    /// open in a tab, in either pane, is switched to instead of opened twice.
+    pub fn open_path(&mut self, side: usize, path: &str) {
+        let path = path.trim().trim_matches('"');
+        let p = std::path::Path::new(path);
+        let (folder, select) = if p.is_file() { (p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned())) }
+            else if p.is_dir() || shell::is_remote(p) { (path.trim_end_matches('\\').to_string(), None) } else { return };
+        let folder = if folder.len() == 2 && folder.ends_with(':') { format!("{folder}\\") } else { folder };
+        for s in [side, 1 - side] {
+            if s == 1 && self.s.single_pane { continue; }
+            if let Some(i) = self.panes[s].tabs.iter().position(|t| t.trim_end_matches('\\').eq_ignore_ascii_case(folder.trim_end_matches('\\'))) {
+                self.active = s;
+                let p = &mut self.panes[s];
+                if p.tab != i { p.switch_tab(i, &mut self.s, &self.bg); }
+                if let Some(n) = select { p.pending_select = Some(vec![n]); p.apply_pending(); }
+                return;
+            }
         }
+        self.active = side;
+        let p = &mut self.panes[side];
+        p.new_tab(&folder, false, &mut self.s, &self.bg);
+        let at = p.tabs.len() - 1;
+        p.switch_tab(at, &mut self.s, &self.bg);
+        if let Some(n) = select { p.pending_select = Some(vec![n]); p.apply_pending(); }
     }
 
     /// The theme, its fonts, egui's own widgets and what Windows draws behind the window, as the settings say now.
@@ -186,7 +215,7 @@ impl App {
                 if std::mem::take(&mut self.tray_start) && self.s.maximized { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
                 ctx.request_repaint();
             }
-            shell::HostEvent::Open(path) => { let side = self.active; self.panes[side].new_tab(&path, true, &mut self.s, &self.bg); }
+            shell::HostEvent::Open(path) => { let side = self.active; self.open_path(side, &path); }
             shell::HostEvent::Quit => {
                 QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                 if shell::is_window_visible(self.hwnd) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
@@ -244,7 +273,7 @@ impl App {
                 Msg::Status(text) => self.status = text,
                 Msg::TreeKids(dir, kids) => { self.tree.kids.insert(dir, kids); }
                 Msg::SideIcon(path, t) => { self.side_icons.insert(path, t); }
-                Msg::RefreshAll => for i in 0..2 { self.panes[i].refresh(&mut self.s, &self.bg); },
+                Msg::RefreshAll => { for i in 0..2 { self.panes[i].refresh(&mut self.s, &self.bg); } if let Some(du) = &mut self.d.dupes { du.prune(); } }
                 Msg::Select { side, names } => { self.panes[side].pending_select = Some(names); self.panes[side].apply_pending(); }
                 Msg::Hash { path, result } => self.d.hash_done(path, result),
                 Msg::Dupes(groups) => self.d.dupes_done(groups),
@@ -351,10 +380,14 @@ impl App {
         if hit(M::CTRL, Key::Comma) { self.d.settings = !self.d.settings; }
         if hit(M::NONE, Key::F1) { self.d.help = !self.d.help; }
         if hit(M::ALT, Key::P) { self.s.preview = !self.s.preview; self.s.dirty = true; }
-        if hit(M::CTRL, Key::F5) { self.cmd(side, Cmd::CopyOther, ctx); }
-        if hit(M::NONE, Key::F5) { self.cmd(side, if self.s.f5_copies { Cmd::CopyOther } else { Cmd::Refresh }, ctx); }
+        // copy and move go to the other pane: with one pane they bring it back first, rather than copy out of sight
+        let copy_key = if self.s.f5_copies { hit(M::NONE, Key::F5) || hit(M::CTRL, Key::F5) } else { hit(M::CTRL, Key::F5) };
+        let mv = hit(M::NONE, Key::F6);
+        if (copy_key || mv) && self.s.single_pane { self.s.single_pane = false; self.s.dirty = true; }
+        else if copy_key { self.cmd(side, Cmd::CopyOther, ctx); }
+        else if mv { self.cmd(side, Cmd::MoveOther, ctx); }
+        if !self.s.f5_copies && hit(M::NONE, Key::F5) { self.cmd(side, Cmd::Refresh, ctx); }
         if hit(M::CTRL, Key::R) { self.cmd(side, Cmd::Refresh, ctx); }
-        if hit(M::NONE, Key::F6) { self.cmd(side, Cmd::MoveOther, ctx); }
         if hit(M::NONE, Key::F7) || hit(cs, Key::N) { self.cmd(side, Cmd::NewFolder, ctx); }
         if hit(M::CTRL, Key::N) { self.cmd(side, Cmd::NewFile, ctx); }
         if hit(M::SHIFT, Key::F2) { self.cmd(side, Cmd::ComparePanes, ctx); }
@@ -370,10 +403,11 @@ impl App {
         for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].into_iter().enumerate() {
             if hit(cs, k) { self.set_view(side, settings::ViewMode::ALL[i], ctx); }
         }
-        // the mouse's side buttons
-        let (b4, b5) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
-        if b4 { self.panes[side].go_back(&mut self.s, &self.bg); }
-        if b5 { self.panes[side].go_forward(&mut self.s, &self.bg); }
+        // the mouse's side buttons: the pane under the pointer
+        let (b4, b5, at) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2), i.pointer.hover_pos()));
+        let under = at.and_then(|pt| (0..2).find(|&i| self.pane_rects[i].contains(pt))).unwrap_or(side);
+        if b4 { self.active = under; self.panes[under].go_back(&mut self.s, &self.bg); }
+        if b5 { self.active = under; self.panes[under].go_forward(&mut self.s, &self.bg); }
 
         if hit(M::NONE, Key::Escape) {
             if self.qv.open { self.qv.open = false; }
@@ -387,7 +421,7 @@ impl App {
         if hit(M::NONE, Key::Tab) && !self.s.single_pane { self.active = 1 - side; return; }
         let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
         let p = &mut self.panes[side];
-        let page = 20isize;
+        let page = p.page_lines.max(1) as isize;
         let cur = p.cursor as isize;
         let nav = |k: Key| ctx.input(|i| !i.modifiers.alt && i.key_pressed(k));
         let per_line = if p.view == settings::ViewMode::Details { 1 } else { p.d_cols.max(1) as isize };
@@ -402,7 +436,7 @@ impl App {
         if hit(M::NONE, Key::Backspace) { p.up(&mut self.s, &self.bg); }
         if hit(M::NONE, Key::Enter) || hit(M::NONE, Key::F3) { self.cmd(side, Cmd::Open, ctx); }
         if hit(M::NONE, Key::F2) { self.cmd(side, Cmd::Rename, ctx); }
-        if hit(M::SHIFT, Key::Delete) { self.cmd(side, Cmd::DeleteForever, ctx); }
+        if hit(M::SHIFT, Key::Delete) || hit(M::SHIFT, Key::F8) { self.cmd(side, Cmd::DeleteForever, ctx); }
         if hit(M::NONE, Key::Delete) || hit(M::NONE, Key::F8) { self.cmd(side, Cmd::Delete, ctx); }
         if hit(M::CTRL, Key::C) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) { self.cmd(side, Cmd::Copy, ctx); }
         if hit(M::CTRL, Key::X) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))) { self.cmd(side, Cmd::Cut, ctx); }
@@ -472,7 +506,8 @@ impl eframe::App for App {
         if let Some(mut b) = self.bench.take() { if b.tick(self, ctx) { self.bench = Some(b); } }
         if let Some(mut t) = self.test.take() { t.tick(self, ctx); self.test = Some(t); }
         if self.s.dirty && self.last_save.elapsed().as_millis() > 800 { self.remember_window(ctx); self.s.save(); self.last_save = Instant::now(); }
-        if self.drives_at.elapsed().as_secs() >= 30 { self.drives_at = Instant::now(); let bg = self.bg.clone(); std::thread::spawn(move || bg.send(Msg::Drives(shell::drives()))); }
+        if self.last_sizes.elapsed().as_secs() >= 120 { self.last_sizes = Instant::now(); let s = self.passes.sizes.clone(); std::thread::spawn(move || s.save()); }
+        if self.drives_at.elapsed().as_secs() >= 10 { self.drives_at = Instant::now(); let bg = self.bg.clone(); std::thread::spawn(move || bg.send(Msg::Drives(shell::drives()))); }
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -490,11 +525,29 @@ impl eframe::App for App {
 impl App {
     fn remember_window(&mut self, ctx: &egui::Context) {
         if self.tray_start { return; } // never shown yet: the window is where it was put to hide, not where it lives
-        let (outer, max) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().maximized.unwrap_or(false)));
+        let (outer, max, min) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().maximized.unwrap_or(false), i.viewport().minimized.unwrap_or(false)));
+        if min { return; }
         self.s.maximized = max;
         self.maximized = max;
         if let (Some(r), false) = (outer, max) { self.s.window = Some([r.left(), r.top(), r.width(), r.height()]); }
     }
+}
+
+/// The path a start asks for, "" if none. Explorer's own form too, which "Open path" in other programs passes to a file
+/// manager: `/select,"C:\x\file.txt"` (also behind `/n,`); a path with spaces and no quotes arrives in pieces.
+fn path_arg(args: &[String]) -> String {
+    let mut s = args.iter().filter(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>().join(" ").trim().to_string();
+    while s.starts_with('/') { match s.find(',') { Some(c) if c > 0 => s = s[c + 1..].trim_start().to_string(), _ => break } }
+    s.trim_matches('"').trim().to_string()
+}
+
+/// Whether a saved window place still meets a connected screen.
+fn on_screen(w: [f32; 4]) -> bool {
+    #[link(name = "user32")]
+    extern "system" { fn GetSystemMetrics(i: i32) -> i32; }
+    let m = |i| unsafe { GetSystemMetrics(i) } as f32;
+    let (x, y, cw, ch) = (m(76), m(77), m(78), m(79)); // SM_XVIRTUALSCREEN .. SM_CYVIRTUALSCREEN
+    w[0] < x + cw && w[0] + w[2] > x && w[1] < y + ch && w[1] + w[3] > y
 }
 
 /// The app's icon, for its windows: read once.

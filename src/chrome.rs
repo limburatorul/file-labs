@@ -103,7 +103,7 @@ const BAR_H: f32 = 30.0;
 pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let full = ui.max_rect();
     background(app, ui, full);
-    let sw = app.s.sidebar_width.clamp(190.0, 460.0);
+    let sw = app.s.sidebar_width.clamp(160.0, 600.0);
     theme::area(app.s.scale[0]);
     sidebar(app, ui, Rect::from_min_max(full.min, pos2(full.left() + sw, full.bottom())), acts);
     theme::area(1.0);
@@ -112,7 +112,7 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let edge = Rect::from_min_max(pos2(full.left() + sw - 3.0, full.top() + 40.0), pos2(full.left() + sw + 3.0, full.bottom()));
     let grip = ui.interact(edge, Id::new("sideedge"), Sense::drag());
     if grip.hovered() || grip.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
-    if grip.dragged() { app.s.sidebar_width = (sw + grip.drag_delta().x).clamp(190.0, 460.0); app.s.dirty = true; }
+    if grip.dragged() { app.s.sidebar_width = (sw + grip.drag_delta().x).clamp(160.0, 600.0); app.s.dirty = true; }
 
     let right = Rect::from_min_max(pos2(full.left() + sw + 4.0, full.top() + 6.0), pos2(full.right() - 8.0, full.bottom()));
     let cards_space = if app.s.stats > 0 { cards_h(app.s.stats) + if app.s.stats == 2 { 10.0 } else { 8.0 } } else { 0.0 };
@@ -122,12 +122,12 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let jobs_space = jobs.iter().take(3).map(|j| job_card_h(j) + 8.0).sum::<f32>();
     let mut panes = Rect::from_min_max(right.min, pos2(right.right(), right.bottom() - BAR_H - cards_space - jobs_space - 4.0));
     if app.s.preview {
-        let pw = app.s.preview_width.clamp(220.0, panes.width() * 0.5);
+        let pw = app.s.preview_width.clamp(200.0, (panes.width() * 0.5).max(200.0));
         let pr = Rect::from_min_max(pos2(panes.right() - pw, panes.top()), panes.max);
         panes.max.x = pr.left() - 8.0;
         let grip = ui.interact(Rect::from_min_max(pos2(panes.right(), panes.top()), pos2(pr.left(), panes.bottom())), Id::new("prevedge"), Sense::drag());
         if grip.hovered() || grip.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
-        if grip.dragged() { app.s.preview_width = (pw - grip.drag_delta().x).clamp(220.0, 900.0); app.s.dirty = true; }
+        if grip.dragged() { app.s.preview_width = (pw - grip.drag_delta().x).clamp(200.0, 1600.0); app.s.dirty = true; }
         crate::quickview::pane(app, ui, pr, acts);
     }
 
@@ -623,7 +623,7 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
         let pw = text_in(ui, l1, Align2::RIGHT_CENTER, &pct, theme::ui_font(11.0), if used > 0.9 { colour } else { th.dim });
         let name = format!("{}{}", d.root.trim_end_matches('\\'), if d.label.is_empty() { String::new() } else { format!("  {}", d.label) });
         let nw = text_in(ui, Rect::from_min_max(l1.min, pos2(l1.right() - pw - 8.0, l1.bottom())), Align2::LEFT_CENTER, &name, theme::semibold(11.0), th.fg);
-        sub(ui, Rect::from_min_max(pos2(l1.left() + nw, l1.top()), pos2(l1.right() - pw - 8.0, l1.bottom())), &format!("  ·  {}", d.fs), th.dim);
+        sub(ui, Rect::from_min_max(pos2(l1.left() + nw, l1.top()), pos2(l1.right() - pw - 8.0, l1.bottom())), &format!("  ·  {}{}", d.fs, if d.root.starts_with("\\\\") || app.drives.iter().any(|x| x.kind == shell::DriveKind::Network && x.root.to_string_lossy().eq_ignore_ascii_case(&d.root)) { " · network" } else { "" }), th.dim);
         let fw = text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(d.free as i64), theme::semibold(20.0), th.fg);
         sub(ui, Rect::from_min_max(pos2(l2.left() + fw, l2.top() + 3.0), l2.max), &format!("  free   ·   {} of {} used", fmt_size((d.total - d.free) as i64), fmt_size(d.total as i64)), th.dim);
         if full { thin_bar(ui, bar, th, used, colour); }
@@ -638,7 +638,8 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
     text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(st.file_bytes + folders), theme::semibold(20.0), th.fg);
     if full {
         let plural = |n: usize, w: &str| format!("{} {w}{}", group(n), if n == 1 { "" } else { "s" });
-        sub(ui, l3, &format!("{} · {}", plural(st.dirs, "folder"), plural(st.files, "file")), th.dim);
+        let measuring = p.listing.entries.iter().any(|e| e.is_dir && e.size() == SIZE_PENDING);
+        sub(ui, l3, &format!("{} · {}{}", plural(st.dirs, "folder"), plural(st.files, "file"), if measuring { " · measuring…" } else { "" }), th.dim);
         ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x12));
         let total: i64 = st.kinds.iter().map(|k| k.2).sum();
         let shown: Vec<_> = st.kinds.iter().filter(|k| k.2 * 100 >= total).collect(); // slivers under 1% would be noise
@@ -680,7 +681,8 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
 fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let th = app.th.clone();
     let side = app.active;
-    let hints: [(&str, &str, Option<Cmd>); 12] = [("F2", "Rename", Some(Cmd::Rename)), ("F3", "Open", Some(Cmd::Open)), ("Ctrl+F5", "Copy", Some(Cmd::CopyOther)), ("F6", "Move", Some(Cmd::MoveOther)),
+    let copy_key = if app.s.f5_copies { "F5" } else { "Ctrl+F5" };
+    let hints: [(&str, &str, Option<Cmd>); 12] = [("F2", "Rename", Some(Cmd::Rename)), ("F3", "Open", Some(Cmd::Open)), (copy_key, "Copy", Some(Cmd::CopyOther)), ("F6", "Move", Some(Cmd::MoveOther)),
         ("F7", "New folder", Some(Cmd::NewFolder)), ("Ctrl+N", "New file", Some(Cmd::NewFile)), ("F8", "Delete", Some(Cmd::Delete)), ("Ctrl+`", "Terminal", Some(Cmd::Terminal)),
         ("Ctrl+H", "Hidden", Some(Cmd::ToggleHidden)), ("Ctrl+P", "One / two panes", None), ("Alt+P", "Preview", None), ("", "Transfers", None)];
     let status = if app.status.is_empty() { app.panes[side].dir().replace(THIS_PC, "This PC") } else { app.status.clone() };
@@ -692,7 +694,13 @@ fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         let lw = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), th.fg).size().x);
         let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(kw + lw + 12.0, rect.height() - 8.0));
         if r.right() > rect.right() - 60.0 { break; }
+        let tip = match label {
+            "Copy" => if app.s.f5_copies { "Copy to the other pane (F5). Ctrl+R refreshes." } else { "Copy to the other pane (Ctrl+F5). F5 refreshes." },
+            "New folder" => "New folder (F7 or Ctrl+Shift+N)", "New file" => "New file (Ctrl+N)", "One / two panes" => "One pane or two (Ctrl+P)",
+            "Preview" => "Show the selected file beside the panes", "Transfers" => "Copies and moves: progress, history and Undo", _ => "",
+        };
         let resp = ui.interact(r, Id::new(("hint", i)), Sense::click());
+        let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
         if resp.hovered() { ui.painter().rect_filled(r, CornerRadius::same(4), th.veil(20)); }
         if key.is_empty() { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, '\u{E8AB}', theme::icons(11.0), th.accent); }
         else { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, key, font.clone(), th.dim); }

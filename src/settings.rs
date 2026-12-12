@@ -160,7 +160,7 @@ impl Settings {
                 "animations" => s.animations = v == "1",
                 "singlepane" => s.single_pane = v == "1",
                 "preview" => s.preview = v == "1",
-                "previewwidth" => if let Some(x) = num(v) { s.preview_width = x.clamp(200.0, 1200.0) },
+                "previewwidth" => if let Some(x) = num(v) { s.preview_width = x.clamp(200.0, 1600.0) },
                 "stats" => if let Ok(x) = v.parse::<i32>() { if (0..=2).contains(&x) { s.stats = x } },
                 "itemtips" => s.item_tips = v == "1",
                 "verify" => s.verify = v == "1",
@@ -200,7 +200,7 @@ impl Settings {
                     if p.len() == 3 && !p[2].is_empty() { s.folder_sorts.insert(p[2].to_lowercase(), (SortKey::parse(p[0]), p[1] == "1")); }
                 }
                 _ => {
-                    if let Some(col) = k.strip_prefix("col.") { if let Some(x) = num(v) { s.column_widths.insert(col.to_string(), x.clamp(30.0, 2000.0)); } }
+                    if let Some(col) = k.strip_prefix("col.") { if let Some(x) = num(v) { s.column_widths.insert(col.to_string(), if col == "Name" { x.clamp(30.0, 2000.0) } else { x.clamp(0.0, 2000.0) }); } }
                     for (i, side) in ["Left", "Right"].iter().enumerate() {
                         if k == format!("tabs.{side}") { s.tabs[i] = list(v); }
                         if k == format!("activetab.{side}") { s.active_tab[i] = v.parse().unwrap_or(0); }

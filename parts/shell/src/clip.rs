@@ -127,3 +127,9 @@ pub fn clipboard_text() -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+
+/// Empties the clipboard: a cut is pasted once, as in Explorer.
+pub fn clipboard_clear() -> bool {
+    let Some(_c) = Clipboard::open() else { return false };
+    unsafe { EmptyClipboard() }.is_ok()
+}

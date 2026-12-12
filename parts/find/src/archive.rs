@@ -139,12 +139,14 @@ fn picked(names: &[String], prefix: &str) -> impl Fn(&str) -> bool {
 /// Writes `names` (files or folders in `inner`) into `dest`, keeping the folders under them. A file already
 /// there is left as it was. An entry whose path would end outside `dest` refuses the whole call, before
 /// anything is written.
-pub fn extract(archive: &Path, names: &[String], inner: &str, dest: &Path) -> io::Result<()> {
+/// Returns the files written and those left alone because they were already there.
+pub fn extract(archive: &Path, names: &[String], inner: &str, dest: &Path) -> io::Result<(u64, u64)> {
     let prefix = prefix_of(inner);
     let hit = picked(names, &prefix);
     let rel = |path: &str| safe_rel(path.get(prefix.len()..).unwrap_or(path));
     for e in entries(archive)?.iter().filter(|e| hit(&e.lower)) { rel(&e.path)?; }
     fs::create_dir_all(dest)?;
+    let (mut written, mut skipped) = (0u64, 0u64);
     visit(archive, true, &mut |raw, data| {
         if !hit(&raw.lower) { return Ok(()); }
         let target = dest.join(rel(&raw.path)?);
@@ -152,17 +154,19 @@ pub fn extract(archive: &Path, names: &[String], inner: &str, dest: &Path) -> io
         if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
         let mut out = match OpenOptions::new().write(true).create_new(true).open(&target) {
             Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => { skipped += 1; return Ok(()) }
             Err(e) => return Err(e),
         };
         io::copy(data, &mut out)?;
         if let Some(t) = raw.modified { let _ = out.set_modified(t); }
+        written += 1;
         Ok(())
-    })
+    })?;
+    Ok((written, skipped))
 }
 
 /// Everything into `dest`; fails before writing anything if a top-level name is already there.
-pub fn extract_all(archive: &Path, dest: &Path) -> io::Result<()> {
+pub fn extract_all(archive: &Path, dest: &Path) -> io::Result<(u64, u64)> {
     let top: Vec<String> = list(archive, "")?.into_iter().map(|i| i.name).collect();
     for name in &top {
         safe_rel(name)?;
@@ -253,21 +257,22 @@ pub fn compress(paths: &[PathBuf], zip_path: &Path, progress: &dyn Fn(u64, u64))
 }
 
 /// Adds files and folders (with what is in them) to a ZIP at `inner`; a name already in it is left as it was.
-pub fn add(zip: &Path, files: &[PathBuf], inner: &str) -> io::Result<()> {
+/// Returns the files added and those left out because the archive already had them.
+pub fn add(zip: &Path, files: &[PathBuf], inner: &str) -> io::Result<(u64, u64)> {
     let prefix = prefix_of(inner);
     let (jobs, total) = collect(files)?;
     let file = OpenOptions::new().read(true).write(true).open(zip)?;
     let mut have: HashSet<String> = zip::ZipArchive::new(BufReader::new(&file))?
         .file_names().map(|n| clean(&n.replace('\\', "/")).to_lowercase()).collect();
     let mut w = zip::ZipWriter::new_append(file)?;
-    let mut done = 0;
+    let (mut done, mut added, mut skipped) = (0, 0u64, 0u64);
     for j in jobs.iter().filter(|j| !j.is_dir) {
         let name = format!("{prefix}{}", j.name);
-        if have.insert(name.to_lowercase()) { write_file(&mut w, &j.path, &name, &mut done, total, &|_, _| {})?; }
+        if have.insert(name.to_lowercase()) { write_file(&mut w, &j.path, &name, &mut done, total, &|_, _| {})?; added += 1; } else { skipped += 1; }
     }
     w.finish()?;
     forget(zip);
-    Ok(())
+    Ok((added, skipped))
 }
 
 /// Takes `names` (files or folders in `inner`) out of a ZIP: the rest is copied as it is, compressed, into a

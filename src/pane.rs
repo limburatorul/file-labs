@@ -128,6 +128,8 @@ pub struct Pane {
     pub watch: Option<crate::watch::Watcher>,
     pub d_cols: usize,   // tiles per line in the view on screen, for the arrow keys
     pub view_h: f32,     // the list's height on screen
+    pub page_lines: usize,
+    restore: Option<(String, Option<String>, f32)>, // a tab come back to: its folder, the keyboard's row and the scroll // whole lines the list shows: Page Up and Down move by them
     pub pending_rename: Option<String>, // a folder just created: its name is edited as soon as it is listed
     pub shown_at: std::time::Instant, // when the rows on screen were last replaced
     pub generation: u64, // bumps whenever the rows on screen change: what the bench and the cards wait for
@@ -173,7 +175,7 @@ impl Pane {
             edit_focus: false, filter_focus: false, rename: None, search: None, archive: None, drive: DriveInfo::default(),
             pending_select: None, sorting: false, group_dates: false, cache: HashMap::new(), clock: 0,
             cancel: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None,
-            d_cols: 1, view_h: 0.0, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
+            d_cols: 1, view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
         }
     }
 
@@ -308,7 +310,8 @@ impl Pane {
         if dir == THIS_PC { return; }
         let target = if is_server(&dir) { THIS_PC.to_string() }
             else { parent_of(&dir).unwrap_or_else(|| if dir.starts_with("\\\\") { format!("\\\\{}", dir.trim_start_matches('\\').split('\\').next().unwrap_or("")) } else { THIS_PC.to_string() }) };
-        self.navigate(&target, None, true, s, bg);
+        let select = (target == THIS_PC && !dir.starts_with("\\\\")).then(|| dir.trim_end_matches('\\').to_string());
+        self.navigate(&target, select, true, s, bg);
     }
 
     pub fn go_back(&mut self, s: &mut Settings, bg: &Bg) {
@@ -335,8 +338,12 @@ impl Pane {
         self.back.clear(); self.fwd.clear();
         self.listing = empty_listing(); self.order.clear(); self.shown = None; self.sel.clear(); self.sel_count = 0;
         self.navigate(&dir, None, false, s, bg);
-        if let Some((names, _, _)) = self.tab_memory.get(&dir.to_lowercase()) { if !names.is_empty() { self.pending_select = Some(names.clone()); } }
+        if let Some((names, cur, y)) = self.tab_memory.get(&dir.to_lowercase()).cloned() {
+            if !names.is_empty() { self.pending_select = Some(names); }
+            self.restore = Some((dir.to_lowercase(), cur, y));
+        }
         self.apply_pending();
+        self.restore_tab();
         self.save_tabs(s);
     }
 
@@ -403,6 +410,8 @@ impl Pane {
 
     pub fn pos_of_name(&self, name: &str) -> Option<usize> {
         self.rows().iter().position(|&i| self.entry(i).name.eq_ignore_ascii_case(name) || self.entry(i).name.to_lowercase() == name.to_lowercase())
+            // This PC's rows read "C:  Local Disk": a drive is found by its letter
+            .or_else(|| (self.listing.dir == THIS_PC).then(|| self.rows().iter().position(|&i| self.entry(i).name.to_lowercase().starts_with(&format!("{}  ", name.to_lowercase())))).flatten())
     }
 
     pub fn count_selection(&mut self) {
@@ -417,6 +426,15 @@ impl Pane {
         if !self.listing.entries.iter().any(|e| set.contains(&e.name.to_lowercase())) { self.pending_select = Some(names); return; } // not here yet
         self.select_where(|e| set.contains(&e.name.to_lowercase()));
         if let Some(pos) = self.rows().iter().position(|&i| self.sel[i as usize]) { self.cursor = pos; self.anchor = pos; self.scroll_to = Some(pos); }
+    }
+
+    /// A tab come back to shows the row the keyboard was on and the place it was scrolled to, as it was left.
+    fn restore_tab(&mut self) {
+        let Some((dir, cur, y)) = self.restore.take() else { return };
+        if !self.listing.dir.eq_ignore_ascii_case(&dir) || self.listing.entries.is_empty() { if self.loading { self.restore = Some((dir, cur, y)); } return; }
+        if let Some(pos) = cur.and_then(|n| self.pos_of_name(&n)) { self.cursor = pos; self.anchor = pos; }
+        self.scroll_y = y;
+        self.scroll_to = None;
     }
 
     /// A worker's answer for this pane; false when it was for a folder the pane has already left.
@@ -437,6 +455,7 @@ impl Pane {
                 self.show(item, select, keep, bg);
                 if had != want { self.sort = had; self.set_sort(want, bg); } // the order changed while it was being read
                 self.apply_pending();
+                self.restore_tab();
             }
         }
         true
@@ -632,7 +651,7 @@ impl Pane {
                     if is_dir { stack.push(path.clone()); }
                     if !q.matches_meta(&name, is_dir, if is_dir { 0 } else { meta.file_size() }, systemtime_of(meta.last_write_time() as i64))
                         || !is_dir && !q.matches_content(Path::new(&path)) { continue; }
-                    let mut e = Entry::new(&name, is_dir, if is_dir { SIZE_NONE } else { meta.file_size() as i64 }, meta.last_write_time() as i64);
+                    let mut e = Entry::new(&name, is_dir, if is_dir { SIZE_PENDING } else { meta.file_size() as i64 }, meta.last_write_time() as i64);
                     e.location = dir.strip_prefix(&root).unwrap_or("").trim_start_matches('\\').into();
                     e.path = Some(path.into());
                     batch.push(e);

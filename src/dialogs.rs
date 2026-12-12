@@ -17,12 +17,12 @@ mod editor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask { NewList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
-pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>) }
+pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), Gather(Vec<PathBuf>, String), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>) }
 
 struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool }
 struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: String, focus: bool }
 struct NewFile { pick: usize, name: String, focus: bool, cancel: bool }
-struct Dupes {
+pub struct Dupes {
     roots: Vec<PathBuf>, subfolders: bool, by: tools::dupes::Match,
     progress: Arc<tools::dupes::Progress>, groups: Option<Vec<Vec<tools::dupes::DupFile>>>, stopped: bool,
     checked: HashSet<PathBuf>, anchor: Option<usize>, status: String, notice: Option<String>, // Keep at least one copy of each
@@ -32,6 +32,17 @@ struct Bin { items: Option<Vec<shell::BinItem>>, checked: HashSet<String>, ancho
     band: Option<(egui::Pos2, HashSet<String>, bool)> } // a rectangle being dragged: where from, what Ctrl kept, past the drag distance yet
 
 impl Dupes {
+    /// Files deleted or moved away (from here or anywhere) leave the list; a group left with one file goes too.
+    pub fn prune(&mut self) {
+        let Some(groups) = &mut self.groups else { return };
+        let before: usize = groups.iter().map(|g| g.len()).sum();
+        for g in groups.iter_mut() { g.retain(|f| f.path.exists()); }
+        groups.retain(|g| g.len() > 1);
+        self.checked.retain(|p| p.exists());
+        let gone = before - groups.iter().map(|g| g.len()).sum::<usize>();
+        if gone > 0 { self.status = format!("{gone} file{} removed from here", if gone == 1 { "" } else { "s" }); }
+    }
+
     /// A search from the start, on a thread of its own: the one running stops.
     fn search(&mut self, hidden: bool, bg: &Bg) {
         self.progress.stop.store(true, Relaxed);
@@ -66,9 +77,10 @@ impl Dupes {
 
 #[derive(Default)]
 pub struct Dialogs {
+    pub gather_ok: bool, // a move from many folders into one was confirmed
     pub settings_win: SettingsWin,
     pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub history_at: egui::Pos2, pub transfers: bool, pub dropbin: bool,
-    prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, dupes: Option<Dupes>,
+    prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, pub dupes: Option<Dupes>,
     checksum: Option<Checksum>, pub editor: Option<editor::Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
     pub(crate) wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, chart: Vec<(f64, Vec<(u64, f64)>)>, chart_peak: f64, banner: Option<egui::TextureHandle>,
 }
@@ -719,12 +731,12 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         if !open { d.bin = None; wins.remove("bin"); }
     }
     match bin_act {
-        Some((0, ids)) => { let bg = app.bg.clone(); let n = ids.len(); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_restore(&ids) { Ok(()) => format!("Restored {n} item(s)"), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); bg.send(Msg::RefreshAll); }); }
+        Some((0, ids)) => { let bg = app.bg.clone(); std::thread::spawn(move || { bg.send(Msg::BinStatus(one_by_one(&ids, "Restoring", "Restored", shell::bin_restore, &bg))); bg.send(Msg::Bin(shell::bin_list())); bg.send(Msg::RefreshAll); }); }
         Some((1, ids)) => { // Windows' own question, No the default, as File Labs' Recycle Bin asks
             let what = if let [one] = &ids[..] { format!("\u{201c}{}\u{201d}", d.bin.as_ref().and_then(|b| b.items.as_ref()).and_then(|i| i.iter().find(|x| &x.id == one)).map(|x| x.name.clone()).unwrap_or_default()) } else { format!("these {} items", ids.len()) };
             let (bg, owner) = (app.bg.clone(), hwnd_of(&wins, "bin"));
             std::thread::spawn(move || if shell::ask_warning(owner, &format!("Permanently delete {what}?"), "Recycle Bin", false) {
-                bg.send(Msg::BinStatus(match shell::bin_delete(&ids) { Ok(()) => format!("Deleted {} item(s)", ids.len()), Err(e) => e }));
+                bg.send(Msg::BinStatus(one_by_one(&ids, "Deleting", "Deleted", shell::bin_delete, &bg)));
                 bg.send(Msg::Bin(shell::bin_list()));
             });
         }
@@ -1012,6 +1024,16 @@ fn dupes_act(app: &mut App, d: &mut Dialogs, wins: &HashMap<&'static str, Win>, 
 }
 
 /// A folder picked for the Duplicates window: one more place to search, or where the selected copies go.
+/// The Recycle Bin's Restore and Delete, item by item so the status line counts ("Restoring 3 of 40…").
+fn one_by_one(ids: &[String], doing: &str, done: &str, act: fn(&[String]) -> Result<(), String>, bg: &crate::pane::Bg) -> String {
+    let (n, mut ok, mut last) = (ids.len(), 0, None);
+    for (i, id) in ids.iter().enumerate() {
+        if n > 1 { bg.send(Msg::BinStatus(format!("{doing} {} of {n}\u{2026}", i + 1))); }
+        match act(std::slice::from_ref(id)) { Ok(()) => ok += 1, Err(e) => last = Some(e) }
+    }
+    match last { Some(e) if ok == 0 => e, Some(e) => format!("{done} {ok} item(s)  ·  {e}"), None => format!("{done} {ok} item(s)") }
+}
+
 pub fn dup_folder(app: &mut App, add: bool, path: PathBuf) {
     let Some(du) = &mut app.d.dupes else { return };
     if add {
@@ -1609,7 +1631,7 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                     for t in theme::all() {
-                        if theme_card(ui, th, &t, s.theme == t.id).on_hover_text(t.name).clicked() && s.theme != t.id { s.theme = t.id.to_string(); s.accent = "#4C8DFF".into(); }
+                        if theme_card(ui, th, &t, s.theme == t.id).on_hover_text(t.name).clicked() && s.theme != t.id { s.theme = t.id.to_string(); }
                     }
                 });
                 hint(ui, th, "The colours, corners and font of every File Labs window. The classic themes are opaque, so Backdrop and Opacity apply to File Labs and macOS 27 only. Each theme brings its accent colour until you pick one below.");

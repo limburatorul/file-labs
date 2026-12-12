@@ -108,7 +108,9 @@ impl App {
             Cmd::Open => self.open(side),
             Cmd::OpenNewTab => if let Some(path) = first_path { p.new_tab(&path, false, &mut self.s, &self.bg); },
             Cmd::OpenWith => if let Some(path) = first_path { shell::open_with(self.hwnd, Path::new(&path)); },
-            Cmd::Edit => if let Some(path) = first_path.filter(|_| p.archive.is_none()) { self.d.open_editor(&path, None); }, // F4: always the built-in editor
+            Cmd::Edit => if p.archive.is_none() { // F4: always the built-in editor, up to ten files at once
+                for path in sel.iter().filter(|&&i| !p.entry(i).is_dir).take(10).map(|&i| p.path_at(i)).collect::<Vec<_>>() { self.d.open_editor(&path, None); }
+            },
             Cmd::QuickView => if let Some(path) = first_path.filter(|_| p.archive.is_none()) {
                 // QuickLook when asked for and running (its pipe answers at once, or isn't there), else Quick View
                 if self.s.quicklook && !self.qv.open && shell::quicklook("Toggle", &shortcut_or(&path)) { self.ql_used = true; self.ql_last = path; }
@@ -122,6 +124,7 @@ impl App {
                 let dest = if cmd == Cmd::PasteInto { first.and_then(|i| { let e = p.entry(i); if e.is_dir { first_path.clone() } else { pane::lnk_folder(&p.listing.dir, e) } }) } else { Some(dir.clone()) };
                 if let (Some(dest), Some((files, cut))) = (dest, shell::clipboard_files()) {
                     self.cut.clear();
+                    if cut { shell::clipboard_clear(); } // a cut is pasted once, as in Explorer
                     self.submit(if cut { ferry::Kind::Move } else { ferry::Kind::Copy }, files, dest);
                 }
             }
@@ -150,7 +153,10 @@ impl App {
             Cmd::CopyTo | Cmd::MoveTo => self.d.ask(Ask::CopyTo(cmd == Cmd::CopyTo), if cmd == Cmd::CopyTo { "Copy to" } else { "Move to" }, "Folder", &self.s.destinations.first().cloned().unwrap_or(other)),
             Cmd::Group => if !sel.is_empty() && p.can_write() { self.d.ask(Ask::Group, "Group into new folder", &format!("Move the {} into a new folder named", if sel.len() == 1 { "selected item".to_string() } else { format!("{} selected items", sel.len()) }), "New folder"); },
             Cmd::Zip => if let (Some(first), true) = (first, p.can_write()) {
-                let stem = p.entry(first).name.rsplit_once('.').map(|(s, _)| s.to_string()).filter(|s| !s.is_empty() && !p.entry(first).is_dir).unwrap_or_else(|| p.entry(first).name.to_string());
+                // one item keeps its name (a file without its extension); several are named after the folder they are in
+                let e = p.entry(first);
+                let stem = if sel.len() > 1 { name_of(&dir) } else if e.is_dir { e.name.to_string() } else { e.name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or_else(|| e.name.to_string()) };
+                let stem = if stem.is_empty() || stem.ends_with(':') { "Archive".to_string() } else { stem };
                 let zip = join(&dir, &tools::names::new_name(Path::new(&dir), &stem, ".zip"));
                 let (bg, name) = (self.bg.clone(), name_of(&zip));
                 self.say(format!("Compressing to {name}…"));
@@ -166,10 +172,38 @@ impl App {
             },
             Cmd::ExtractHere => if let Some(path) = first_path.filter(|_| p.can_write()) {
                 self.say("Extracting…");
-                work(&self.bg, move || find::archive::extract_all(Path::new(&path), Path::new(&dir)).map(|_| format!("Extracted {}", name_of(&path))).map_err(|e| format!("Can't extract: {e}")));
+                // "here" must not overwrite anything: a name already there stops it before anything is written
+                work(&self.bg, move || find::archive::extract_all(Path::new(&path), Path::new(&dir)).map(|_| format!("Extracted {}", name_of(&path)))
+                    .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{e} — use Extract to folder") } else { format!("Extract failed: {e}") }));
+            },
+            Cmd::ExtractToFolder => if let Some(path) = first_path.filter(|_| p.can_write()) {
+                let name = name_of(&path);
+                let stem = name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(name.clone());
+                let target = join(&dir, &tools::names::new_name(Path::new(&dir), &stem, ""));
+                self.undo.push(Undo::Created(target.clone()));
+                self.say("Extracting…");
+                let (bg, folder) = (self.bg.clone(), name_of(&target));
+                work(&self.bg, move || { std::fs::create_dir_all(&target).map_err(|e| e.to_string())?; find::archive::extract_all(Path::new(&path), Path::new(&target)).map_err(|e| format!("Extract failed: {e}"))?; bg.send(Msg::Select { side, names: vec![folder] }); Ok(format!("Extracted {name}")) });
             },
             Cmd::ExtractTo => self.d.ask(Ask::ExtractTo, "Extract to", "Folder", &other),
-            Cmd::Mount => if let Some(path) = first_path { work(&self.bg, move || if shell::mount_image(Path::new(&path)) { Ok(format!("Mounted {}", name_of(&path))) } else { Err(format!("Can't mount {}", name_of(&path))) }); },
+            Cmd::Mount => if let Some(path) = first_path {
+                // the new drive takes a moment to appear: it is waited for (10 s at most), then opened in a new tab
+                let bg = self.bg.clone();
+                std::thread::spawn(move || {
+                    let before: Vec<PathBuf> = shell::drives().into_iter().map(|d| d.root).collect();
+                    if !shell::mount_image(Path::new(&path)) { return bg.send(Msg::Status(format!("Can't mount {}", name_of(&path)))); }
+                    for _ in 0..40 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let now = shell::drives();
+                        if let Some(root) = now.iter().find(|d| !before.contains(&d.root)).map(|d| d.root.to_string_lossy().into_owned()) {
+                            bg.send(Msg::Drives(now));
+                            bg.send(Msg::Host(shell::HostEvent::Open(root.clone())));
+                            return bg.send(Msg::Status(format!("{} is {} — eject it from the drive's right-click menu", name_of(&path), root.trim_end_matches('\\'))));
+                        }
+                    }
+                    bg.send(Msg::Status(format!("Mounted {}", name_of(&path))));
+                });
+            },
             Cmd::Checksum => if let Some(path) = first_path { self.d.open_checksum(&path, &self.bg); },
             Cmd::Shortcut => if p.can_write() {
                 let mut made = Vec::new();
@@ -193,18 +227,33 @@ impl App {
                 if changed { p.refresh(&mut self.s, &self.bg); }
             },
             Cmd::Properties => if p.can_write() || p.in_search() { shell::properties(self.hwnd, &if paths.is_empty() { vec![PathBuf::from(&dir)] } else { paths }); },
-            Cmd::Refresh => { self.status.clear(); p.refresh(&mut self.s, &self.bg); }
+            Cmd::Refresh => {
+                // F5 reads again and measures the folders again: the saved sizes may be older than the disk
+                self.status.clear();
+                self.passes.sizes.clear();
+                for e in p.listing.entries.iter().filter(|e| e.is_dir && e.size() >= 0) { e.size.store(SIZE_PENDING, std::sync::atomic::Ordering::Relaxed); }
+                self.passes.measure(p, ctx);
+                p.refresh(&mut self.s, &self.bg);
+            }
             Cmd::SelectAll => p.select_all(),
             Cmd::Invert => p.invert_selection(),
             Cmd::SelectPattern | Cmd::DeselectPattern => self.d.ask(Ask::SelectPattern(cmd == Cmd::SelectPattern), if cmd == Cmd::SelectPattern { "Select" } else { "Deselect" }, "Files matching (several: *.jpg;*.png)", "*.*"),
-            Cmd::Pin => if p.can_write() {
+            Cmd::Pin => {
+                // the selected folders, or the folder on screen when none is selected
+                let mut dirs: Vec<String> = sel.iter().filter(|&&i| p.entry(i).is_dir).map(|&i| p.path_at(i)).collect();
+                if dirs.is_empty() && p.can_write() { dirs.push(dir); }
+                let list = self.s.quick_lists.get(self.s.quick_list).map(|l| l.0.clone()).unwrap_or_else(|| "Quick access".into());
                 let pins = self.s.pins_mut();
-                if pins.iter().any(|x| x.eq_ignore_ascii_case(&dir)) { pins.retain(|x| !x.eq_ignore_ascii_case(&dir)); self.say("Unpinned"); } else { pins.push(dir); self.say("Pinned to Quick access"); }
+                let added: Vec<String> = dirs.into_iter().filter(|d| d != pane::THIS_PC && !pins.iter().any(|x| x.eq_ignore_ascii_case(d))).collect();
+                if added.is_empty() { self.say(format!("Already in {list}")); }
+                else { pins.extend(added.iter().cloned()); self.s.dirty = true; self.say(format!("Pinned {} to {list}", added.iter().map(|d| name_of(d)).collect::<Vec<_>>().join(", "))); }
             },
             Cmd::ToDropBin => {
                 let mut have: std::collections::HashSet<String> = self.dropbin.iter().cloned().collect(); // a set: 100,000 files went in one by one against the whole list
-                for path in paths { let s = path.to_string_lossy().into_owned(); if have.insert(s.clone()) { self.dropbin.push(s); } }
+                let (n, mut added) = (paths.len(), 0);
+                for path in paths { let s = path.to_string_lossy().into_owned(); if have.insert(s.clone()) { self.dropbin.push(s); added += 1; } }
                 self.d.dropbin = true;
+                if n > 0 { self.say(if added == 0 { "Already in the Drop bin".to_string() } else { format!("{} added to the Drop bin", plural(added, "item")) }); }
             }
             Cmd::ComparePanes => self.compare_panes(),
             Cmd::Undo => self.undo_last(),
@@ -248,7 +297,7 @@ impl App {
                     let dest = std::env::temp_dir().join("FileLabsRs").join(name_of(&zip));
                     let _ = std::fs::create_dir_all(&dest);
                     let _ = std::fs::remove_file(dest.join(&name));
-                    match find::archive::extract(Path::new(&zip), &[name.clone()], &inner, &dest) { Ok(()) => { shell::com_init_sta(); shell::open(&dest.join(&name)); } Err(e) => bg.send(Msg::Status(format!("Can't open {name}: {e}"))) }
+                    match find::archive::extract(Path::new(&zip), &[name.clone()], &inner, &dest) { Ok(_) => { shell::com_init_sta(); shell::open(&dest.join(&name)); } Err(e) => bg.send(Msg::Status(format!("Can't open {name}: {e}"))) }
                 });
                 return;
             }
@@ -266,7 +315,10 @@ impl App {
         if let Some((zip, inner)) = p.archive.clone() {
             if pane::is_virtual(&dest) { self.say("Extract to a folder"); return; }
             self.say("Extracting…");
-            work(&self.bg, move || find::archive::extract(Path::new(&zip), &names, &inner, Path::new(&dest)).map(|_| format!("Extracted {}", plural(names.len(), "item"))).map_err(|e| format!("Can't extract: {e}")));
+            if !Path::new(&dest).is_dir() { self.say("Extract into a folder on disk"); return; }
+            work(&self.bg, move || find::archive::extract(Path::new(&zip), &names, &inner, Path::new(&dest))
+                .map(|(w, s)| format!("Extracted {} to {dest}{}", plural(w as usize, "file"), if s > 0 { format!("  ·  {s} already there, left as they were") } else { String::new() }))
+                .map_err(|e| format!("Extract failed: {e}")));
             return;
         }
         self.submit(kind, sources, dest);
@@ -277,10 +329,22 @@ impl App {
         if let Some((zip, inner)) = pane::archive_of(&dest) {
             self.say(format!("Adding to {}…", name_of(&zip)));
             let n = sources.len();
-            work(&self.bg, move || find::archive::add(Path::new(&zip), &sources, &inner).map(|_| format!("Added {}", plural(n, "item"))).map_err(|e| format!("Can't add to the archive: {e}")));
+            let _ = n;
+            work(&self.bg, move || find::archive::add(Path::new(&zip), &sources, &inner)
+                .map(|(a, s)| format!("Added {} to {}{}", plural(a as usize, "file"), name_of(&zip), if s > 0 { format!("  ·  {s} already in it, left as they were") } else { String::new() }))
+                .map_err(|e| format!("Can't add to the archive: {e}")));
             return;
         }
         if pane::is_virtual(&dest) || !Path::new(&dest).is_dir() { self.say(format!("{dest} is not a folder")); return; }
+        // a move out of search results gathers files from many folders into one: asked first
+        if kind == ferry::Kind::Move && !self.d.gather_ok {
+            let folders: std::collections::HashSet<String> = sources.iter().filter_map(|s| s.parent().map(|p| p.to_string_lossy().to_lowercase())).collect();
+            if folders.len() > 1 {
+                self.d.confirm(format!("Move {} items from {} folders into one folder?\n{dest}", sources.len(), folders.len()), Confirmed::Gather(sources, dest));
+                return;
+            }
+        }
+        self.d.gather_ok = false;
         // a folder can't be copied into itself
         let d = dest.to_lowercase();
         if sources.iter().any(|s| { let s = s.to_string_lossy().to_lowercase(); s == d || d.starts_with(&format!("{}\\", s.trim_end_matches('\\'))) }) { self.say("A folder can't be copied into itself"); return; }
@@ -301,8 +365,12 @@ impl App {
             if job.finished() {
                 if self.done_jobs.insert(id) {
                     let log = job.undo_log();
-                    if !log.is_empty() { self.undo.push(Undo::Transfer(log)); }
                     let snap = job.snapshot();
+                    let arrived: Vec<String> = log.iter().filter_map(|d| match d { ferry::Done::Copied { dst } | ferry::Done::Moved { dst, .. } | ferry::Done::CreatedDir { dst } => Some(dst) })
+                        .filter(|d| d.parent() == Some(snap.dest.as_path())).filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+                    for p in self.panes.iter_mut() { if !arrived.is_empty() && Path::new(p.dir()) == snap.dest.as_path() { p.pending_select = Some(arrived.clone()); } }
+                    if !log.is_empty() { self.undo.push(Undo::Transfer(log)); }
+                    self.drives_at = std::time::Instant::now() - std::time::Duration::from_secs(60); // the drives' free space, read again
                     self.status = snap.errors.first().cloned().unwrap_or(snap.title);
                     if !snap.errors.is_empty() && self.s.transfers == "window" { self.d.transfers = true; }
                     self.bg.send(Msg::RefreshAll);
@@ -330,13 +398,22 @@ impl App {
             return;
         }
         if !p.can_write() && !p.in_search() { return; }
-        let what = if let [one] = &paths[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", paths.len()) };
-        if !forever && shell::recycle_bin_enabled(Path::new(&pane::drive_root(&paths[0].to_string_lossy()))) {
-            self.undo.push(Undo::Recycled(paths.clone()));
-            let n = paths.len();
-            work(&self.bg, move || shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
-        } else {
-            let detail = if forever { "They will not go to the Recycle Bin." } else { "The Recycle Bin is turned off on this drive, so this can't be undone." };
+        let n_all = paths.len();
+        // each drive asked on its own: where the Recycle Bin is off, those items are asked about; the rest go to the bin
+        let (off, on): (Vec<PathBuf>, Vec<PathBuf>) = if forever { (paths.clone(), Vec::new()) } else {
+            let mut roots: std::collections::HashMap<String, bool> = Default::default();
+            paths.iter().cloned().partition(|p| { let r = pane::drive_root(&p.to_string_lossy()).to_lowercase(); !*roots.entry(r.clone()).or_insert_with(|| shell::recycle_bin_enabled(Path::new(&r))) })
+        };
+        if !on.is_empty() {
+            self.undo.push(Undo::Recycled(on.clone()));
+            let n = on.len();
+            work(&self.bg, move || shell::recycle(&on).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
+        }
+        if !off.is_empty() {
+            let what = if let [one] = &off[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", off.len()) };
+            let paths = off;
+            let rest = if forever || paths.len() == n_all { String::new() } else { format!(" The other {} go to the Recycle Bin.", n_all - paths.len()) };
+            let detail = if forever { "They will not go to the Recycle Bin.".to_string() } else { format!("The Recycle Bin is turned off on this drive, so this can't be undone.{rest}") };
             // with the sound on, Windows' own question (Yes the default, as Explorer's); off, File Labs' silent one
             if self.s.delete_sound {
                 let (bg, owner, q) = (self.bg.clone(), self.hwnd, format!("Permanently delete {what}?\n\n{detail}"));
@@ -351,6 +428,7 @@ impl App {
                 let (n, sound) = (paths.len(), self.s.delete_sound);
                 work(&self.bg, move || shell::delete_forever(&paths).map(|_| { if sound { windows_sound("EmptyRecycleBin"); } format!("{} deleted", plural(n, "item")) }));
             }
+            Confirmed::Gather(sources, dest) => { self.d.gather_ok = true; self.submit(ferry::Kind::Move, sources, dest); }
             Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
             Confirmed::Recycle(paths) => { // Duplicates: Ctrl+Z in the main window brings them back
                 self.undo.push(Undo::Recycled(paths.clone()));
@@ -461,18 +539,19 @@ impl App {
 
     /// Shift+F2: what differs between the two folders is selected in both (missing on the other side, or not the same size and date).
     fn compare_panes(&mut self) {
+        if self.panes.iter().any(|p| p.in_search()) { self.say("Compare works on two folders, not on search results"); return; }
         let side_of = |p: &pane::Pane| -> Vec<tools::compare::Side> {
-            p.rows().iter().map(|&i| { let e = p.entry(i); tools::compare::Side { name: e.name.to_string(), size: e.size().max(0) as u64, modified: systemtime_of(e.modified()), is_dir: e.is_dir } }).collect()
+            p.order.iter().map(|&i| { let e = p.entry(i); tools::compare::Side { name: e.name.to_string(), size: e.size().max(0) as u64, modified: systemtime_of(e.modified()), is_dir: e.is_dir } }).collect()
         };
         let (l, r) = tools::compare::compare(&side_of(&self.panes[0]), &side_of(&self.panes[1]));
         let counts = (l.len(), r.len());
         for (side, hits) in [(0, l), (1, r)] {
             let p = &mut self.panes[side];
             p.clear_selection();
-            for pos in hits { if let Some(&i) = p.rows().get(pos) { p.sel[i as usize] = true; } }
+            for pos in hits { if let Some(&i) = p.order.get(pos) { p.sel[i as usize] = true; } }
             p.count_selection();
         }
-        self.say(if counts == (0, 0) { "The two folders hold the same files".into() } else { format!("Different: {} on the left, {} on the right", counts.0, counts.1) });
+        self.say(if counts == (0, 0) { "The two folders hold the same files".into() } else { format!("Different: {} on the left, {} on the right  ·  Ctrl+F5 copies the selection across", counts.0, counts.1) });
     }
 
     /// The selection handed to Windows as a drag: to the other pane, to Explorer, to any app that takes files.
