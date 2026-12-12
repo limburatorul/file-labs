@@ -1,0 +1,8 @@
+clickrow L 3
+key Ctrl+F5
+wait 2500
+state verified-copy
+click 1229 886
+wait 300
+shot 60-verify
+quit

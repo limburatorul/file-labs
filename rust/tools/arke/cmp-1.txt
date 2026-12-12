@@ -1,0 +1,130 @@
+File Labs start 0: window at 1,286 ms, stopped changing at 11,613 ms, took the focus: False
+   memory 310 MB working set, 246 MB private, 32 threads, cpu to that point 8,656 ms, cpu over 3 idle seconds 63 ms
+2026-12-12 08:30  window 1445 ms  files 1684 ms  plugged in  1.0.81
+Rust start 0: window at 352 ms, stopped changing at 488 ms, took the focus: False
+   memory 199 MB working set, 360 MB private, 23 threads, cpu to that point 1,094 ms, cpu over 3 idle seconds 31 ms
+main	0.1  |  window	263.2  |  first frame	272.3  |  listed	351.6  |  rows on screen	355.5
+File Labs start 0: window at 686 ms, stopped changing at 1,351 ms, took the focus: False
+   memory 276 MB working set, 224 MB private, 32 threads, cpu to that point 4,641 ms, cpu over 3 idle seconds 1,109 ms
+2026-12-12 08:31  window 806 ms  files 1000 ms  plugged in  1.0.81
+Rust start 0: window at 286 ms, stopped changing at 464 ms, took the focus: False
+   memory 145 MB working set, 302 MB private, 21 threads, cpu to that point 797 ms, cpu over 3 idle seconds 0 ms
+main	0.1  |  window	215.0  |  first frame	221.5  |  listed	316.7  |  rows on screen	320.9
+File Labs start 0: window at 731 ms, stopped changing at 4,851 ms, took the focus: False
+   memory 281 MB working set, 227 MB private, 32 threads, cpu to that point 6,859 ms, cpu over 3 idle seconds 0 ms
+2026-12-12 08:31  window 861 ms  files 1065 ms  plugged in  1.0.81
+Rust start 0: window at 305 ms, stopped changing at 483 ms, took the focus: False
+   memory 144 MB working set, 302 MB private, 21 threads, cpu to that point 813 ms, cpu over 3 idle seconds 0 ms
+main	0.1  |  window	237.0  |  first frame	245.8  |  listed	352.2  |  rows on screen	357.5
+File Labs start 0: window at 771 ms, stopped changing at 4,905 ms, took the focus: False
+   memory 302 MB working set, 241 MB private, 32 threads, cpu to that point 7,297 ms, cpu over 3 idle seconds 0 ms
+2026-12-12 08:31  window 902 ms  files 1157 ms  plugged in  1.0.81
+Rust start 0: window at 286 ms, stopped changing at 467 ms, took the focus: False
+   memory 145 MB working set, 302 MB private, 21 threads, cpu to that point 844 ms, cpu over 3 idle seconds 0 ms
+main	0.1  |  window	215.5  |  first frame	222.6  |  listed	303.5  |  rows on screen	307.2
+File Labs start 0: window at 692 ms, stopped changing at 1,362 ms, took the focus: False
+   memory 276 MB working set, 228 MB private, 32 threads, cpu to that point 4,625 ms, cpu over 3 idle seconds 1,063 ms
+2026-12-12 08:32  window 828 ms  files 1013 ms  plugged in  1.0.81
+Rust start 0: window at 281 ms, stopped changing at 2,907 ms, took the focus: False
+   memory 145 MB working set, 295 MB private, 22 threads, cpu to that point 953 ms, cpu over 3 idle seconds 16 ms
+main	0.1  |  window	215.7  |  first frame	222.7  |  listed	305.0  |  rows on screen	309.2
+--- wpf 1
+# 1.0.81  08:32:31  
+nav 100k cold	call 2.5	data 329	drawn 481	freeze 208	busy 415	ui 375	all 2000	gc 52/6/2	hole 30	MediaContext.RenderMessageHandler 227x3, <>c__DisplayClass69_1.<Navigate>g__Land|2 121, PaneView.FocusSelectedRow 23, <>c.<.cctor>b__8_0 17
+count	100000
+nav small	call 2.4	data 28	drawn 70	freeze 48	busy 84	ui 63	all 750	gc 0/0/0	hole 23	MediaContext.RenderMessageHandler 49x2, <>c__DisplayClass69_1.<Navigate>g__Land|2 12, <>c.<.cctor>b__8_0 9
+nav 100k cached	call 1.5	data 292	drawn 435	freeze 240	busy 231	ui 266	all 2063	gc 67/6/2	hole 36	<>c__DisplayClass69_1.<Navigate>g__Land|2 122, MediaContext.RenderMessageHandler 56x2, PaneView.FocusSelectedRow 22, <>c.<.cctor>b__8_0 9
+sort size 100k	call 1.7	data 2	drawn 4	freeze 80	busy 163	ui 141	all 1141	gc 16/1/0	hole 19	MediaContext.RenderMessageHandler 61x2, <>c__DisplayClass250_1.<SetSort>b__1 42, <>c__DisplayClass250_2.<SetSort>b__4 41, <>c.<.cctor>b__8_0 9
+sort name 100k	call 1.0	data 1	drawn 3	freeze 68	busy 106	ui 109	all 563	gc 0/0/0	hole 33	MediaContext.RenderMessageHandler 44x2, <>c__DisplayClass250_2.<SetSort>b__4 24, <>c__DisplayClass250_1.<SetSort>b__1 18, <>c.<.cctor>b__8_0 8
+scroll details 100k	moves 147	permove 5.5	freeze 60	busy 25%	ui 813	all 2328	slow MediaContext.RenderMessageHandler 33, <>c.<.cctor>b__8_0 23
+END
+--- rust 1
+# File Labs Rust 0.1.0  08:32:43  
+nav 100k cold	call 0.2	data 84	drawn 103	freeze 19	ui 109	all 312
+count	100000
+nav small	call 0.2	data 22	drawn 32	freeze 18	ui 78	all 172
+nav 100k cached	call 0.2	data 84	drawn 99	freeze 19	ui 125	all 469
+sort size 100k	call 0.1	data 31	drawn 49	freeze 20	ui 125	all 250
+sort name 100k	call 0.1	data 17	drawn 33	freeze 20	ui 94	all 234
+scroll details 100k	moves 179	permove 2.0	freeze 20	ui 359	all 781
+END
+--- wpf 2
+# 1.0.81  08:32:55  
+nav 100k cold	call 2.1	data 363	drawn 585	freeze 250	busy 486	ui 391	all 1891	gc 52/6/2	hole 31	MediaContext.RenderMessageHandler 263x3, <>c__DisplayClass69_1.<Navigate>g__Land|2 139, PaneView.FocusSelectedRow 35, <>c.<.cctor>b__8_0 17
+count	100000
+nav small	call 3.0	data 19	drawn 76	freeze 81	busy 84	ui 78	all 781	gc 0/0/0	hole 31	MediaContext.RenderMessageHandler 45, <>c__DisplayClass69_1.<Navigate>g__Land|2 13, <>c.<.cctor>b__8_0 11
+nav 100k cached	call 1.6	data 298	drawn 431	freeze 267	busy 277	ui 328	all 2203	gc 65/6/2	hole 37	<>c__DisplayClass69_1.<Navigate>g__Land|2 161, MediaContext.RenderMessageHandler 62x2, PaneView.FocusSelectedRow 25, <>c.<.cctor>b__8_0 9
+sort size 100k	call 1.3	data 1	drawn 4	freeze 96	busy 167	ui 172	all 1203	gc 16/1/0	hole 28	<>c__DisplayClass250_1.<SetSort>b__1 61, <>c__DisplayClass250_2.<SetSort>b__4 45, MediaContext.RenderMessageHandler 43x2, <>c.<.cctor>b__8_0 9
+sort name 100k	call 1.1	data 1	drawn 4	freeze 60	busy 91	ui 78	all 203	gc 0/0/0	hole 32	MediaContext.RenderMessageHandler 35x2, <>c__DisplayClass250_2.<SetSort>b__4 19, <>c__DisplayClass250_1.<SetSort>b__1 18, <>c.<.cctor>b__8_0 9
+scroll details 100k	moves 147	permove 5.1	freeze 54	busy 26%	ui 750	all 2250	slow MediaContext.RenderMessageHandler 30, <>c.<.cctor>b__8_0 22
+END
+--- rust 2
+# File Labs Rust 0.1.0  08:33:07  
+nav 100k cold	call 0.3	data 83	drawn 101	freeze 19	ui 109	all 422
+count	100000
+nav small	call 0.3	data 24	drawn 33	freeze 18	ui 94	all 281
+nav 100k cached	call 0.2	data 84	drawn 99	freeze 19	ui 94	all 406
+sort size 100k	call 0.0	data 31	drawn 48	freeze 19	ui 62	all 219
+sort name 100k	call 0.0	data 16	drawn 33	freeze 21	ui 141	all 297
+scroll details 100k	moves 179	permove 2.4	freeze 19	ui 422	all 984
+END
+--- wpf 3
+# 1.0.81  08:33:19  
+nav 100k cold	call 2.7	data 366	drawn 595	freeze 268	busy 517	ui 531	all 2297	gc 62/6/2	hole 33	MediaContext.RenderMessageHandler 283x3, <>c__DisplayClass69_1.<Navigate>g__Land|2 155, PaneView.FocusSelectedRow 31, <>c.<.cctor>b__8_0 16
+count	100000
+nav small	call 2.8	data 28	drawn 72	freeze 49	busy 85	ui 63	all 813	gc 0/0/0	hole 29	MediaContext.RenderMessageHandler 50x2, <>c__DisplayClass69_1.<Navigate>g__Land|2 12, <>c.<.cctor>b__8_0 10
+nav 100k cached	call 1.3	data 250	drawn 403	freeze 273	busy 239	ui 297	all 2016	gc 53/6/2	hole 31	<>c__DisplayClass69_1.<Navigate>g__Land|2 128, MediaContext.RenderMessageHandler 59x2, PaneView.FocusSelectedRow 22, <>c.<.cctor>b__8_0 9
+sort size 100k	call 1.6	data 2	drawn 5	freeze 96	busy 186	ui 172	all 1172	gc 18/1/0	hole 31	MediaContext.RenderMessageHandler 61x2, <>c__DisplayClass250_2.<SetSort>b__4 57, <>c__DisplayClass250_1.<SetSort>b__1 50, <>c.<.cctor>b__8_0 9
+sort name 100k	call 1.3	data 1	drawn 4	freeze 55	busy 100	ui 94	all 281	gc 0/0/0	hole 29	MediaContext.RenderMessageHandler 37x2, <>c__DisplayClass250_2.<SetSort>b__4 23, <>c__DisplayClass250_1.<SetSort>b__1 22, <>c.<.cctor>b__8_0 9
+scroll details 100k	moves 136	permove 6.3	freeze 91	busy 25%	ui 859	all 2500	slow MediaContext.RenderMessageHandler 34, <>c.<.cctor>b__8_0 26
+END
+--- rust 3
+# File Labs Rust 0.1.0  08:33:32  
+nav 100k cold	call 0.2	data 85	drawn 103	freeze 20	ui 125	all 406
+count	100000
+nav small	call 0.2	data 23	drawn 32	freeze 20	ui 78	all 141
+nav 100k cached	call 0.2	data 100	drawn 116	freeze 20	ui 172	all 719
+sort size 100k	call 0.0	data 32	drawn 49	freeze 19	ui 109	all 328
+sort name 100k	call 0.0	data 16	drawn 32	freeze 23	ui 78	all 234
+scroll details 100k	moves 179	permove 2.5	freeze 21	ui 453	all 922
+END
+--- wpf 4
+# 1.0.81  08:33:43  
+nav 100k cold	call 2.7	data 408	drawn 675	freeze 297	busy 570	ui 484	all 2219	gc 64/6/2	hole 30	MediaContext.RenderMessageHandler 304x3, <>c__DisplayClass69_1.<Navigate>g__Land|2 175, PaneView.FocusSelectedRow 35, <>c.<.cctor>b__8_0 18
+count	100000
+nav small	call 2.2	data 31	drawn 82	freeze 58	busy 97	ui 63	all 719	gc 0/0/0	hole 29	MediaContext.AnimatedRenderMessageHandler 43, MediaContext.RenderMessageHandler 14, <>c__DisplayClass69_1.<Navigate>g__Land|2 13, <>c.<.cctor>b__8_0 11
+nav 100k cached	call 2.3	data 383	drawn 601	freeze 377	busy 352	ui 391	all 2094	gc 98/6/2	hole 39	<>c__DisplayClass69_1.<Navigate>g__Land|2 200, MediaContext.RenderMessageHandler 76x2, PaneView.FocusSelectedRow 36, <>c.<.cctor>b__8_0 11
+sort size 100k	call 1.6	data 2	drawn 5	freeze 102	busy 216	ui 203	all 1438	gc 21/1/0	hole 36	MediaContext.RenderMessageHandler 76x2, <>c__DisplayClass250_2.<SetSort>b__4 60, <>c__DisplayClass250_1.<SetSort>b__1 57, <>c.<.cctor>b__8_0 11
+sort name 100k	call 1.3	data 1	drawn 4	freeze 107	busy 135	ui 156	all 1125	gc 0/0/0	hole 28	MediaContext.RenderMessageHandler 51x2, <>c__DisplayClass250_2.<SetSort>b__4 35, <>c__DisplayClass250_1.<SetSort>b__1 28, <>c.<.cctor>b__8_0 11
+scroll details 100k	moves 136	permove 6.3	freeze 70	busy 26%	ui 859	all 2281	slow MediaContext.RenderMessageHandler 34, <>c.<.cctor>b__8_0 30
+END
+--- rust 4
+# File Labs Rust 0.1.0  08:33:56  
+nav 100k cold	call 0.2	data 82	drawn 101	freeze 20	ui 94	all 438
+count	100000
+nav small	call 0.2	data 24	drawn 33	freeze 20	ui 94	all 219
+nav 100k cached	call 0.4	data 100	drawn 116	freeze 18	ui 94	all 484
+sort size 100k	call 0.0	data 51	drawn 67	freeze 19	ui 94	all 281
+sort name 100k	call 0.0	data 17	drawn 32	freeze 22	ui 125	all 328
+scroll details 100k	moves 179	permove 2.4	freeze 22	ui 438	all 938
+END
+--- wpf 5
+# 1.0.81  08:34:08  
+nav 100k cold	call 2.8	data 357	drawn 629	freeze 289	busy 546	ui 547	all 2297	gc 74/6/2	hole 19	MediaContext.RenderMessageHandler 298x3, <>c__DisplayClass69_1.<Navigate>g__Land|2 159, PaneView.FocusSelectedRow 37, <>c.<.cctor>b__8_0 18
+count	100000
+nav small	call 2.0	data 31	drawn 82	freeze 59	busy 95	ui 94	all 891	gc 0/0/0	hole 34	MediaContext.RenderMessageHandler 55x2, <>c__DisplayClass69_1.<Navigate>g__Land|2 14, <>c.<.cctor>b__8_0 10
+nav 100k cached	call 1.5	data 420	drawn 587	freeze 350	busy 340	ui 313	all 2250	gc 86/6/2	hole 26	<>c__DisplayClass69_1.<Navigate>g__Land|2 205, MediaContext.RenderMessageHandler 72x2, PaneView.FocusSelectedRow 27, <>c.<.cctor>b__8_0 9
+sort size 100k	call 2.1	data 2	drawn 5	freeze 118	busy 247	ui 250	all 1406	gc 24/1/0	hole 19	MediaContext.RenderMessageHandler 77x2, <>c__DisplayClass250_1.<SetSort>b__1 75, <>c__DisplayClass250_2.<SetSort>b__4 74, <>c.<.cctor>b__8_0 12
+sort name 100k	call 1.2	data 1	drawn 4	freeze 84	busy 119	ui 156	all 969	gc 0/0/0	hole 28	MediaContext.RenderMessageHandler 44x2, <>c__DisplayClass250_2.<SetSort>b__4 29, <>c__DisplayClass250_1.<SetSort>b__1 23, <>c.<.cctor>b__8_0 10
+scroll details 100k	moves 149	permove 4.8	freeze 81	busy 27%	ui 719	all 2609	slow <>c.<.cctor>b__8_0 39x2, MediaContext.RenderMessageHandler 39
+END
+--- rust 5
+# File Labs Rust 0.1.0  08:34:21  
+nav 100k cold	call 0.2	data 82	drawn 100	freeze 19	ui 62	all 453
+count	100000
+nav small	call 0.2	data 24	drawn 34	freeze 20	ui 109	all 203
+nav 100k cached	call 0.2	data 116	drawn 132	freeze 21	ui 125	all 500
+sort size 100k	call 0.0	data 48	drawn 66	freeze 20	ui 78	all 203
+sort name 100k	call 0.0	data 14	drawn 31	freeze 20	ui 125	all 234
+scroll details 100k	moves 179	permove 2.4	freeze 25	ui 438	all 1047
+END

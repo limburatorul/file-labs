@@ -1,0 +1,8 @@
+clickrow L 8
+key Ctrl+F5
+wait 500
+click 1229 886
+wait 400
+state copying
+shot 50-transfers
+quit

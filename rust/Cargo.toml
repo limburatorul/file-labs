@@ -1,0 +1,38 @@
+[package]
+name = "filelabs-rs"
+version = "2.0.0"
+edition = "2021"
+description = "File Labs: a dual-pane file manager for Windows"
+license = "MIT"
+
+[[bin]]
+name = "FileLabs"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
+ferry = { path = "parts/ferry" }
+find = { path = "parts/find" }
+tools = { path = "parts/tools" }
+shell = { path = "parts/shell" }
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "abort"
+strip = true
+
+# the build that is measured
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+# dist with symbols (a .pdb beside the exe): to read the stacks of a copy that hangs
+[profile.dbgdist]
+inherits = "dist"
+debug = "line-tables-only"
+strip = false

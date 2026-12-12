@@ -1,0 +1,13 @@
+where L
+where R
+hold a
+where L
+where R
+hold b
+where L
+where R
+hold c
+where L
+where R
+hold d
+quit
