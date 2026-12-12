@@ -30,6 +30,23 @@ pub fn backdrop(hwnd: isize, kind: u32, th: &Theme) {
     set(33, if th.radius == 0.0 { 1 } else { 2 }); // DWMWA_WINDOW_CORNER_PREFERENCE: square, round
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn FindWindowExW(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+}
+
+/// This process's top-level window with this title (another copy of the app may have one by the same name), or 0.
+pub fn own_window(title: &str) -> isize {
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let mut h = 0;
+    loop {
+        h = unsafe { FindWindowExW(0, h, std::ptr::null(), title.as_ptr()) };
+        let mut pid = 0;
+        if h == 0 || (unsafe { GetWindowThreadProcessId(h, &mut pid) } != 0 && pid == std::process::id()) { return h; }
+    }
+}
+
 /// The window has no frame of its own: its edges are grabbed here.
 pub fn resize_edges(ctx: &egui::Context, maximized: bool) {
     if maximized { return; }

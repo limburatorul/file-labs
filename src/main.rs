@@ -99,10 +99,7 @@ fn main() -> eframe::Result {
     if tray_start { viewport = viewport.with_position([-32000.0, -32000.0]).with_active(false); }
     // a test copy must not take the focus from whoever is working
     if std::env::var("FLR_NOACTIVATE").is_ok() { viewport = viewport.with_active(false); }
-    if let Ok(icon) = image::load_from_memory(include_bytes!("../assets/app.ico")) {
-        let icon = icon.to_rgba8();
-        viewport = viewport.with_icon(egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() });
-    }
+    viewport = viewport.with_icon(icon());
     let options = eframe::NativeOptions { viewport, persist_window: false, ..Default::default() };
     eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))))
 }
@@ -492,4 +489,10 @@ impl App {
         self.maximized = max;
         if let (Some(r), false) = (outer, max) { self.s.window = Some([r.left(), r.top(), r.width(), r.height()]); }
     }
+}
+
+/// The app's icon, for its windows.
+pub fn icon() -> egui::IconData {
+    let icon = image::load_from_memory(include_bytes!("../assets/app.ico")).map(|i| i.to_rgba8()).unwrap_or_default();
+    egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() }
 }

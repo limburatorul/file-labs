@@ -107,19 +107,25 @@ impl Script {
         if let Some(f) = self.frames.pop_front() { raw.modifiers = f.mods; raw.events.extend(f.events); }
     }
 
-    /// At the end of each frame: the steps that need the app, and the picture that was asked for.
-    pub fn tick(&mut self, app: &mut App, ctx: &egui::Context) {
-        ctx.request_repaint();
+    /// The picture asked for, once the frame brings it.
+    fn shots(&mut self, ctx: &egui::Context) {
         let shots: Vec<std::sync::Arc<egui::ColorImage>> = ctx.input(|i| i.events.iter().filter_map(|e| if let Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }).collect());
         if let (Some(name), Some(img)) = (&self.shot, shots.first()) {
             let r = image::save_buffer(self.out.join(format!("{name}.png")), img.as_raw(), img.width() as u32, img.height() as u32, image::ColorType::Rgba8);
             let _ = writeln!(self.log, "shot {name} {}", if r.is_ok() { "saved" } else { "FAIL" });
             self.shot = None;
         }
+    }
+
+    /// At the end of each frame: the steps that need the app, and the picture that was asked for.
+    pub fn tick(&mut self, app: &mut App, ctx: &egui::Context) {
+        ctx.request_repaint();
+        self.shots(ctx);
         for line in std::mem::take(&mut self.todo) {
             let w: Vec<&str> = line.split_whitespace().collect();
             let side = if w.get(1) == Some(&"R") { 1 } else { 0 };
             match w[0] {
+                "setpage" => app.d.settings_win.page = w[1].parse().unwrap_or(0),
                 "shot" => { self.shot = Some(w[1].to_string()); ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done
