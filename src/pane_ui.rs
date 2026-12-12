@@ -73,7 +73,11 @@ pub fn popup(ui: &Ui, resp: &Response, above: bool, add: impl FnOnce(&mut Ui)) {
     egui::popup::popup_above_or_below_widget(ui, id, resp, if above { egui::AboveOrBelow::Above } else { egui::AboveOrBelow::Below }, egui::PopupCloseBehavior::CloseOnClick, |ui| { ui.set_min_width(170.0); add(ui) });
 }
 
-pub fn row_height(s: &Settings) -> f32 { 17.0 + 2.0 * s.row_pad }
+pub fn row_height(s: &Settings) -> f32 { (17.0 + 2.0 * s.row_pad) * s.scale[3] }
+// Settings → Text size per area: the tabs, the path bar and the file list grow with their text
+fn tabs_h(s: &Settings) -> f32 { TABS_H * s.scale[1] }
+fn crumbs_h(s: &Settings) -> f32 { CRUMBS_H * s.scale[2] }
+fn header_h(s: &Settings) -> f32 { HEADER_H * s.scale[3] }
 
 const TABS_H: f32 = 36.0;
 const CRUMBS_H: f32 = 30.0;
@@ -97,8 +101,9 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     else { crate::chrome::edge98(ui.painter(), rect); }
     if !cx.active && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) { cx.acts.push(Act::Activate(p.side)); }
 
+    let (tabs_h, crumbs_h, header_h) = (tabs_h(cx.s), crumbs_h(cx.s), header_h(cx.s));
     if let Some(([a, b], across)) = th.strip { // the tab strip's own ground, under the card's rounded top
-        let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 4.0 + TABS_H - 2.0)).shrink(1.0);
+        let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 4.0 + tabs_h - 2.0)).shrink(1.0);
         let mut m = egui::Mesh::default();
         let (c0, c1, c2, c3) = if across { (a, b, b, a) } else { (a, a, b, b) };
         for (pt, c) in [(band.left_top(), c0), (band.right_top(), c1), (band.right_bottom(), c2), (band.left_bottom(), c3)] { m.colored_vertex(pt, c); }
@@ -108,31 +113,36 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let x0 = rect.left() + 8.0;
     let w = rect.width() - 16.0;
     let mut y = rect.top() + 4.0;
-    tabs(ui, Rect::from_min_size(pos2(x0, y), vec2(w, TABS_H - 2.0)), p, cx);
-    y += TABS_H;
-    crumbs(ui, Rect::from_min_size(pos2(x0, y), vec2(w, CRUMBS_H - 2.0)), p, cx);
-    y += CRUMBS_H;
+    theme::area(cx.s.scale[1]);
+    tabs(ui, Rect::from_min_size(pos2(x0, y), vec2(w, tabs_h - 2.0)), p, cx);
+    y += tabs_h;
+    theme::area(cx.s.scale[2]);
+    crumbs(ui, Rect::from_min_size(pos2(x0, y), vec2(w, crumbs_h - 2.0)), p, cx);
+    y += crumbs_h;
+    theme::area(1.0);
     strip(ui, Rect::from_min_size(pos2(x0, y), vec2(w, STRIP_H)), p, cx);
     y += STRIP_H + 2.0;
-    let cols = columns(Rect::from_min_size(pos2(x0, y), vec2(w - 10.0, HEADER_H)), cx.s);
+    theme::area(cx.s.scale[3]);
+    let cols = columns(Rect::from_min_size(pos2(x0, y), vec2(w - 10.0, header_h)), cx.s);
     if p.view == ViewMode::Details {
         header(ui, &cols, p, cx);
-        y += HEADER_H;
+        y += header_h;
     }
     let list_rect = Rect::from_min_max(pos2(x0, y), pos2(x0 + w, rect.bottom() - FOOTER_H - 4.0));
     list(ui, list_rect, &cols, p, cx);
+    theme::area(1.0);
     footer(ui, Rect::from_min_size(pos2(x0, rect.bottom() - FOOTER_H - 2.0), vec2(w, FOOTER_H)), p, cx);
 }
 
 /// Where a row of the Details list is on screen, and a column's heading: for the self-test's made-up clicks.
 pub fn row_center(p: &Pane, rect: Rect, s: &Settings, pos: usize) -> Pos2 {
-    let top = rect.top() + 4.0 + TABS_H + CRUMBS_H + STRIP_H + 2.0 + if p.view == ViewMode::Details { HEADER_H } else { 0.0 };
+    let top = rect.top() + 4.0 + tabs_h(s) + crumbs_h(s) + STRIP_H + 2.0 + if p.view == ViewMode::Details { header_h(s) } else { 0.0 };
     pos2(rect.left() + 70.0, top + (pos as f32 + 0.5) * row_height(s) - p.scroll_y)
 }
 pub fn column_center(rect: Rect, s: &Settings, col: usize) -> Pos2 {
-    let y = rect.top() + 4.0 + TABS_H + CRUMBS_H + STRIP_H + 2.0;
-    let cols = columns(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 26.0, HEADER_H)), s);
-    pos2((cols.x[col] + cols.x[col + 1]) / 2.0 - 10.0, y + HEADER_H / 2.0)
+    let y = rect.top() + 4.0 + tabs_h(s) + crumbs_h(s) + STRIP_H + 2.0;
+    let cols = columns(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 26.0, header_h(s))), s);
+    pos2((cols.x[col] + cols.x[col + 1]) / 2.0 - 10.0, y + header_h(s) / 2.0)
 }
 
 // ---- tabs ----
@@ -192,10 +202,11 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let mut x = rect.left();
     let nav: [(char, &str, bool, u8); 3] = [('\u{E72B}', "Back (Alt+Left)", !p.back.is_empty(), 0), ('\u{E72A}', "Forward (Alt+Right)", !p.fwd.is_empty(), 1), ('\u{E74A}', "Up (Backspace)", p.dir() != THIS_PC, 2)];
     for (glyph, tip, enabled, which) in nav {
-        let br = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(24.0, rect.height() - 4.0));
+        let bw = 24.0 * theme::k();
+        let br = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(bw, rect.height() - 4.0));
         let resp = glyph_btn(ui, br, ("nav", p.side, which), glyph, 12.0, if enabled { th.fg } else { th.faint }, th, tip);
         if resp.clicked() && enabled { cx.acts.push(Act::Navigate(p.side, ["<back>", "<forward>", "<up>"][which as usize].into())); }
-        x += 24.0;
+        x += bw;
     }
     x += 6.0;
     let filter_w = (rect.width() * 0.36).clamp(120.0, 230.0);
@@ -402,13 +413,18 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let resp = ui.interact(rect, list_id, Sense::click_and_drag());
 
     if ui.rect_contains_pointer(rect) {
-        let (d, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        // Settings → Smooth scrolling: the wheel glides (egui spreads each notch over a few frames) or jumps
+        let smooth = cx.s.smooth_scroll;
+        let (d, zoom) = ui.input(|i| (if smooth { i.smooth_scroll_delta.y } else { i.raw_scroll_delta.y }, i.zoom_delta()));
         if zoom != 1.0 { // Ctrl+wheel: through the views
             let at = ViewMode::ALL.iter().position(|m| *m == p.view).unwrap_or(0);
             let to = if zoom > 1.0 { (at + 1).min(4) } else { at.saturating_sub(1) };
             if to != at { cx.acts.push(Act::View(p.side, ViewMode::ALL[to])); }
         } else if d != 0.0 { p.scroll_y -= d; }
     }
+    let o = pos2(rect.left(), rect.top() - p.scroll_y);
+    let on_row = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pt| grid.at(o, pt, n).is_some_and(|pos| on_row_content(&grid, o, pos, pt, p.view, cols)));
+    autoscroll(ui, rect, p, cx.s, list_id, on_row);
     if let Some(pos) = p.scroll_to.take() {
         let top = (pos / grid.cols) as f32 * grid.cell.y;
         if top < p.scroll_y { p.scroll_y = top; } else if top + grid.cell.y > p.scroll_y + rect.height() { p.scroll_y = top + grid.cell.y - rect.height(); }
@@ -583,6 +599,34 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     else { resp.context_menu(|ui| { let on_row = ui.data(|d| d.get_temp(row_id)).unwrap_or(false); menu(ui, side, &MenuState::of(p, on_row, cx.s), cx.acts) }); }
 }
 
+/// Settings → Middle-click autoscroll: a middle click on the list's empty space puts a round marker there, as in a
+/// browser; the list scrolls toward the pointer, faster the further it is. A left or middle click stops it, and so does
+/// letting go when the button was held. The list scrolls only up and down, so "Up and down only" has nothing more to hold.
+fn autoscroll(ui: &mut Ui, rect: Rect, p: &mut Pane, s: &Settings, list_id: Id, on_row: bool) {
+    let id = list_id.with("autoscroll");
+    let anchor: Option<(Pos2, f64)> = ui.data(|d| d.get_temp(id));
+    let (pressed, released, any_press, at, now) = ui.input(|i| (i.pointer.button_pressed(egui::PointerButton::Middle), i.pointer.button_released(egui::PointerButton::Middle),
+        i.pointer.any_pressed(), i.pointer.hover_pos(), i.time));
+    match anchor {
+        None if s.autoscroll && pressed && !on_row && at.is_some_and(|pt| rect.contains(pt)) => { ui.data_mut(|d| d.insert_temp(id, (at.unwrap(), now))); }
+        None => {}
+        Some((a, since)) => {
+            if any_press || released && now - since > 0.35 { ui.data_mut(|d| d.remove::<(Pos2, f64)>(id)); return; }
+            let dy = at.map_or(0.0, |pt| pt.y - a.y);
+            let speed = (dy.abs() - 10.0).max(0.0) * 8.0 * dy.signum(); // px per second, 10 px still around the marker
+            p.scroll_y += speed * ui.input(|i| i.stable_dt).min(0.05);
+            let pt = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, id)); // above the list's clip
+            pt.circle(a, 12.0, Color32::from_black_alpha(0x80), Stroke::new(1.0_f32, Color32::WHITE));
+            for (dir, y) in [(-1.0f32, -5.0f32), (1.0, 5.0)] {
+                let tip = a + vec2(0.0, y + dir * 1.5);
+                pt.add(egui::Shape::convex_polygon(vec![tip + vec2(0.0, dir * 2.5), tip + vec2(-3.0, -dir * 1.5), tip + vec2(3.0, -dir * 1.5)], Color32::WHITE, Stroke::NONE));
+            }
+            ui.ctx().set_cursor_icon(if dy < -10.0 { egui::CursorIcon::ResizeNorth } else if dy > 10.0 { egui::CursorIcon::ResizeSouth } else { egui::CursorIcon::AllScroll });
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// In Details a click right of the last column, and in the icon views a click between tiles, is on empty space.
 fn on_row_content(grid: &Grid, origin: Pos2, pos: usize, pt: Pos2, view: ViewMode, cols: &Cols) -> bool {
     match view {
@@ -715,7 +759,7 @@ pub fn view_menu(ui: &mut Ui, side: usize, view: ViewMode, acts: &mut Vec<Act>) 
 // ---- the right-click menu (the compact one; "Windows menu…" opens Windows' own) ----
 
 pub struct MenuState { on_row: bool, count: usize, one: bool, dir: bool, archive: bool, image: bool, lnk: bool, exe: bool, writable: bool, in_search: bool, in_archive: bool,
-    destinations: Vec<String>, view: ViewMode, sort: Sort, grouped: bool, text_file: bool }
+    destinations: Vec<String>, view: ViewMode, sort: Sort, grouped: bool, text_file: bool, missing_apps: bool }
 impl MenuState {
     fn of(p: &Pane, on_row: bool, s: &Settings) -> MenuState {
         let sel = p.selected();
@@ -726,7 +770,7 @@ impl MenuState {
             archive: first.is_some_and(|e| !e.is_dir && find::archive::is_archive_name(&e.name)), image: ["iso", "img", "vhd", "vhdx"].contains(&ext.as_str()),
             lnk: ext == "lnk", exe: ["exe", "bat", "cmd", "msi", "ps1"].contains(&ext.as_str()), writable: p.can_write(), in_search: p.in_search(),
             in_archive: p.archive.is_some(), destinations: s.destinations.clone(), view: p.view, sort: p.sort, grouped: p.group_dates,
-            text_file: first.is_some_and(|e| !e.is_dir),
+            text_file: first.is_some_and(|e| !e.is_dir), missing_apps: s.missing_apps,
         }
     }
 }
@@ -773,10 +817,12 @@ fn menu(ui: &mut Ui, side: usize, m: &MenuState, acts: &mut Vec<Act>) {
         if m.count == 2 && !m.dir { mi(ui, acts, side, "Compare in editor", "", Cmd::CompareEditor, true); }
         mi(ui, acts, side, "Create shortcut", "", Cmd::Shortcut, m.writable);
         if m.dir { mi(ui, acts, side, "Find duplicates…", "", Cmd::Duplicates, true); }
-        ui.menu_button("Works with", |ui| {
-            let mut sub = |ui: &mut Ui, label: &str, cmd: Cmd| if ui.button(label).clicked() { acts.push(Act::Cmd(side, cmd)); ui.close_menu(); };
-            sub(ui, "Scan with SpaceScan", Cmd::SpaceScan); sub(ui, "Add to Shelf", Cmd::AddShelf); sub(ui, "Add to Reel", Cmd::AddReel); sub(ui, "Back up with Backup Labs", Cmd::Backup);
-        });
+        // the sister apps: an app not on this PC opens its page, or (Settings → Files) is left out
+        let items = [("spacescan", "Scan with SpaceScan", Cmd::SpaceScan), ("shelf", "Add to Shelf", Cmd::AddShelf), ("reel", "Add to Reel", Cmd::AddReel), ("backuplabs", "Back up with Backup Labs", Cmd::Backup)];
+        let offered: Vec<_> = items.into_iter().filter(|(id, ..)| m.missing_apps || crate::ops::sister_installed(id)).collect();
+        if !offered.is_empty() { ui.menu_button("Works with", |ui| for (_, label, cmd) in offered {
+            if ui.button(label).clicked() { acts.push(Act::Cmd(side, cmd)); ui.close_menu(); }
+        }); }
         ui.separator();
         mi(ui, acts, side, "Show in File Explorer", "", Cmd::ShowInExplorer, !m.in_archive);
         mi(ui, acts, side, "Windows menu…", "", Cmd::NativeMenu, !m.in_archive);

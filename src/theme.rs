@@ -16,6 +16,7 @@ pub struct Theme {
     pub faint: Color32,
     pub ink: Color32,      // the veil colour: hovers, lines, cards (white on dark, black on light)
     pub accent: Color32,
+    pub accent_k: f32,     // Settings → Accent strength: how opaque the accent tints are
     pub radius: f32,
     pub mono: bool,        // fixed-width font
     pub solid: bool,       // opaque: no backdrop of Windows' behind the window
@@ -50,7 +51,7 @@ pub fn hex(s: &str) -> Color32 {
 impl Theme {
     /// The veil at this strength (0-255): how hovers, separators and cards are drawn in every theme.
     pub fn veil(&self, a: u8) -> Color32 { over(self.ink, a) }
-    pub fn accent_a(&self, a: u8) -> Color32 { over(self.accent, a) }
+    pub fn accent_a(&self, a: u8) -> Color32 { over(self.accent, (a as f32 * self.accent_k).round().min(255.0) as u8) }
     /// A pane's ground: the theme's own list colour, or a veil over the window (lighter when the pane is the active one).
     pub fn card(&self, active: bool) -> Color32 {
         if self.own_field { self.field } else if active { self.veil(0x12) } else { Color32::from_black_alpha(0x0A) }
@@ -79,7 +80,7 @@ impl Theme {
 fn t(id: &'static str, name: &'static str, light: bool, window: &str, sidebar: &str, pane: &str, field: &str, popup: &str,
      fg: &str, dim: &str, faint: &str, accent: &str, radius: f32, mono: bool) -> Theme {
     Theme { id, name, light, window: hex(window), sidebar: hex(sidebar), pane: hex(pane), field: hex(field), popup: hex(popup),
-        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false, buttons: "", bevel: false, edge: None, vivid: 1.0, side_card: None, side_ink: None, side_caps: false, font: None }
+        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), accent_k: 1.0, radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false, buttons: "", bevel: false, edge: None, vivid: 1.0, side_card: None, side_ink: None, side_caps: false, font: None }
 }
 
 pub fn all() -> Vec<Theme> {
@@ -113,9 +114,34 @@ pub fn all() -> Vec<Theme> {
 
 pub fn by_id(id: &str) -> Theme { all().into_iter().find(|t| t.id == id).unwrap_or_else(|| all().remove(0)) }
 
-pub fn icons(size: f32) -> FontId { FontId::new(size, FontFamily::Name("icons".into())) }
-pub fn ui_font(size: f32) -> FontId { FontId::new(size, FontFamily::Proportional) }
-pub fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semibold".into())) }
+/// The theme as the settings make it: the accent picked (each theme brings its own until one is picked, as in File Labs),
+/// how strong its tints are, and for the see-through themes the backdrop and how dark the layer over it is.
+pub fn look(s: &crate::settings::Settings) -> Theme {
+    let mut t = by_id(&s.theme);
+    if s.theme == "default" || s.accent != "#4C8DFF" { t.accent = hex(&s.accent); }
+    t.accent_k = s.accent_strength;
+    if !t.solid {
+        let c = t.window;
+        let a = if s.backdrop == 1 { 255 } else { (s.opacity / 100.0 * 255.0).round() as u8 };
+        let un = |v: u8| if c.a() == 0 { 0 } else { (v as u16 * 255 / c.a() as u16).min(255) as u8 }; // the colour without its own alpha
+        t.window = over(Color32::from_rgb(un(c.r()), un(c.g()), un(c.b())), a);
+        t.solid = s.backdrop == 1;
+    }
+    t
+}
+
+/// What Windows draws behind the window for these settings: DWMWA_SYSTEMBACKDROP_TYPE 1 none, 2 mica (tint), 3 acrylic (blur).
+pub fn backdrop_kind(th: &Theme, s: &crate::settings::Settings) -> u32 { if th.solid { 1 } else if s.backdrop == 2 { 2 } else { 3 } }
+
+thread_local! { static AREA: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) }; }
+/// Settings → Text size per area: the fonts below are this much bigger while an area (the sidebar, the tabs, the path
+/// bar, the file list) is drawn. Back to 1 after it.
+pub fn area(k: f32) { AREA.with(|a| a.set(k)); }
+pub fn k() -> f32 { AREA.with(|a| a.get()) }
+
+pub fn icons(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Name("icons".into())) }
+pub fn ui_font(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Proportional) }
+pub fn semibold(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Name("semibold".into())) }
 
 /// Windows' own fonts instead of egui's: Segoe UI for text, Segoe Fluent Icons for glyphs. Read from C:\Windows\Fonts.
 pub fn install_fonts(ctx: &egui::Context, th: &Theme, extra: bool) {
@@ -159,7 +185,7 @@ pub fn install_fonts(ctx: &egui::Context, th: &Theme, extra: bool) {
 }
 
 /// egui's own widgets (text boxes, menus, windows, scroll bars) in the theme's colours.
-pub fn apply(ctx: &egui::Context, th: &Theme) {
+pub fn apply(ctx: &egui::Context, th: &Theme, s: &crate::settings::Settings) {
     let mut v = if th.light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = th.window;
     v.window_fill = th.popup;
@@ -186,12 +212,14 @@ pub fn apply(ctx: &egui::Context, th: &Theme) {
     v.widgets.active.weak_bg_fill = th.veil(44);
     v.widgets.active.bg_fill = th.veil(46);
     ctx.set_visuals(v);
+    let (tip_delay, animations) = (s.tip_delay as f32 / 1000.0, s.animations);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(8.0, 4.0);
         s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.spacing.scroll.bar_width = 8.0;
-        s.interaction.tooltip_delay = 1.5;
+        s.interaction.tooltip_delay = tip_delay;
+        s.animation_time = if animations { 1.0 / 12.0 } else { 0.0 };
         for (_, f) in s.text_styles.iter_mut() { f.size = (f.size * 0.95).max(11.0); }
         s.text_styles.insert(egui::TextStyle::Body, FontId::new(12.5, FontFamily::Proportional));
         s.text_styles.insert(egui::TextStyle::Button, FontId::new(12.5, FontFamily::Proportional));

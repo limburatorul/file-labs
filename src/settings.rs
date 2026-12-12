@@ -25,15 +25,34 @@ pub const SECTIONS: [&str; 4] = ["quick", "favorites", "drives", "tree"];
 pub struct Settings {
     pub dir: PathBuf,
     pub theme: String,
+    pub backdrop: i32,        // 1 solid, 2 tint (mica), 3 blur (acrylic)
+    pub opacity: f32,         // 30–100: the layer over the backdrop
+    pub bg_image: String,     // a picture behind the panes, "" = none
+    pub bg_opacity: f32,      // 5–100
+    pub bg_blur: f32,         // 0–40 px
+    pub bg_bright: f32,       // −100 black … +100 white
     pub accent: String,
+    pub accent_strength: f32, // 0.3–2.5: how opaque the accent tints are
     pub row_pad: f32,
     pub text_scale: f32,
     pub animations: bool,
+    pub smooth_scroll: bool,
+    pub autoscroll: bool,     // middle-click on the list's empty space scrolls by moving the mouse
+    pub autoscroll_x: bool,   // ... sideways too
+    pub scale: [f32; 4],      // per area, on top of text_scale: sidebar, tabs, path bar, file list (0.8–1.5)
     pub single_pane: bool,
     pub preview: bool,
     pub preview_width: f32,
     pub stats: i32,
     pub item_tips: bool,
+    pub tip_delay: u32,       // ms before a tooltip shows
+    pub quicklook: bool,      // Space asks QuickLook when it runs
+    pub delete_sound: bool,
+    pub missing_apps: bool,   // right-click items for sister apps that aren't installed (they open the app's page)
+    pub transfers: String,    // where copies show: "button", "window", "bottom"
+    pub transfers_close: bool,
+    pub take_win_e: bool,
+    pub close_to_tray: bool,
     pub verify: bool,
     pub parallel_copy: bool,
     pub search_limit: usize,
@@ -68,6 +87,9 @@ pub struct Settings {
     pub dirty: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group { Appearance, Files, Transfers }
+
 pub const RECENT_MAX: usize = 25;
 pub const DEST_MAX: usize = 8;
 
@@ -86,7 +108,10 @@ fn data_dir() -> PathBuf {
 impl Settings {
     pub fn defaults() -> Settings {
         Settings {
-            dir: data_dir(), theme: "default".into(), accent: "#4C8DFF".into(), row_pad: 3.0, text_scale: 1.0, animations: true,
+            dir: data_dir(), theme: "default".into(), backdrop: 3, opacity: 70.0, bg_image: String::new(), bg_opacity: 40.0, bg_blur: 0.0, bg_bright: 0.0,
+            accent: "#4C8DFF".into(), accent_strength: 1.0, row_pad: 3.0, text_scale: 1.0, animations: true,
+            smooth_scroll: false, autoscroll: false, autoscroll_x: true, scale: [1.0; 4], tip_delay: 1500, quicklook: false, delete_sound: true, missing_apps: true,
+            transfers: "button".into(), transfers_close: true, take_win_e: true, close_to_tray: false,
             single_pane: false, preview: false, preview_width: 380.0, stats: 2, item_tips: true, verify: false, parallel_copy: true,
             search_limit: 10_000, internal_editor: true, show_hidden: false, dots_hidden: false, shortcuts_with_folders: false,
             native_menu: false, close_empty_pane: false, f5_copies: false, age_badges: true, quick_list: 0,
@@ -108,10 +133,30 @@ impl Settings {
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k {
-                "theme" => s.theme = v.into(),
+                "theme" => if crate::theme::all().iter().any(|t| t.id == v) { s.theme = v.into() },
+                "backdrop" => if let Ok(x) = v.parse::<i32>() { if (1..=3).contains(&x) { s.backdrop = x } },
+                "opacity" => if let Some(x) = num(v) { s.opacity = x.clamp(30.0, 100.0) },
+                "bgimage" => s.bg_image = v.into(),
+                "bgopacity" => if let Some(x) = num(v) { s.bg_opacity = x.clamp(5.0, 100.0) },
+                "bgblur" => if let Some(x) = num(v) { s.bg_blur = x.clamp(0.0, 40.0) },
+                "bgbright" => if let Some(x) = num(v) { s.bg_bright = x.clamp(-100.0, 100.0) },
+                "accentstrength" => if let Some(x) = num(v) { s.accent_strength = x.clamp(0.3, 2.5) },
+                "smoothscroll" => s.smooth_scroll = v == "1",
+                "autoscroll" => s.autoscroll = v == "1",
+                "autoscrollx" => s.autoscroll_x = v != "0",
+                "scale.sidebar" | "scale.tabs" | "scale.path" | "scale.list" => if let Some(x) = num(v) {
+                    s.scale[["scale.sidebar", "scale.tabs", "scale.path", "scale.list"].iter().position(|a| *a == k).unwrap_or(0)] = x.clamp(0.8, 1.5) },
+                "tipdelay" => if let Ok(x) = v.parse::<u32>() { s.tip_delay = x.min(3000) },
+                "quicklook" => s.quicklook = v == "1",
+                "deletesound" => s.delete_sound = v == "1",
+                "missingapps" => s.missing_apps = v != "0",
+                "transfers" if ["button", "window", "bottom"].contains(&v) => s.transfers = v.into(),
+                "transfersclose" => s.transfers_close = v != "0",
+                "wine" => s.take_win_e = v != "0",
+                "tray" => s.close_to_tray = v == "1",
                 "accent" if v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit()) => s.accent = v.into(),
                 "rowpad" => if let Some(x) = num(v) { s.row_pad = x.clamp(0.0, 8.0) },
-                "textscale" => if let Some(x) = num(v) { s.text_scale = x.clamp(0.8, 2.0) },
+                "textscale" => if let Some(x) = num(v) { s.text_scale = x.clamp(1.0, 1.6) },
                 "animations" => s.animations = v == "1",
                 "singlepane" => s.single_pane = v == "1",
                 "preview" => s.preview = v == "1",
@@ -176,7 +221,14 @@ impl Settings {
         self.dirty = false;
         let b = |x: bool| if x { "1" } else { "0" };
         let mut out: Vec<String> = vec![
-            format!("theme={}", self.theme), format!("accent={}", self.accent), format!("rowpad={}", self.row_pad),
+            format!("theme={}", self.theme), format!("backdrop={}", self.backdrop), format!("opacity={}", self.opacity), format!("bgimage={}", self.bg_image),
+            format!("bgopacity={}", self.bg_opacity), format!("bgblur={}", self.bg_blur), format!("bgbright={}", self.bg_bright),
+            format!("accent={}", self.accent), format!("accentstrength={}", self.accent_strength), format!("rowpad={}", self.row_pad),
+            format!("smoothscroll={}", b(self.smooth_scroll)), format!("autoscroll={}", b(self.autoscroll)), format!("autoscrollx={}", b(self.autoscroll_x)),
+            format!("scale.sidebar={}", self.scale[0]), format!("scale.tabs={}", self.scale[1]), format!("scale.path={}", self.scale[2]), format!("scale.list={}", self.scale[3]),
+            format!("tipdelay={}", self.tip_delay), format!("quicklook={}", b(self.quicklook)), format!("deletesound={}", b(self.delete_sound)),
+            format!("missingapps={}", b(self.missing_apps)), format!("transfers={}", self.transfers), format!("transfersclose={}", b(self.transfers_close)),
+            format!("wine={}", b(self.take_win_e)), format!("tray={}", b(self.close_to_tray)),
             format!("textscale={}", self.text_scale), format!("animations={}", b(self.animations)), format!("singlepane={}", b(self.single_pane)),
             format!("preview={}", b(self.preview)), format!("previewwidth={}", self.preview_width), format!("stats={}", self.stats),
             format!("itemtips={}", b(self.item_tips)), format!("verify={}", b(self.verify)), format!("parallel={}", b(self.parallel_copy)),
@@ -205,6 +257,27 @@ impl Settings {
         // written beside and renamed over: a crash halfway must not leave half a settings file
         let tmp = self.dir.join("settings.tmp");
         if std::fs::write(&tmp, out.join("\n")).is_ok() { let _ = std::fs::rename(&tmp, self.file()); }
+    }
+
+    /// Settings → Reset: a card's settings back to how the app comes (the groups of the WPF app's SettingsWindow).
+    pub fn reset(&mut self, group: Group) {
+        let d = Settings::defaults();
+        match group {
+            Group::Appearance => {
+                self.theme = d.theme; self.backdrop = d.backdrop; self.opacity = d.opacity; self.bg_image = d.bg_image; self.bg_opacity = d.bg_opacity;
+                self.bg_blur = d.bg_blur; self.bg_bright = d.bg_bright; self.accent = d.accent; self.accent_strength = d.accent_strength; self.row_pad = d.row_pad;
+                self.text_scale = d.text_scale; self.scale = d.scale; self.single_pane = d.single_pane; self.close_empty_pane = d.close_empty_pane; self.stats = d.stats;
+                self.animations = d.animations; self.smooth_scroll = d.smooth_scroll; self.autoscroll = d.autoscroll; self.autoscroll_x = d.autoscroll_x;
+                self.age_badges = d.age_badges; self.sidebar_hidden = d.sidebar_hidden;
+            }
+            Group::Files => {
+                self.show_hidden = d.show_hidden; self.dots_hidden = d.dots_hidden; self.shortcuts_with_folders = d.shortcuts_with_folders; self.internal_editor = d.internal_editor;
+                self.quicklook = d.quicklook; self.item_tips = d.item_tips; self.tip_delay = d.tip_delay; self.delete_sound = d.delete_sound; self.native_menu = d.native_menu;
+                self.search_limit = d.search_limit; self.missing_apps = d.missing_apps;
+            }
+            Group::Transfers => { self.verify = d.verify; self.parallel_copy = d.parallel_copy; self.f5_copies = d.f5_copies; self.transfers = d.transfers; self.transfers_close = d.transfers_close; }
+        }
+        self.dirty = true;
     }
 
     pub fn pins(&self) -> &Vec<String> { &self.quick_lists[self.quick_list].1 }

@@ -21,12 +21,12 @@ extern "system" { fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const [
 
 /// What Windows draws behind the window: acrylic under the see-through themes, nothing under the solid ones; and the
 /// corners, round only when asked (the window has no frame), square for the themes with square corners.
-pub fn backdrop(hwnd: isize, th: &Theme) {
+pub fn backdrop(hwnd: isize, kind: u32, th: &Theme) {
     if hwnd == 0 { return; }
     let set = |attr: u32, v: u32| unsafe { DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
     unsafe { DwmExtendFrameIntoClientArea(hwnd, &[-1; 4]) };
     set(20, !th.light as u32);                 // dark
-    set(38, if th.solid { 1 } else { 3 });     // DWMWA_SYSTEMBACKDROP_TYPE: 1 none, 3 acrylic
+    set(38, kind);                             // DWMWA_SYSTEMBACKDROP_TYPE: 1 none, 2 mica (Tint), 3 acrylic (Blur)
     set(33, if th.radius == 0.0 { 1 } else { 2 }); // DWMWA_WINDOW_CORNER_PREFERENCE: square, round
 }
 
@@ -53,8 +53,11 @@ const BAR_H: f32 = 30.0;
 
 pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let full = ui.max_rect();
+    background(app, ui, full);
     let sw = app.s.sidebar_width.clamp(190.0, 460.0);
+    theme::area(app.s.scale[0]);
     sidebar(app, ui, Rect::from_min_max(full.min, pos2(full.left() + sw, full.bottom())), acts);
+    theme::area(1.0);
 
     // the sidebar's edge: drag to widen
     let edge = Rect::from_min_max(pos2(full.left() + sw - 3.0, full.top() + 40.0), pos2(full.left() + sw + 3.0, full.bottom()));
@@ -64,7 +67,11 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
 
     let right = Rect::from_min_max(pos2(full.left() + sw + 4.0, full.top() + 6.0), pos2(full.right() - 8.0, full.bottom()));
     let cards_space = if app.s.stats > 0 { cards_h(app.s.stats) + if app.s.stats == 2 { 10.0 } else { 8.0 } } else { 0.0 };
-    let mut panes = Rect::from_min_max(right.min, pos2(right.right(), right.bottom() - BAR_H - cards_space - 4.0));
+    // Settings → Transfers → Under the panes: a card per copy or move still on the list
+    // (a finished one leaves; one that failed stays until Clear finished in the Transfers window)
+    let jobs: Vec<_> = if app.s.transfers == "bottom" { app.engine.jobs().into_iter().filter(|j| !j.finished() || !j.snapshot().errors.is_empty()).collect() } else { Vec::new() };
+    let jobs_space = jobs.iter().take(3).map(|j| job_card_h(j) + 8.0).sum::<f32>();
+    let mut panes = Rect::from_min_max(right.min, pos2(right.right(), right.bottom() - BAR_H - cards_space - jobs_space - 4.0));
     if app.s.preview {
         let pw = app.s.preview_width.clamp(220.0, panes.width() * 0.5);
         let pr = Rect::from_min_max(pos2(panes.right() - pw, panes.top()), panes.max);
@@ -100,14 +107,43 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
         if grip.double_clicked() { app.s.split = 0.5; app.s.dirty = true; }
     }
 
-    if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), panes.bottom() + if app.s.stats == 2 { 10.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
+    let mut y = panes.bottom() + 8.0;
+    for job in jobs.iter().rev().take(3) {
+        let h = job_card_h(job);
+        let r = Rect::from_min_size(pos2(right.left(), y), vec2(right.width(), h));
+        card(ui, r, &app.th, None);
+        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))), |ui| crate::dialogs::job_ui(ui, job, &app.th, true));
+        y += h + 8.0;
+    }
+    if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), y - 8.0 + if app.s.stats == 2 { 10.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
     bottom(app, ui, Rect::from_min_max(pos2(right.left(), right.bottom() - BAR_H), right.max), acts);
+}
+
+/// A transfer's card under the panes: taller while it asks what to do with files already there.
+fn job_card_h(job: &ferry::Job) -> f32 {
+    let s = job.snapshot();
+    if s.phase == ferry::Phase::Conflicts { 140.0 } else if job.finished() { 54.0 + 18.0 * s.errors.len().min(3) as f32 } else { 92.0 }
+}
+
+/// Settings → Background image: the picture cropped to fill the window, as much of it as Strength says, darkened or
+/// lightened by Brightness.
+fn background(app: &App, ui: &Ui, full: Rect) {
+    let Some((_, tex)) = &app.bg_tex else { return };
+    let (iw, ih) = (tex.size()[0] as f32, tex.size()[1] as f32);
+    let (kw, kh) = (full.width() / iw, full.height() / ih);
+    let k = kw.max(kh); // fill: the side that sticks out is cut, evenly
+    let (uw, uh) = (full.width() / (iw * k), full.height() / (ih * k));
+    let uv = Rect::from_min_max(pos2((1.0 - uw) / 2.0, (1.0 - uh) / 2.0), pos2((1.0 + uw) / 2.0, (1.0 + uh) / 2.0));
+    let a = (app.s.bg_opacity / 100.0 * 255.0) as u8;
+    ui.painter().image(tex.id(), full, uv, theme::over(Color32::WHITE, a));
+    let b = app.s.bg_bright / 100.0;
+    if b != 0.0 { ui.painter().rect_filled(full, CornerRadius::ZERO, theme::over(if b < 0.0 { Color32::BLACK } else { Color32::WHITE }, (b.abs() * a as f32) as u8)); }
 }
 
 // ---- the sidebar ----
 
 fn row(ui: &mut Ui, th: &Theme, icon: Option<egui::TextureHandle>, glyph: char, color: Color32, text: &str, on: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0 * theme::k()), Sense::click());
     if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
     draw_icon(ui, pos2(rect.left() + 18.0, rect.center().y), icon, glyph, color);
     text_in(ui, Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom())), Align2::LEFT_CENTER, text, theme::ui_font(12.0), th.fg);
@@ -116,7 +152,7 @@ fn row(ui: &mut Ui, th: &Theme, icon: Option<egui::TextureHandle>, glyph: char, 
 
 /// A section's heading, as File Labs draws it; true when it is open. A click folds it; dragged, it moves the section.
 fn section(ui: &mut Ui, th: &Theme, s: &mut crate::settings::Settings, key: &str, name: &str) -> (bool, Response) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0 * theme::k()), Sense::click_and_drag());
     resp.dnd_set_drag_payload(key.to_string());
     let open = !s.sidebar_collapsed.contains(key);
     if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
@@ -158,7 +194,7 @@ fn folder_tree(app: &mut App, ui: &mut Ui, th: &Theme, side: usize, here: &str, 
 }
 
 fn tree_node(app: &mut App, ui: &mut Ui, th: &Theme, side: usize, here: &str, path: &str, label: &str, depth: usize, acts: &mut Vec<Act>) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0 * theme::k()), Sense::click());
     let open = app.tree.open.contains(path);
     let on = here == path.trim_end_matches('\\').to_lowercase() || here == path.to_lowercase();
     if on { ui.painter().rect_filled(rect, CornerRadius::same(4), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(4), th.veil(16)); }
@@ -321,13 +357,13 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                     // File Labs' drive row: "C:  Label        used / total GB", a thin usage bar under it; drives not ready are left out
                     for d in app.drives.iter().filter(|d| d.ready && d.total > 0) {
                         let root = d.root.to_string_lossy().into_owned();
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0 * theme::k()), Sense::click());
                         let resp = resp.on_hover_text(format!("{}  ·  {} free", root, fmt_size(d.free as i64)));
                         let on = here.starts_with(&root.to_lowercase());
                         if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
                         let net = d.kind == shell::DriveKind::Network;
                         let glyph = if net { '\u{E968}' } else { '\u{EDA2}' };
-                        let top = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 4.0), pos2(rect.right() - 8.0, rect.top() + 21.0));
+                        let top = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 4.0 * theme::k()), pos2(rect.right() - 8.0, rect.top() + 21.0 * theme::k()));
                         draw_icon(ui, pos2(rect.left() + 18.0, top.center().y), side_icon(&mut app.side_icons, &app.bg, &root), glyph, th.dim);
                         let gb = |b: u64| group((b as f64 / 1e9).round() as usize);
                         let used = d.total - d.free;
@@ -386,6 +422,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     ui.painter().text(pizza.center(), Align2::CENTER_CENTER, "\u{1F355} Buy me a pizza", theme::semibold(12.0), Color32::WHITE);
     if resp.clicked() { shell::open(std::path::Path::new("https://buymeacoffee.com/protagonistlabs")); }
     let busy = app.engine.jobs().iter().any(|j| !j.finished());
+    let failed = app.transfers_failed();
     let items: [(char, &str, u8); 6] = [('\u{E713}', "Settings (Ctrl+,)", 0), ('\u{E897}', "Help (F1)", 1), ('\u{E789}', "What's new", 2), ('\u{E8AB}', "Transfers", 3), ('\u{E7B8}', "Drop bin", 4), ('\u{E8A0}', "Hide or show the cards", 5)];
     // the drop bin first, on the left; the others to the right, Settings last
     let order = [4u8, 5, 3, 2, 1, 0];
@@ -393,7 +430,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         let (glyph, tip, _) = items.into_iter().find(|i| i.2 == which).unwrap();
         let x = if k == 0 { rect.left() + 12.0 } else { rect.right() - 12.0 - (order.len() - k) as f32 * 34.0 + 4.0 };
         let br = Rect::from_min_size(pos2(x, rect.bottom() - 38.0), vec2(30.0, 28.0));
-        let color = if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.side_ink.unwrap_or(th.dim) };
+        let color = if which == 3 && failed { theme::hex("#F87171") } else if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.side_ink.unwrap_or(th.dim) };
         if glyph_btn(ui, br, ("foot", which), glyph, 14.0, color, &th, tip).clicked() {
             match which { 0 => app.d.settings = !app.d.settings, 1 => app.d.help = !app.d.help, 2 => app.d.whats_new = !app.d.whats_new, 3 => app.d.transfers = !app.d.transfers, 4 => app.d.dropbin = !app.d.dropbin,
                 _ => { app.s.stats = if app.s.stats > 0 { 0 } else { 2 }; app.s.dirty = true; } }
@@ -537,7 +574,9 @@ fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         if key.is_empty() { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, '\u{E8AB}', theme::icons(11.0), th.accent); }
         else { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, key, font.clone(), th.dim); }
         let busy = label == "Transfers" && app.engine.jobs().iter().any(|j| !j.finished());
-        if busy { ui.painter().rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0_f32, th.accent), StrokeKind::Inside); } // the lamp: a copy is running
+        let failed = label == "Transfers" && app.transfers_failed();
+        // the lamp: in the accent while a copy runs, red when one failed (a click shows them)
+        if busy || failed { ui.painter().rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0_f32, if failed { theme::hex("#F87171") } else { th.accent }), StrokeKind::Inside); }
         ui.painter().text(pos2(r.left() + 6.0 + kw, r.center().y), Align2::LEFT_CENTER, label, font, th.fg);
         if resp.clicked() {
             match (cmd, label) {

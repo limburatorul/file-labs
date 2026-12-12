@@ -4,12 +4,14 @@
 
 mod bin;
 mod clip;
+mod host;
 mod img;
 mod menu;
 mod sys;
 
 pub use bin::*;
 pub use clip::*;
+pub use host::*;
 pub use img::*;
 pub use menu::*;
 pub use sys::*;

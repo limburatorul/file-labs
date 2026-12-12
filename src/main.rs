@@ -60,17 +60,43 @@ pub struct App {
     pub full_fonts: bool,
     last_save: Instant,
     drives_at: Instant,
+    pub host: Option<shell::Host>,
+    pub bg_tex: Option<(String, egui::TextureHandle)>, // Settings → Background image, as shown (its key: path and blur)
+    bg_asked: String,
+    pub ql_used: bool,   // QuickLook was asked to show something: it follows the selection from then on
+    pub ql_last: String,
+    pub first_frame_ms: u128,
+    pub transfers_done_at: Option<Instant>,
+    tray_start: bool, // started by --tray: hidden on the second frame; maximized again when first shown // everything finished cleanly with the window open: it closes a moment later
 }
+
+static BG: std::sync::OnceLock<Bg> = std::sync::OnceLock::new();
+/// Quit chosen by the icon by the clock: the close is not turned into hiding.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The exe, for the registry values that start it.
+pub fn exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() }
+/// A test copy (FLR_PROFILE) changes nothing in Windows: no default file manager, no start at sign-in.
+pub fn test_copy() -> bool { std::env::var("FLR_PROFILE").is_ok_and(|p| !p.is_empty()) }
 
 fn main() -> eframe::Result {
     let started = Instant::now();
     bench::trace("main");
     let s = Settings::load();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let tray_start = args.iter().any(|a| a == "--tray");
+    let path = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+    // one copy per profile: a second start hands its folder to the running one, which comes forward
+    let class: String = format!("FileLabsRs {}", s.dir.display()).chars().take(200).collect();
+    let shell::Start::Running(host) = shell::Host::start(&class, &path, include_bytes!("../assets/app.ico"), "File Labs Rust", |e| if let Some(bg) = BG.get() { bg.send(Msg::Host(e)) }) else { return Ok(()) };
     let crash = s.dir.join("crash.txt"); // there is no console: a panic leaves its message and where it happened here
     std::panic::set_hook(Box::new(move |info| { let _ = std::fs::write(&crash, format!("{info}\n{}", std::backtrace::Backtrace::force_capture())); }));
     let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_transparent(true).with_min_inner_size([760.0, 420.0])
-        .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized);
+        .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized && !tray_start).with_visible(!tray_start);
     if let Some(w) = s.window { viewport = viewport.with_position([w[0], w[1]]); }
+    // --tray: eframe shows the window after its first frame whatever it was told, so it starts off-screen and is
+    // hidden, then put back, on the second
+    if tray_start { viewport = viewport.with_position([-32000.0, -32000.0]).with_active(false); }
     // a test copy must not take the focus from whoever is working
     if std::env::var("FLR_NOACTIVATE").is_ok() { viewport = viewport.with_active(false); }
     if let Ok(icon) = image::load_from_memory(include_bytes!("../assets/app.ico")) {
@@ -78,21 +104,20 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() });
     }
     let options = eframe::NativeOptions { viewport, persist_window: false, ..Default::default() };
-    eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started)))))
+    eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))))
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, mut s: Settings, started: Instant) -> App {
+    fn new(cc: &eframe::CreationContext<'_>, mut s: Settings, started: Instant, host: Option<shell::Host>, path: String, tray_start: bool) -> App {
         bench::trace("window");
         let ctx = cc.egui_ctx.clone();
-        let th = theme::by_id(&s.theme);
-        let mut th = th;
-        if s.theme == "default" { th.accent = theme::hex(&s.accent); } // the other themes keep their own accent
+        let th = theme::look(&s);
         theme::install_fonts(&ctx, &th, false);
-        theme::apply(&ctx, &th);
+        theme::apply(&ctx, &th, &s);
         if s.text_scale != 1.0 { ctx.set_zoom_factor(s.text_scale); }
         let (tx, rx) = std::sync::mpsc::channel();
         let bg = Bg { tx, ctx: ctx.clone() };
+        let _ = BG.set(bg.clone());
         let mut panes = [Pane::new(0, &s), Pane::new(1, &s)];
         // both panes start reading at once, before the first frame
         for p in panes.iter_mut() { let dir = p.dir().to_string(); p.navigate(&dir, None, false, &mut s, &bg); }
@@ -103,13 +128,83 @@ impl App {
         let wake = ctx.clone();
         engine.set_waker(move || wake.request_repaint());
         let hwnd = chrome::hwnd_of(cc);
-        chrome::backdrop(hwnd, &th);
+        chrome::backdrop(hwnd, theme::backdrop_kind(&th, &s), &th);
+        if let Some(h) = &host {
+            h.set_window(hwnd);
+            h.tray(s.close_to_tray);
+            h.hook_win_e(!test_copy() && s.take_win_e && shell::is_default_file_manager());
+        }
+        // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
+        if !path.is_empty() { let p = &mut panes[0]; p.new_tab(&path, true, &mut s, &bg); }
         App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), s,
+            last_save: Instant::now(), drives_at: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, transfers_done_at: None, tray_start, s,
         }
+    }
+
+    /// The theme, its fonts, egui's own widgets and what Windows draws behind the window, as the settings say now.
+    pub fn apply_look(&mut self, ctx: &egui::Context) {
+        let t = theme::look(&self.s);
+        if t.mono != self.th.mono || t.font != self.th.font || t.id != self.th.id { theme::install_fonts(ctx, &t, self.full_fonts); }
+        theme::apply(ctx, &t, &self.s);
+        chrome::backdrop(self.hwnd, theme::backdrop_kind(&t, &self.s), &t);
+        self.th = t;
+    }
+
+    /// Settings → Background image: read and blurred on a worker when the picture or its blur changes.
+    fn background(&mut self) {
+        let key = if self.s.bg_image.is_empty() { String::new() } else { format!("{}|{}", self.s.bg_image, self.s.bg_blur.round()) };
+        if key == self.bg_asked { return; }
+        self.bg_asked = key.clone();
+        if key.is_empty() { self.bg_tex = None; return; }
+        let (path, blur, bg) = (self.s.bg_image.clone(), self.s.bg_blur.round(), self.bg.clone());
+        std::thread::spawn(move || {
+            let img = image::open(&path).ok().map(|i| {
+                // a window's width is enough: a 6000 px photo would only cost memory
+                let i = if i.width() > 1920 { i.resize(1920, 1920, image::imageops::FilterType::Triangle) } else { i };
+                let i = if blur > 0.0 { image::DynamicImage::ImageRgba8(image::imageops::blur(&i.to_rgba8(), blur / 2.0)) } else { i };
+                let rgba = i.to_rgba8();
+                egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba)
+            });
+            bg.send(Msg::BgImage(key, img));
+        });
+    }
+
+    /// Close to the notification area: everything is saved now, since Quit from the icon may end the process outright.
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        for i in 0..2 { self.panes[i].save_tabs(&mut self.s); }
+        self.remember_window(ctx);
+        self.s.save();
+        self.passes.sizes.save();
+        shell::hide_window(self.hwnd);
+    }
+
+    fn host_event(&mut self, e: shell::HostEvent, ctx: &egui::Context) {
+        match e {
+            shell::HostEvent::Show => {
+                if std::mem::take(&mut self.tray_start) && self.s.maximized { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
+                ctx.request_repaint();
+            }
+            shell::HostEvent::Open(path) => { let side = self.active; self.panes[side].new_tab(&path, true, &mut self.s, &self.bg); }
+            shell::HostEvent::Quit => {
+                QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+                if shell::is_window_visible(self.hwnd) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                else { if let Some(h) = &self.host { h.tray(false); } std::process::exit(0); } // hidden: all was saved when it hid
+            }
+        }
+    }
+
+    /// QuickLook follows the selection once it was asked for something, as it follows Explorer's.
+    fn quicklook_follow(&mut self) {
+        if !self.ql_used { return; }
+        let p = &self.panes[self.active];
+        let Some(&first) = p.selected().first() else { return };
+        let path = p.path_at(first);
+        if path == self.ql_last { return; }
+        self.ql_last = path.clone();
+        std::thread::spawn(move || { shell::com_init_sta(); shell::quicklook("Switch", &ops::shortcut_or(&path)); });
     }
 
     pub fn other(&self, side: usize) -> usize { 1 - side }
@@ -157,6 +252,11 @@ impl App {
                 Msg::Preview(id, content) => self.qv.loaded(id, content, ctx),
                 Msg::Drives(d) => self.drives = d,
                 Msg::Bin(items) => self.d.bin_loaded(items),
+                Msg::BgImage(key, img) => if key == self.bg_asked {
+                    self.bg_tex = img.map(|i| (key, ctx.load_texture("background", i, egui::TextureOptions::LINEAR)));
+                },
+                Msg::Host(e) => self.host_event(e, ctx),
+                Msg::Picked(path) => { self.s.bg_image = path; self.s.dirty = true; }
             }
         }
     }
@@ -334,13 +434,25 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_start = Instant::now();
         self.frames += 1;
-        if self.frames == 1 { bench::trace("first frame"); }
+        if self.frames == 1 { bench::trace("first frame"); self.first_frame_ms = self.started.elapsed().as_millis(); }
+        if self.frames == 2 && self.tray_start {
+            shell::hide_window(self.hwnd);
+            let at = self.s.window.map(|w| egui::pos2(w[0], w[1])).unwrap_or(egui::pos2(100.0, 60.0));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+        }
+        // the close button with Close to the notification area on: hidden instead, the icon brings it back
+        if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && self.host.is_some() && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_to_tray(ctx);
+        }
         // CJK, Hangul and emoji fonts are tens of megabytes: read only once a name or a preview needs them
         if !self.full_fonts && self.frames > 1 && (self.qv.wide || self.panes.iter().any(|p| p.stats.wide || p.tabs.iter().any(|t| pane::wide_text(t))) || self.s.pins().iter().any(|t| pane::wide_text(t))) {
             self.full_fonts = true;
             theme::install_fonts(ctx, &self.th, true);
         }
         self.messages(ctx);
+        self.background();
+        self.quicklook_follow();
         if let Some(b) = &mut self.bench { b.frame(self.frame_start); }
         self.dropped(ctx);
         self.poll_jobs();
@@ -365,6 +477,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(h) = &self.host { h.tray(false); }
         for i in 0..2 { self.panes[i].save_tabs(&mut self.s); }
         self.s.save();
         self.passes.sizes.save();
@@ -373,6 +486,7 @@ impl eframe::App for App {
 
 impl App {
     fn remember_window(&mut self, ctx: &egui::Context) {
+        if self.tray_start { return; } // never shown yet: the window is where it was put to hide, not where it lives
         let (outer, max) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().maximized.unwrap_or(false)));
         self.s.maximized = max;
         self.maximized = max;

@@ -105,7 +105,7 @@ pub struct BinItem {
     pub is_dir: bool,
 }
 
-fn sid() -> Option<&'static str> {
+pub(crate) fn user_sid() -> Option<&'static str> {
     static SID: OnceLock<Option<String>> = OnceLock::new();
     SID.get_or_init(|| unsafe {
         let mut token = HANDLE::default();
@@ -171,7 +171,7 @@ fn item_of(info: &Path) -> Option<BinItem> {
 
 /// Every item in the bins of the fixed and removable drives, newest first.
 pub fn bin_list() -> Vec<BinItem> {
-    let Some(sid) = sid() else { return vec![] };
+    let Some(sid) = user_sid() else { return vec![] };
     let _quiet = NoDriveDialogs::new();
     let mut list = vec![];
     for root in crate::sys::logical_drives().into_iter().filter(|d| d.1 == crate::sys::FIXED || d.1 == crate::sys::REMOVABLE).map(|d| d.0) {

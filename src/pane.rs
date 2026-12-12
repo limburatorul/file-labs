@@ -32,6 +32,9 @@ pub enum Msg {
     Bin(Vec<shell::BinItem>),
     TreeKids(String, Vec<String>), // a folder's subfolders, for the sidebar's Folders tree
     SideIcon(String, Option<egui::TextureHandle>), // the shell's icon for a sidebar row
+    BgImage(String, Option<egui::ColorImage>), // the picture behind the panes, read and blurred (its key: path and blur)
+    Host(shell::HostEvent),
+    Picked(String),                            // Settings → Background image → Choose…: the picture picked                    // the icon by the clock, a copy handing over a folder
 }
 
 pub struct Loaded { pub listing: Shared, pub order: Vec<u32>, pub sort: Sort, pub stats: Stats }

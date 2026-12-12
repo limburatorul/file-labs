@@ -251,3 +251,20 @@ pub fn is_remote(path: &Path) -> bool {
     }
 }
 
+
+/// Windows' own Open dialog for one picture, owned by `owner`; None when cancelled. It runs its own loop until it
+/// closes: call it on a thread of its own (after `com_init_sta`), never on the UI's.
+pub fn pick_picture(owner: isize, title: &str) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let t = wide(title);
+        let _ = dlg.SetTitle(PCWSTR(t.as_ptr()));
+        let _ = dlg.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp") }]);
+        dlg.Show(Some(windows::Win32::Foundation::HWND(owner as _))).ok()?;
+        let name = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as _));
+        path.map(PathBuf::from)
+    }
+}

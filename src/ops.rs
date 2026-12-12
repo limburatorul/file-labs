@@ -20,7 +20,46 @@ extern "system" {
     fn GetCursorPos(point: *mut [i32; 2]) -> i32;
     fn ScreenToClient(hwnd: isize, point: *mut [i32; 2]) -> i32;
     fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn MessageBeep(kind: u32) -> i32;
 }
+#[link(name = "winmm")]
+extern "system" { fn PlaySoundW(name: *const u16, module: isize, flags: u32) -> i32; }
+
+/// One of Windows' own sounds, by its name in the Sound settings (EmptyRecycleBin…), without waiting for it.
+fn windows_sound(alias: &str) {
+    let name: Vec<u16> = alias.encode_utf16().chain([0]).collect();
+    unsafe { PlaySoundW(name.as_ptr(), 0, 0x0001_0000 | 0x0001 | 0x0002) }; // SND_ALIAS, SND_ASYNC, SND_NODEFAULT
+}
+
+/// What a shortcut points at, for QuickLook (it shows the document, not the shortcut); anything else as it is.
+pub fn shortcut_or(path: &str) -> PathBuf {
+    shell::shortcut_target(Path::new(path)).filter(|(_, dir)| !dir).map(|(t, _)| t).unwrap_or_else(|| PathBuf::from(path))
+}
+
+/// Code and text files: Enter opens them in the built-in editor (Settings → Files), as File Labs' EditorWindow.IsText says.
+pub fn is_text(name: &str) -> bool {
+    const EXT: &str = "txt text log md markdown mdx rst csv tsv nfo diz srt vtt sub json jsonc json5 jsonl geojson webmanifest har ipynb \
+        xml xsd xsl xslt xaml axaml svg plist resx config manifest nuspec csproj vbproj fsproj vcxproj props targets sln slnx wxs \
+        yaml yml toml ini cfg conf cnf properties env editorconfig gitignore gitattributes gitmodules dockerignore npmrc prettierrc eslintrc babelrc reg inf lock \
+        html htm xhtml shtml css scss sass less styl js mjs cjs jsx ts mts cts tsx vue svelte astro \
+        php phtml twig blade hbs handlebars mustache liquid pug jade ejs cshtml razor \
+        py pyw pyi rb erb pl pm lua r jl tcl dart ex exs erl clj cljs scm rkt lisp el hs ml mli fs fsi fsx scala sc kt kts groovy gradle \
+        java c h cc cpp cxx hpp hh hxx inl ino m mm swift go rs zig nim d v sv svh vhd vhdl asm s pas pp dpr cs csx vb vbs bas \
+        sol move wgsl glsl hlsl frag vert shader cg proto thrift graphql gql sql psql mysql cql sparql rq kql dax pq m4 \
+        ps1 psm1 psd1 ps1xml sh bash zsh fish ksh awk sed mk cmake tf tfvars hcl bicep nix dockerfile containerfile http rest tex bib sty cls \
+        diff patch ahk au3 iss nsi nsh qs coffee elm purs re res st abap apex trigger cypher ecl flow ftl mips pla postiats redis sb tsp";
+    const NAMES: [&str; 16] = ["Dockerfile", "Containerfile", "Makefile", "GNUmakefile", "CMakeLists.txt", "Jenkinsfile", "Vagrantfile", "Gemfile",
+        "Rakefile", "Procfile", "LICENSE", "README", "CHANGELOG", "AUTHORS", "CODEOWNERS", "hosts"];
+    // .bat and .cmd are run, as a double-click in Explorer does
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name)) || !ext.is_empty() && EXT.split_whitespace().any(|e| e == ext)
+}
+
+/// The sister apps' pages, for a right-click item whose app is not on this PC.
+pub fn sister_page(id: &str) -> String { format!("https://protagonistlabs.app/{id}/?utm_source=filelabs&utm_medium=app&utm_campaign=works-with") }
+pub fn sister_installed(id: &str) -> bool { sister_exe(id).is_some() }
+/// A sister app started on its own (Settings → About → Works with).
+pub fn start_sister(id: &str) { if let Some(exe) = sister_exe(id) { let _ = std::process::Command::new(exe).spawn(); } }
 fn key_down(vk: i32) -> bool { (unsafe { GetAsyncKeyState(vk) }) < 0 }
 pub fn cursor_screen() -> (i32, i32) { let mut p = [0i32; 2]; unsafe { GetCursorPos(&mut p) }; (p[0], p[1]) }
 
@@ -70,10 +109,12 @@ impl App {
             Cmd::Open => self.open(side),
             Cmd::OpenNewTab => if let Some(path) = first_path { p.new_tab(&path, false, &mut self.s, &self.bg); },
             Cmd::OpenWith => if let Some(path) = first_path { shell::open_with(self.hwnd, Path::new(&path)); },
-            Cmd::Edit => if let Some(path) = first_path.filter(|_| p.archive.is_none()) {
-                if self.s.internal_editor { self.d.open_editor(&path, None); } else { let _ = std::process::Command::new("notepad.exe").arg(&path).spawn(); }
+            Cmd::Edit => if let Some(path) = first_path.filter(|_| p.archive.is_none()) { self.d.open_editor(&path, None); }, // F4: always the built-in editor
+            Cmd::QuickView => if let Some(path) = first_path.filter(|_| p.archive.is_none()) {
+                // QuickLook when asked for and running (its pipe answers at once, or isn't there), else Quick View
+                if self.s.quicklook && !self.qv.open && shell::quicklook("Toggle", &shortcut_or(&path)) { self.ql_used = true; self.ql_last = path; }
+                else { self.qv.toggle(&path, &self.bg); }
             },
-            Cmd::QuickView => if let Some(path) = first_path.filter(|_| p.archive.is_none()) { self.qv.toggle(&path, &self.bg); },
             Cmd::Cut | Cmd::Copy => if !paths.is_empty() && p.archive.is_none() {
                 let cut = cmd == Cmd::Cut;
                 if shell::clipboard_set_files(&paths, cut) { self.cut = if cut { paths.iter().map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() }; self.say(format!("{} {}", plural(paths.len(), "item"), if cut { "cut" } else { "copied" })); }
@@ -185,7 +226,7 @@ impl App {
                 let args = if paths.is_empty() { vec![PathBuf::from(&dir)] } else { paths };
                 match sister_exe(id) {
                     Some(exe) => if let Err(e) = std::process::Command::new(exe).args(args).spawn() { self.say(format!("Can't start {name}: {e}")); },
-                    None => self.say(format!("{name} is not installed")),
+                    None => { shell::open(Path::new(&sister_page(id))); } // not on this PC: its page
                 }
             }
         }
@@ -200,6 +241,7 @@ impl App {
             let path = p.path_at(idx);
             let to = if e.is_dir { Some(path.clone()) } else { pane::lnk_folder(&p.listing.dir, e).or_else(|| (p.archive.is_none() && find::archive::is_archive_name(&path)).then(|| path.clone())) };
             if let Some(to) = to { p.navigate(&to, None, true, &mut self.s, &self.bg); return; }
+            if p.archive.is_none() && self.s.internal_editor && is_text(&e.name) { self.d.open_editor(&path, None); return; }
             if let Some((zip, inner)) = p.archive.clone() {
                 // a file inside an archive is opened from a copy in the temp folder
                 let (name, bg) = (e.name.to_string(), self.bg.clone());
@@ -244,13 +286,18 @@ impl App {
         let d = dest.to_lowercase();
         if sources.iter().any(|s| { let s = s.to_string_lossy().to_lowercase(); s == d || d.starts_with(&format!("{}\\", s.trim_end_matches('\\'))) }) { self.say("A folder can't be copied into itself"); return; }
         self.engine.submit(kind, sources, PathBuf::from(&dest), ferry::Options { verify: self.s.verify, parallel_small: self.s.parallel_copy }, None);
+        if self.s.transfers == "window" { self.d.transfers = true; } // Settings → Transfers: their own window opens with each one
         bump(&mut self.s.destinations, &dest, DEST_MAX);
         self.s.dirty = true;
     }
 
-    /// Once per frame: a transfer that just ended leaves its undo steps and its line of text; one with questions opens the window.
+    /// Once per frame: a transfer that just ended leaves its undo steps and its line of text; one with questions opens the
+    /// window (under the panes, the question is on its card). With everything done cleanly the window closes itself.
     pub fn poll_jobs(&mut self) {
-        for job in self.engine.jobs() {
+        let jobs = self.engine.jobs();
+        let bottom = self.s.transfers == "bottom";
+        let mut ended = false;
+        for job in &jobs {
             let id = job.id();
             if job.finished() {
                 if self.done_jobs.insert(id) {
@@ -258,12 +305,21 @@ impl App {
                     if !log.is_empty() { self.undo.push(Undo::Transfer(log)); }
                     let snap = job.snapshot();
                     self.status = snap.errors.first().cloned().unwrap_or(snap.title);
-                    if !snap.errors.is_empty() { self.d.transfers = true; }
+                    if !snap.errors.is_empty() && self.s.transfers == "window" { self.d.transfers = true; }
                     self.bg.send(Msg::RefreshAll);
+                    ended = true;
                 }
-            } else if job.snapshot().phase == ferry::Phase::Conflicts && self.asked_jobs.insert(id) { self.d.transfers = true; }
+            } else if job.snapshot().phase == ferry::Phase::Conflicts && self.asked_jobs.insert(id) && !bottom { self.d.transfers = true; }
         }
+        let clean = jobs.iter().all(|j| j.finished() && j.snapshot().errors.is_empty());
+        if ended && clean && self.d.transfers && self.s.transfers_close { self.transfers_done_at = Some(std::time::Instant::now()); }
+        if !clean { self.transfers_done_at = None; }
+        if self.transfers_done_at.is_some_and(|t| t.elapsed().as_millis() > 1500) { self.d.transfers = false; self.transfers_done_at = None; }
+        else if self.transfers_done_at.is_some() { self.bg.ctx.request_repaint_after(std::time::Duration::from_millis(300)); }
     }
+
+    /// A copy or move failed and its card wasn't cleared: the Transfers button shows red.
+    pub fn transfers_failed(&self) -> bool { self.engine.jobs().iter().any(|j| j.finished() && !j.snapshot().errors.is_empty()) }
 
     fn delete(&mut self, side: usize, forever: bool) {
         let p = &self.panes[side];
@@ -281,15 +337,24 @@ impl App {
             let n = paths.len();
             work(&self.bg, move || shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
         } else {
+            if self.s.delete_sound { unsafe { MessageBeep(0x30) }; } // the warning's sound, as Windows' own question plays it
             self.d.confirm(format!("Delete {what} permanently? This can't be undone."), Confirmed::Delete(paths));
         }
     }
 
     pub fn confirmed(&mut self, what: Confirmed) {
         match what {
-            Confirmed::Delete(paths) => { let n = paths.len(); work(&self.bg, move || shell::delete_forever(&paths).map(|_| format!("{} deleted", plural(n, "item")))); }
+            Confirmed::Delete(paths) => {
+                let (n, sound) = (paths.len(), self.s.delete_sound);
+                work(&self.bg, move || shell::delete_forever(&paths).map(|_| { if sound { windows_sound("EmptyRecycleBin"); } format!("{} deleted", plural(n, "item")) }));
+            }
             Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
             Confirmed::EmptyBin => { let bg = self.bg.clone(); work(&self.bg, move || { let r = shell::bin_empty().map(|_| "Recycle Bin emptied".to_string()); bg.send(Msg::Bin(shell::bin_list())); r }); }
+            Confirmed::Reset(groups) => {
+                let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale);
+                for g in groups { self.s.reset(g); }
+                crate::dialogs::settings_changed(self, &self.bg.ctx.clone(), true, before);
+            }
             Confirmed::BinDelete(ids) => { let bg = self.bg.clone(); work(&self.bg, move || { let r = shell::bin_delete(&ids).map(|_| format!("{} deleted", plural(ids.len(), "item"))); bg.send(Msg::Bin(shell::bin_list())); r }); }
         }
     }

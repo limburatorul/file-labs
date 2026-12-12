@@ -1,7 +1,7 @@
 //! FLR_TEST=<script>: the app drives itself with made-up keys and clicks, fed to egui where the real ones arrive, so the
 //! same handlers run; nothing touches the real keyboard, mouse or clipboard. One step per line:
 //!   key Ctrl+Shift+T | text hello | wait 500 | shot name | state tag | cmd Zip | nav L path | quit
-//!   clickrow L 3 [Ctrl|Shift] | dclickrow L 3 | rclickrow L 3 | clickcol L 3 | band L 12 3 | click x y | rclick x y | scroll L -300
+//!   clickrow L 3 [Ctrl|Shift] | dclickrow L 3 | rclickrow L 3 | clickcol L 3 | band L 12 3 | click x y | rclick x y | mclick x y | move x y | scroll L -300
 //! Pictures and the log go to FLR_TEST_OUT.
 use std::collections::VecDeque;
 use std::io::Write;
@@ -82,6 +82,8 @@ impl Script {
                     "text" => self.frames.push_back(Frame { events: vec![Event::Text(line[5..].to_string())], mods: Modifiers::NONE }),
                     "click" => self.click(pos2(num(1), num(2)), PointerButton::Primary, 1, Modifiers::NONE),
                     "rclick" => self.click(pos2(num(1), num(2)), PointerButton::Secondary, 1, Modifiers::NONE),
+                    "mclick" => self.click(pos2(num(1), num(2)), PointerButton::Middle, 1, Modifiers::NONE),
+                    "move" => self.frames.push_back(Frame { events: vec![Event::PointerMoved(pos2(num(1), num(2)))], mods: Modifiers::NONE }),
                     "clickrow" => self.click(row(1), PointerButton::Primary, 1, mods_of(&w[3..])),
                     "dclickrow" => self.click(row(1), PointerButton::Primary, 2, Modifiers::NONE),
                     "rclickrow" => self.click(row(1), PointerButton::Secondary, 1, Modifiers::NONE),
