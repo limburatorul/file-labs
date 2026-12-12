@@ -109,7 +109,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
 pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let th = app.th.clone();
     let r = CornerRadius::same(th.radius as u8);
-    ui.painter().rect_filled(rect, r, th.pane);
+    ui.painter().rect_filled(rect, r, th.tile());
     ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, th.veil(22)), StrokeKind::Inside);
     crate::chrome::window_buttons(ui, rect.right() - 4.0, rect.top() + 4.0, 30.0, &th, app.maximized, acts);
     match current(app) {

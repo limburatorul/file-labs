@@ -84,15 +84,26 @@ const FOOTER_H: f32 = 28.0;
 pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let th = cx.th;
     let r = CornerRadius::same(th.radius as u8);
-    ui.painter().rect_filled(rect, r, th.pane);
     if cx.active {
-        ui.painter().rect_stroke(rect, r, Stroke::new(3.0_f32, th.accent_a(46)), StrokeKind::Outside);
-        ui.painter().rect_stroke(rect, r, Stroke::new(1.2_f32, th.accent_a(210)), StrokeKind::Inside);
-    } else {
-        ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, th.veil(22)), StrokeKind::Inside);
+        // the glow: the accent edge again, blurred, under the card (File Labs blurs a 2.5 px line by 12 px)
+        for d in -11..=11 {
+            let a = 46.0 * (-(d * d) as f32 / 32.0).exp();
+            let rr = CornerRadius::same((th.radius + d as f32).clamp(0.0, 40.0) as u8);
+            ui.painter().rect_stroke(rect.expand(d as f32), rr, Stroke::new(1.0_f32, th.accent_a(a as u8)), StrokeKind::Middle);
+        }
     }
+    ui.painter().rect_filled(rect, r, th.card(cx.active));
+    ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if cx.active { th.accent_a(0xA6) } else { th.veil(15) }), StrokeKind::Inside);
     if !cx.active && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) { cx.acts.push(Act::Activate(p.side)); }
 
+    if let Some(([a, b], across)) = th.strip { // the tab strip's own ground, under the card's rounded top
+        let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 4.0 + TABS_H - 2.0)).shrink(1.0);
+        let mut m = egui::Mesh::default();
+        let (c0, c1, c2, c3) = if across { (a, b, b, a) } else { (a, a, b, b) };
+        for (pt, c) in [(band.left_top(), c0), (band.right_top(), c1), (band.right_bottom(), c2), (band.left_bottom(), c3)] { m.colored_vertex(pt, c); }
+        m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
+        ui.painter().add(m);
+    }
     let x0 = rect.left() + 8.0;
     let w = rect.width() - 16.0;
     let mut y = rect.top() + 4.0;
@@ -136,14 +147,15 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let tr = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(tw - 4.0, rect.height() - 4.0));
         let resp = ui.interact(tr, Id::new(("tab", p.side, i)), Sense::click());
         let on = i == p.tab;
-        if on { ui.painter().rect_filled(tr, CornerRadius::same(6), th.veil(20)); }
-        else if resp.hovered() { ui.painter().rect_filled(tr, CornerRadius::same(6), th.veil(10)); }
+        if on && th.strip.is_some() { ui.painter().rect_filled(tr, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, if th.own_field { th.field } else { th.window }); } // the active tab: the pane's own ground
+        else if on { ui.painter().rect_filled(tr, CornerRadius::same(6), th.veil(20)); }
+        else if resp.hovered() { ui.painter().rect_filled(tr, CornerRadius::same(6), if th.dark_strip { Color32::from_white_alpha(0x18) } else { th.veil(10) }); }
         let glyph = if p.pinned[i] { '\u{E718}' } else { '\u{E8B7}' };
         ui.painter().text(pos2(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, glyph, theme::icons(14.0), theme::hex("#FACC15"));
         let close = Rect::from_center_size(pos2(tr.right() - 13.0, tr.center().y), vec2(18.0, 18.0));
         let show_close = !p.pinned[i] && n > 1 && (resp.hovered() || ui.rect_contains_pointer(tr));
         let label = Rect::from_min_max(pos2(tr.left() + 30.0, tr.top()), pos2(tr.right() - if show_close { 24.0 } else { 6.0 }, tr.bottom()));
-        text_in(ui, label, Align2::LEFT_CENTER, &title_of(&p.tabs[i]), if on { theme::semibold(12.5) } else { theme::ui_font(12.5) }, if on { th.fg } else { th.dim });
+        text_in(ui, label, Align2::LEFT_CENTER, &title_of(&p.tabs[i]), if on { theme::semibold(12.5) } else { theme::ui_font(12.5) }, if on { th.fg } else if th.dark_strip { theme::hex("#D0FFFFFF") } else { th.dim });
         if show_close && glyph_btn(ui, close, ("tabx", p.side, i), '\u{E711}', 9.0, th.dim, th, "").clicked() { cx.acts.push(Act::CloseTab(p.side, i)); }
         else if resp.clicked() && !on { cx.acts.push(Act::SwitchTab(p.side, i)); }
         if resp.middle_clicked() { cx.acts.push(Act::CloseTab(p.side, i)); }
@@ -160,7 +172,7 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         x += tw;
     }
     let plus = Rect::from_center_size(pos2(x + 16.0, rect.center().y), vec2(26.0, 24.0));
-    if glyph_btn(ui, plus, ("tab+", p.side), '\u{E710}', 12.0, th.dim, th, "New tab (Ctrl+T)").clicked() { cx.acts.push(Act::NewTab(p.side, p.dir().to_string(), true)); }
+    if glyph_btn(ui, plus, ("tab+", p.side), '\u{E710}', 12.0, if th.dark_strip { Color32::WHITE } else { th.dim }, th, "New tab (Ctrl+T)").clicked() { cx.acts.push(Act::NewTab(p.side, p.dir().to_string(), true)); }
 
     // the empty part of the row moves the window; double-click maximizes
     let free = Rect::from_min_max(pos2(x + 34.0, rect.top()), pos2(rect.right() - buttons, rect.bottom()));
@@ -408,12 +420,15 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let painter = ui.painter_at(rect);
     let clip_ui = ui.clip_rect();
     ui.set_clip_rect(rect.intersect(clip_ui));
+    let on_accent = th.on_accent();
     for pos in first..last {
         let idx = p.rows()[pos];
         let cell = grid.rect(origin, pos);
         let selected = p.sel[idx as usize];
         let back = cell.shrink2(vec2(2.0, 0.5));
-        if selected { painter.rect_filled(back, CornerRadius::same(4), th.accent_a(if cx.active { 120 } else { 64 })); }
+        if pos % 2 == 1 && p.view == ViewMode::Details { painter.rect_filled(back, CornerRadius::same(4), th.veil(8)); } // every other row, faintly
+        if selected && th.solid_selection() { painter.rect_filled(back, CornerRadius::same(4), if cx.active { th.accent } else { th.accent_a(110) }); }
+        else if selected { painter.rect_filled(back, CornerRadius::same(4), th.accent_a(if !cx.active { 64 } else if th.mono { 0x70 } else { 120 })); }
         else if hover == Some(pos) { painter.rect_filled(back, CornerRadius::same(4), th.veil(14)); }
         if pos == p.cursor && cx.active && !selected { painter.rect_stroke(back, CornerRadius::same(4), Stroke::new(1.0_f32, th.veil(50)), StrokeKind::Inside); }
         let renaming = p.rename.as_ref().is_some_and(|r| r.idx == idx);
@@ -426,7 +441,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             }
         }
         match p.view {
-            ViewMode::Details => details_row(ui, cell, cols, e, renaming, cx),
+            ViewMode::Details => details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() { &on_accent } else { th }),
             ViewMode::List => { icon_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
                 if !renaming { text_in(ui, Rect::from_min_max(pos2(cell.left() + 30.0, cell.top()), pos2(cell.right() - 6.0, cell.bottom())), Align2::LEFT_CENTER, &e.name, theme::ui_font(12.5), th.fg); } }
             v => {
@@ -586,8 +601,7 @@ fn icon_at(ui: &Ui, r: Rect, e: &Entry, cx: &Cx, big: bool) {
     }
 }
 
-fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: &Cx) {
-    let th = cx.th;
+fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: &Cx, th: &Theme) {
     let m = e.modified();
     if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 4.0, cell.top() + 3.0), vec2(3.0, cell.height() - 6.0)), CornerRadius::same(1), age_color(m, cx.now)); }
     icon_at(ui, Rect::from_center_size(pos2(cell.left() + 19.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);

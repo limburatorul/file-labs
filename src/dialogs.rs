@@ -303,6 +303,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 if s.theme == "default" { t.accent = theme::hex(&s.accent); } // the other themes keep their own accent
                 if t.mono != app.th.mono { theme::install_fonts(ctx, t.mono, app.full_fonts); }
                 theme::apply(ctx, &t);
+                crate::chrome::backdrop(app.hwnd, &t);
                 app.th = t;
             }
             if s.text_scale != before.2 && !ui.input(|i| i.pointer.any_down()) { ctx.set_zoom_factor(s.text_scale); }

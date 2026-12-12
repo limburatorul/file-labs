@@ -18,29 +18,53 @@ pub struct Theme {
     pub accent: Color32,
     pub radius: f32,
     pub mono: bool,        // fixed-width font
+    pub solid: bool,       // opaque: no backdrop of Windows' behind the window
+    pub side: [Color32; 2], // the sidebar's ground, top to bottom
+    pub own_field: bool,   // the lists have a ground of their own (the white lists of the classic systems)
+    pub strip: Option<([Color32; 2], bool)>, // the tab strip's own ground: two colours, left to right when true (else top to bottom)
+    pub dark_strip: bool,  // that ground is dark: what sits on it is drawn light
+}
+
+/// A colour at this strength, mixed as WPF and the browsers mix it (in sRGB). egui's own from_rgba_unmultiplied mixes in
+/// linear light, where a 7 % white veil comes out as a 30 % grey: File Labs' faint veils and glows turned into slabs.
+pub fn over(c: Color32, a: u8) -> Color32 {
+    let m = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(m(c.r()), m(c.g()), m(c.b()), a)
 }
 
 pub fn hex(s: &str) -> Color32 {
     let s = s.trim_start_matches('#');
     let v = u32::from_str_radix(s, 16).unwrap_or(0xFF00FF);
-    if s.len() == 8 { Color32::from_rgba_unmultiplied((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8) }
+    if s.len() == 8 { over(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8), (v >> 24) as u8) }
     else { Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8) }
 }
 
 impl Theme {
     /// The veil at this strength (0-255): how hovers, separators and cards are drawn in every theme.
-    pub fn veil(&self, a: u8) -> Color32 { Color32::from_rgba_unmultiplied(self.ink.r(), self.ink.g(), self.ink.b(), a) }
-    pub fn accent_a(&self, a: u8) -> Color32 { Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), a) }
+    pub fn veil(&self, a: u8) -> Color32 { over(self.ink, a) }
+    pub fn accent_a(&self, a: u8) -> Color32 { over(self.accent, a) }
+    /// A pane's ground: the theme's own list colour, or a veil over the window (lighter when the pane is the active one).
+    pub fn card(&self, active: bool) -> Color32 {
+        if self.own_field { self.field } else if active { self.veil(0x12) } else { Color32::from_black_alpha(0x0A) }
+    }
+    /// Selected rows as a solid bar with white text over it (the light themes, as in File Labs).
+    pub fn solid_selection(&self) -> bool { self.light }
+    /// The same theme with its text colours for text drawn on the accent.
+    pub fn on_accent(&self) -> Theme {
+        Theme { fg: Color32::WHITE, dim: Color32::WHITE, faint: Color32::WHITE, ..self.clone() }
+    }
+    /// The ground of the small cards (under the panes, the preview): a veil, as in File Labs.
+    pub fn tile(&self) -> Color32 { self.veil(0x0D) }
 }
 
 fn t(id: &'static str, name: &'static str, light: bool, window: &str, sidebar: &str, pane: &str, field: &str, popup: &str,
      fg: &str, dim: &str, faint: &str, accent: &str, radius: f32, mono: bool) -> Theme {
     Theme { id, name, light, window: hex(window), sidebar: hex(sidebar), pane: hex(pane), field: hex(field), popup: hex(popup),
-        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), radius, mono }
+        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false }
 }
 
 pub fn all() -> Vec<Theme> {
-    vec![
+    let mut all = vec![
         t("default", "File Labs", false, "#171A20", "#1B1E25", "#11151B", "#11151B", "#1C2029", "#E8EEF6", "#9AA6B8", "#6E7A8C", "#4C8DFF", 8.0, false),
         t("win98", "Windows 98", true, "#C0C0C0", "#C0C0C0", "#C0C0C0", "#FFFFFF", "#C0C0C0", "#000000", "#4A4A4A", "#6A6A6A", "#000080", 0.0, false),
         t("xp", "Windows XP", true, "#ECE9D8", "#6F8FDE", "#ECE9D8", "#FFFFFF", "#FFFFFF", "#000000", "#5A5A5A", "#7A7A7A", "#316AC5", 4.0, false),
@@ -48,7 +72,21 @@ pub fn all() -> Vec<Theme> {
         t("macos27", "macOS 27", true, "#F5F5F7", "#ECECF0", "#F5F5F7", "#FFFFFF", "#FAFAFC", "#1D1D1F", "#6E6E73", "#9A9AA0", "#0071E3", 12.0, false),
         t("amber", "Amber", false, "#0C0700", "#0C0700", "#0C0700", "#0C0700", "#140C00", "#FFB000", "#A87400", "#7A5400", "#FFB000", 0.0, true),
         t("phosphor", "Phosphor", false, "#010A02", "#010A02", "#010A02", "#010A02", "#021204", "#33FF66", "#1FA640", "#157A2E", "#33FF66", 0.0, true),
-    ]
+    ];
+    // what a table of colours can't say: which themes are see-through, the sidebars with a ground of their own
+    let rgba = |c: &str, a: u8| over(hex(c), a);
+    for t in &mut all {
+        match t.id {
+            "default" => { t.solid = false; t.window = rgba("#0A0D13", 0xB3); t.side = [Color32::from_black_alpha(0x40); 2]; }
+            "win98" => { t.side = [Color32::from_black_alpha(0x16); 2]; t.strip = Some(([hex("#000080"), hex("#1084D0")], true)); t.dark_strip = true; }
+            "xp" => { t.side = [hex("#7BA2E7"), hex("#6375D6")]; t.strip = Some(([hex("#0054E3"), hex("#0A49C6")], false)); t.dark_strip = true; }
+            "leopard" => { t.side = [hex("#E2E7ED"), hex("#D3DAE2")]; t.strip = Some(([hex("#EBEBEB"), hex("#D2D2D2")], false)); }
+            "macos27" => { t.solid = false; t.window = rgba("#F5F5F7", 0xB3); t.field = rgba("#FFFFFF", 0xE6); t.side = [over(Color32::WHITE, 0x4D); 2];
+                t.strip = Some(([rgba("#DEDEE3", 0xE0); 2], false)); }
+            _ => t.ink = t.fg, // the terminals: every veil is the one colour, fainter
+        }
+    }
+    all
 }
 
 pub fn by_id(id: &str) -> Theme { all().into_iter().find(|t| t.id == id).unwrap_or_else(|| all().remove(0)) }

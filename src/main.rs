@@ -64,7 +64,7 @@ fn main() -> eframe::Result {
     let started = Instant::now();
     bench::trace("main");
     let s = Settings::load();
-    let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_min_inner_size([760.0, 420.0])
+    let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_transparent(true).with_min_inner_size([760.0, 420.0])
         .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized);
     if let Some(w) = s.window { viewport = viewport.with_position([w[0], w[1]]); }
     // a test copy must not take the focus from whoever is working
@@ -99,7 +99,7 @@ impl App {
         let wake = ctx.clone();
         engine.set_waker(move || wake.request_repaint());
         let hwnd = chrome::hwnd_of(cc);
-        chrome::round_corners(hwnd);
+        chrome::backdrop(hwnd, &th);
         App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(),
@@ -323,7 +323,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { self.th.window.to_normalized_gamma_f32() }
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { if self.th.solid { self.th.window.to_normalized_gamma_f32() } else { [0.0; 4] } } // see-through: Windows' backdrop shows
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_start = Instant::now();

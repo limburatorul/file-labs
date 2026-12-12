@@ -16,10 +16,18 @@ pub fn hwnd_of(cc: &eframe::CreationContext<'_>) -> isize {
     match cc.window_handle().map(|h| h.as_raw()) { Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(), _ => 0 }
 }
 
-/// Windows 11 rounds a frameless window only when asked.
-pub fn round_corners(hwnd: isize) {
-    let round = 2u32; // DWMWCP_ROUND
-    if hwnd != 0 { unsafe { DwmSetWindowAttribute(hwnd, 33, &round as *const u32 as _, 4) }; }
+#[link(name = "dwmapi")]
+extern "system" { fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const [i32; 4]) -> i32; }
+
+/// What Windows draws behind the window: acrylic under the see-through themes, nothing under the solid ones; and the
+/// corners, round only when asked (the window has no frame), square for the themes with square corners.
+pub fn backdrop(hwnd: isize, th: &Theme) {
+    if hwnd == 0 { return; }
+    let set = |attr: u32, v: u32| unsafe { DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &[-1; 4]) };
+    set(20, !th.light as u32);                 // dark
+    set(38, if th.solid { 1 } else { 3 });     // DWMWA_SYSTEMBACKDROP_TYPE: 1 none, 3 acrylic
+    set(33, if th.radius == 0.0 { 1 } else { 2 }); // DWMWA_WINDOW_CORNER_PREFERENCE: square, round
 }
 
 /// The window has no frame of its own: its edges are grabbed here.
@@ -129,6 +137,12 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let th = app.th.clone();
     let side = app.active;
     let here = app.panes[side].dir().to_lowercase();
+    if th.side[0] != Color32::TRANSPARENT { // the sidebar's own ground, a gradient in the classic themes
+        let mut m = egui::Mesh::default();
+        for (pt, c) in [(rect.left_top(), th.side[0]), (rect.right_top(), th.side[0]), (rect.right_bottom(), th.side[1]), (rect.left_bottom(), th.side[1])] { m.colored_vertex(pt, c); }
+        m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
+        ui.painter().add(m);
+    }
     // the title: also where the window is held to move it
     let title = Rect::from_min_size(rect.min, vec2(rect.width(), 46.0));
     let hold = ui.interact(title, Id::new("title"), Sense::click_and_drag());
@@ -238,8 +252,8 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
 // ---- the three cards under the panes ----
 
 fn card(ui: &Ui, rect: Rect, th: &Theme, title: &str) -> Rect {
-    ui.painter().rect_filled(rect, CornerRadius::same(th.radius as u8), th.pane);
-    ui.painter().rect_stroke(rect, CornerRadius::same(th.radius as u8), Stroke::new(1.0_f32, th.veil(22)), StrokeKind::Inside);
+    ui.painter().rect_filled(rect, CornerRadius::same(th.radius as u8), th.tile());
+    ui.painter().rect_stroke(rect, CornerRadius::same(th.radius as u8), Stroke::new(1.0_f32, th.veil(26)), StrokeKind::Inside);
     text_in(ui, Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 8.0), vec2(rect.width() - 28.0, 16.0)), Align2::LEFT_CENTER, title, theme::semibold(11.0), th.dim);
     Rect::from_min_max(pos2(rect.left() + 14.0, rect.top() + 28.0), pos2(rect.right() - 14.0, rect.bottom() - 8.0))
 }
@@ -340,7 +354,7 @@ pub fn window_buttons(ui: &mut Ui, right: f32, top: f32, h: f32, th: &Theme, max
         let br = Rect::from_min_size(pos2(x, top), vec2(44.0, h));
         let resp = ui.interact(br, Id::new(("winbtn", tip)), Sense::click());
         if resp.hovered() { ui.painter().rect_filled(br, CornerRadius::same(5), if tip == "Close" { theme::hex("#C42B1C") } else { th.veil(26) }); }
-        ui.painter().text(br.center(), Align2::CENTER_CENTER, glyph, theme::icons(if win.is_none() { 15.0 } else { 10.0 }), th.fg);
+        ui.painter().text(br.center(), Align2::CENTER_CENTER, glyph, theme::icons(if win.is_none() { 15.0 } else { 10.0 }), if th.dark_strip { Color32::WHITE } else { th.fg });
         if resp.clicked() { acts.push(match win { Some(w) => Act::Window(w), None => Act::ShowHistory }); }
         x += 46.0;
     }
