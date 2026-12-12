@@ -18,7 +18,7 @@ pub enum Msg {
     Error(&'static str, String), // a failure shown in a box with this title, as File Labs does
     DeleteForever(Vec<std::path::PathBuf>), // Windows' question said Yes
     Loaded { side: usize, version: u64, result: Result<Loaded, String>, select: Option<String> },
-    Patched { side: usize, version: u64, remeasure: bool },
+    Patched { side: usize, version: u64, remeasure: bool, cached: bool }, // cached: the rows came from the read-ahead cache
     Sorted { side: usize, listing: u64, sort: Sort, order: Vec<u32> },
     Prefetched { side: usize, item: Loaded },
     Changed { side: usize, dir: String },
@@ -262,6 +262,7 @@ impl Pane {
         }
 
         let side = self.side;
+        let cached = !on_screen && prev.is_some(); // a folder just put on screen from the cache: its passes are still to start
         let (hidden, dots, sort) = (s.show_hidden, s.dots_hidden, self.sort);
         let bg2 = bg.clone();
         std::thread::spawn(move || {
@@ -301,7 +302,7 @@ impl Pane {
                     // The same files as the rows on screen: only sizes and dates are brought up to date, here, so the
                     // scroll position, the selection and the icons stay and the UI thread does nothing.
                     if let Some(old) = &prev {
-                        if let Some(remeasure) = patch(old, &fresh) { return bg2.send(Msg::Patched { side, version, remeasure }); }
+                        if let Some(remeasure) = patch(old, &fresh) { return bg2.send(Msg::Patched { side, version, remeasure, cached }); }
                     }
                     finish(&bg2, side, version, fresh, sort, select)
                 }
