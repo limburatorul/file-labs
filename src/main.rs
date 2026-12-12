@@ -551,6 +551,7 @@ impl eframe::App for App {
         for i in 0..2 { self.panes[i].save_tabs(&mut self.s); }
         self.s.save();
         self.passes.sizes.save();
+        if let Some(e) = &self.d.editor { e.remember(); } // the files open in the editor, and where their cursors were
     }
 }
 

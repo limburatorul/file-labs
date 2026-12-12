@@ -236,6 +236,7 @@ impl Editor {
             "menu" => self.menu = arg.parse().ok(),
             "preview" => self.preview = true,
             "ws" => self.whitespace = true,
+            "find" | "replace" => self.find = Some(Find { query: arg.into(), with: String::new(), replace: what == "replace", case: false, at: 0, focus: false, jump: true }),
             _ => {}
         }
     }
@@ -291,7 +292,7 @@ pub(super) fn draw(e: &mut Editor, ctx: &egui::Context, wins: &mut HashMap<&'sta
         tabs(e, ui, th, bar);
         let mut top = bar.bottom();
         if !e.note.is_empty() || e.docs[e.on].disk.is_some() { top += disk_bar(e, ui, th, egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), top + 34.0))); }
-        if e.find.is_some() || e.goto.is_some() { top += find_bar(e, ui, egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), top + if e.find.as_ref().is_some_and(|f| f.replace) { 36.0 } else { 34.0 }))); }
+        if e.find.is_some() || e.goto.is_some() { top += find_bar(e, ui, egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), top + 36.0))); }
         let status = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - 24.0), full.max);
         let main = egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), status.top()));
         let on = e.on;

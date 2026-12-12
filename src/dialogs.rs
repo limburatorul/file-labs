@@ -1213,10 +1213,11 @@ pub fn job_card(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bo
     let s = job.snapshot();
     ui.horizontal(|ui| {
         ui.label(RichText::new(&s.title).font(theme::semibold(12.5)));
-        ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate()).on_hover_text(s.dest.display().to_string());
-        if let Some(engine) = dismiss.filter(|_| job.finished()) {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| if ui.small_button("\u{2715}").on_hover_text("Dismiss").clicked() { engine.dismiss(job.id()); });
-        }
+        // the × first, from the right, so the path is cut short before it rather than running under it
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(engine) = dismiss.filter(|_| job.finished()) { if ui.small_button("\u{2715}").on_hover_text("Dismiss").clicked() { engine.dismiss(job.id()); } }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| { ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate()).on_hover_text(s.dest.display().to_string()); });
+        });
     });
     let asking = s.phase == ferry::Phase::Conflicts;
     if !job.finished() && !(card && asking) {

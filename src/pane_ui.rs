@@ -70,12 +70,14 @@ pub fn text_in(ui: &Ui, rect: Rect, align: Align2, text: &str, font: FontId, col
 
 /// Text cut to `rows` lines with an ellipsis; its width.
 pub fn text_rows(ui: &Ui, rect: Rect, align: Align2, text: &str, font: FontId, color: Color32, rows: usize) -> f32 {
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, rect.width().max(1.0));
-    job.halign = align.x();
+    // one row: laid out as one line (a wrapped job drops a leading space); more: centred rows, as tile names
+    let mut job = if rows == 1 { egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color) } else { egui::text::LayoutJob::simple(text.to_owned(), font, color, rect.width().max(1.0)) };
+    if rows > 1 { job.halign = align.x(); }
     job.wrap = egui::text::TextWrapping { max_width: rect.width().max(1.0), max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
     let galley = ui.fonts(|f| f.layout_job(job));
     let w = galley.size().x;
-    let at = align.align_size_within_rect(galley.size(), rect).min;
+    // halign lays the rows out around the galley's origin (centred: -w/2..w/2), so its own offset comes off once
+    let at = align.align_size_within_rect(galley.size(), rect).min - egui::vec2(galley.rect.min.x, 0.0);
     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, galley, color);
     w
 }
