@@ -30,6 +30,8 @@ pub enum Msg {
     Preview(u64, crate::quickview::Content),
     Drives(Vec<shell::Drive>),
     Bin(Vec<shell::BinItem>),
+    TreeKids(String, Vec<String>), // a folder's subfolders, for the sidebar's Folders tree
+    SideIcon(String, Option<egui::TextureHandle>), // the shell's icon for a sidebar row
 }
 
 pub struct Loaded { pub listing: Shared, pub order: Vec<u32>, pub sort: Sort, pub stats: Stats }
@@ -249,7 +251,7 @@ impl Pane {
             if dir == THIS_PC {
                 let entries = shell::drives().into_iter().map(|d| {
                     let root = d.root.to_string_lossy().into_owned();
-                    let label = if d.label.is_empty() { match d.kind { shell::DriveKind::Network => "Network drive", shell::DriveKind::Removable => "Removable disk", shell::DriveKind::CdRom => "DVD drive", _ => "Local Disk" }.to_string() } else { d.label.clone() };
+                    let label = if d.label.is_empty() && !d.unc.is_empty() { format!("({})", d.unc) } else if d.label.is_empty() { match d.kind { shell::DriveKind::Network => "Network drive", shell::DriveKind::Removable => "Removable disk", shell::DriveKind::CdRom => "DVD drive", _ => "Local Disk" }.to_string() } else { d.label.clone() };
                     let mut e = Entry::new(&format!("{}  {}", root.trim_end_matches('\\'), label), true, SIZE_NONE, 0);
                     e.path = Some(root.into());
                     e
@@ -668,7 +670,7 @@ impl Pane {
 
     pub fn leave_search(&mut self, s: &mut Settings, bg: &Bg) {
         self.filter.clear();
-        if self.search.take().is_some() { let dir = self.dir().to_string(); self.listing = empty_listing(); self.navigate(&dir, None, false, s, bg); }
+        if self.search.take().is_some() { let dir = self.dir().to_string(); self.listing = empty_listing(); self.order.clear(); self.shown = None; self.sel.clear(); self.sel_count = 0; self.navigate(&dir, None, false, s, bg); }
         else { self.apply_filter(); }
     }
 }

@@ -72,7 +72,8 @@ fn drives_and_places() {
     let sys = d.iter().find(|d| d.root == Path::new("C:\\")).expect("C:");
     assert_eq!(sys.kind, DriveKind::Fixed);
     assert!(sys.ready && sys.total > 0 && sys.free <= sys.total);
-    assert!(!sys.label.is_empty());
+    assert!(sys.unc.is_empty()); // a local disk has no share; its label is the volume's own, empty when it has none
+    for n in d.iter().filter(|d| d.kind == DriveKind::Network && d.ready) { assert!(n.unc.starts_with(r"\\"), "{:?} has no share", n.root); }
     let f = favorites();
     for name in ["Home", "Desktop", "Documents"] {
         let p = f.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no {name}"));

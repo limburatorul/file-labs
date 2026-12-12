@@ -19,6 +19,9 @@ impl ViewMode {
     pub fn tile(self) -> f32 { match self { ViewMode::IconsM => 64.0, ViewMode::IconsL => 112.0, ViewMode::IconsXL => 192.0, _ => 0.0 } }
 }
 
+/// The sidebar's sections, in their first order.
+pub const SECTIONS: [&str; 4] = ["quick", "favorites", "drives", "tree"];
+
 pub struct Settings {
     pub dir: PathBuf,
     pub theme: String,
@@ -50,6 +53,7 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub sidebar_collapsed: HashSet<String>,
     pub sidebar_hidden: HashSet<String>,
+    pub sidebar_order: Vec<String>, // the sidebar's sections, top to bottom: quick, favorites, drives, tree
     pub split: f32,
     pub window: Option<[f32; 4]>,
     pub maximized: bool,
@@ -87,7 +91,7 @@ impl Settings {
             search_limit: 10_000, internal_editor: true, show_hidden: false, dots_hidden: false, shortcuts_with_folders: false,
             native_menu: false, close_empty_pane: false, f5_copies: false, age_badges: true, quick_list: 0,
             quick_lists: vec![("Quick access".into(), Vec::new())], recent: Vec::new(), destinations: Vec::new(), closed_tabs: Vec::new(),
-            sidebar_width: 270.0, sidebar_collapsed: HashSet::new(), sidebar_hidden: HashSet::new(), split: 0.5, window: None, maximized: false,
+            sidebar_width: 270.0, sidebar_collapsed: HashSet::new(), sidebar_hidden: HashSet::new(), sidebar_order: SECTIONS.map(String::from).to_vec(), split: 0.5, window: None, maximized: false,
             column_widths: HashMap::new(), folder_views: HashMap::new(), folder_sorts: HashMap::new(), date_groups: HashSet::new(),
             tabs: [Vec::new(), Vec::new()], active_tab: [0, 0], pins: [Vec::new(), Vec::new()], last_seen: String::new(), dirty: false,
         }
@@ -135,6 +139,7 @@ impl Settings {
                 "closedtabs" => s.closed_tabs = list(v),
                 "sidebar" => if let Some(x) = num(v) { s.sidebar_width = x.clamp(160.0, 600.0) },
                 "sidebarcollapsed" => s.sidebar_collapsed = v.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                "sidebarorder" => s.sidebar_order = v.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect(),
                 "sidebarhidden" => s.sidebar_hidden = v.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect(),
                 "split" => if let Some(x) = num(v) { s.split = x.clamp(0.15, 0.85) },
                 "maximized" => s.maximized = v == "1",
@@ -159,6 +164,9 @@ impl Settings {
                 }
             }
         }
+        // saved order first, then any section it doesn't name (one added in a later version)
+        s.sidebar_order.retain(|k| SECTIONS.contains(&k.as_str()));
+        for k in SECTIONS { if !s.sidebar_order.iter().any(|x| x == k) { s.sidebar_order.push(k.to_string()); } }
         if s.quick_lists.is_empty() { s.quick_lists.push(("Quick access".into(), Vec::new())); }
         s.quick_list = s.quick_list.min(s.quick_lists.len() - 1);
         s
@@ -178,6 +186,7 @@ impl Settings {
             format!("quicklist={}", self.quick_list), format!("recent={}", self.recent.join("|")), format!("destinations={}", self.destinations.join("|")),
             format!("closedtabs={}", self.closed_tabs.join("|")), format!("sidebar={}", self.sidebar_width),
             format!("sidebarcollapsed={}", self.sidebar_collapsed.iter().cloned().collect::<Vec<_>>().join(",")),
+            format!("sidebarorder={}", self.sidebar_order.join(",")),
             format!("sidebarhidden={}", self.sidebar_hidden.iter().cloned().collect::<Vec<_>>().join(",")),
             format!("split={}", self.split), format!("maximized={}", b(self.maximized)), format!("lastseen={}", self.last_seen),
         ];

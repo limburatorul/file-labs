@@ -3,7 +3,7 @@
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder};
 
 use crate::entry::*;
-use crate::pane::{self, THIS_PC};
+use crate::pane::{self, Msg, THIS_PC};
 use crate::pane_ui::{self, glyph_btn, group, text_in, Act, Cmd, Cx, Win};
 use crate::theme::{self, Theme};
 use crate::App;
@@ -50,7 +50,6 @@ pub fn resize_edges(ctx: &egui::Context, maximized: bool) {
 }
 
 const BAR_H: f32 = 30.0;
-const CARDS_H: f32 = 104.0;
 
 pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let full = ui.max_rect();
@@ -64,8 +63,8 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     if grip.dragged() { app.s.sidebar_width = (sw + grip.drag_delta().x).clamp(190.0, 460.0); app.s.dirty = true; }
 
     let right = Rect::from_min_max(pos2(full.left() + sw + 4.0, full.top() + 6.0), pos2(full.right() - 8.0, full.bottom()));
-    let cards_h = if app.s.stats > 0 { CARDS_H + 8.0 } else { 0.0 };
-    let mut panes = Rect::from_min_max(right.min, pos2(right.right(), right.bottom() - BAR_H - cards_h - 4.0));
+    let cards_space = if app.s.stats > 0 { cards_h(app.s.stats) + if app.s.stats == 2 { 10.0 } else { 8.0 } } else { 0.0 };
+    let mut panes = Rect::from_min_max(right.min, pos2(right.right(), right.bottom() - BAR_H - cards_space - 4.0));
     if app.s.preview {
         let pw = app.s.preview_width.clamp(220.0, panes.width() * 0.5);
         let pr = Rect::from_min_max(pos2(panes.right() - pw, panes.top()), panes.max);
@@ -101,38 +100,131 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
         if grip.double_clicked() { app.s.split = 0.5; app.s.dirty = true; }
     }
 
-    if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), panes.bottom() + 8.0), vec2(right.width(), CARDS_H))); }
+    if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), panes.bottom() + if app.s.stats == 2 { 10.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
     bottom(app, ui, Rect::from_min_max(pos2(right.left(), right.bottom() - BAR_H), right.max), acts);
 }
 
 // ---- the sidebar ----
 
-fn row(ui: &mut Ui, th: &Theme, glyph: char, color: Color32, text: &str, on: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+fn row(ui: &mut Ui, th: &Theme, icon: Option<egui::TextureHandle>, glyph: char, color: Color32, text: &str, on: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
-    ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::CENTER_CENTER, glyph, theme::icons(15.0), color);
-    text_in(ui, Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom())), Align2::LEFT_CENTER, text, theme::ui_font(12.5), th.fg);
+    draw_icon(ui, pos2(rect.left() + 18.0, rect.center().y), icon, glyph, color);
+    text_in(ui, Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom())), Align2::LEFT_CENTER, text, theme::ui_font(12.0), th.fg);
     resp
 }
 
-/// A section's heading; true when it is open. A click folds it.
-fn section(ui: &mut Ui, th: &Theme, s: &mut crate::settings::Settings, name: &str) -> (bool, Response) {
-    ui.add_space(6.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    let open = !s.sidebar_collapsed.contains(name);
-    text_in(ui, Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(rect.right() - 24.0, rect.bottom())), Align2::LEFT_CENTER, &if th.side_caps { name.to_uppercase() } else { name.to_string() }, theme::semibold(if th.side_caps { 10.5 } else { 11.5 }), if th.side_caps { th.faint } else { th.dim });
-    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::CENTER_CENTER, if open { '\u{E70D}' } else { '\u{E76C}' }, theme::icons(8.0), th.faint);
-    if resp.clicked() { if open { s.sidebar_collapsed.insert(name.into()); } else { s.sidebar_collapsed.remove(name); } s.dirty = true; }
+/// A section's heading, as File Labs draws it; true when it is open. A click folds it; dragged, it moves the section.
+fn section(ui: &mut Ui, th: &Theme, s: &mut crate::settings::Settings, key: &str, name: &str) -> (bool, Response) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click_and_drag());
+    resp.dnd_set_drag_payload(key.to_string());
+    let open = !s.sidebar_collapsed.contains(key);
+    if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
+    ui.painter().text(pos2(rect.left() + 13.0, rect.center().y), Align2::CENTER_CENTER, if open { '\u{E70D}' } else { '\u{E76C}' }, theme::icons(9.0), theme::hex("#8A97AA"));
+    let text = if th.side_caps { name.to_uppercase() } else { name.to_string() };
+    let font = if th.side_caps || th.side_card == Some(Color32::TRANSPARENT) { theme::semibold(11.0) } else { theme::ui_font(11.0) };
+    text_in(ui, Rect::from_min_max(pos2(rect.left() + 24.0, rect.top()), pos2(rect.right() - 44.0, rect.bottom())), Align2::LEFT_CENTER, &text, font, th.dim);
+    if key == "quick" { ui.painter().text(pos2(rect.right() - 30.0, rect.center().y), Align2::CENTER_CENTER, '\u{E712}', theme::icons(10.0), theme::hex("#8A97AA")); }
+    if resp.hovered() { ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, '\u{E700}', theme::icons(11.0), Color32::from_white_alpha(0x59)); }
+    if resp.clicked() { if open { s.sidebar_collapsed.insert(key.into()); } else { s.sidebar_collapsed.remove(key); } s.dirty = true; }
     (open, resp)
 }
 
-/// A sidebar section, on a ground of its own where the theme has one (XP's light-blue boxes).
-fn side_card(ui: &mut Ui, th: &Theme, add: impl FnOnce(&mut Ui)) {
-    match th.side_card {
-        Some(fill) => { ui.add_space(4.0); egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, add); }
-        None => add(ui),
+/// A sidebar section on its card: XP's light-blue box, a faint one in most themes, none in the open ones (File Labs, Leopard, macOS 27).
+fn side_card(ui: &mut Ui, th: &Theme, add: impl FnOnce(&mut Ui)) -> Response {
+    let (fill, edge) = match th.side_card {
+        Some(c) if c == Color32::TRANSPARENT => (c, c),
+        Some(c) => (c, theme::over(Color32::WHITE, 0x16)),
+        None => (theme::over(Color32::WHITE, 0x08), theme::over(Color32::WHITE, 0x16)),
+    };
+    let open = fill == Color32::TRANSPARENT;
+    let r = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, edge)).corner_radius(CornerRadius::same(7))
+        .inner_margin(egui::Margin { left: 2, right: 2, top: 2, bottom: 4 }).show(ui, |ui| { ui.set_width(ui.available_width()); add(ui) }).response;
+    ui.add_space(if open { 12.0 } else { 8.0 });
+    r
+}
+
+/// The sidebar's Folders: Explorer's navigation tree, drives first, each branch read when it opens.
+#[derive(Default)]
+pub struct Tree { pub open: std::collections::HashSet<String>, pub kids: std::collections::HashMap<String, Vec<String>> }
+
+fn folder_tree(app: &mut App, ui: &mut Ui, th: &Theme, side: usize, here: &str, acts: &mut Vec<Act>) {
+    let roots: Vec<(String, String)> = app.drives.iter().filter(|d| d.ready).map(|d| {
+        let root = d.root.to_string_lossy().into_owned();
+        let label = if d.label.is_empty() { root.trim_end_matches('\\').to_string() } else { format!("{}  {}", root.trim_end_matches('\\'), d.label) };
+        (root, label)
+    }).collect();
+    for (root, label) in roots { tree_node(app, ui, th, side, here, &root, &label, 0, acts); }
+}
+
+fn tree_node(app: &mut App, ui: &mut Ui, th: &Theme, side: usize, here: &str, path: &str, label: &str, depth: usize, acts: &mut Vec<Act>) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let open = app.tree.open.contains(path);
+    let on = here == path.trim_end_matches('\\').to_lowercase() || here == path.to_lowercase();
+    if on { ui.painter().rect_filled(rect, CornerRadius::same(4), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(4), th.veil(16)); }
+    let x = rect.left() + 6.0 + depth as f32 * 14.0;
+    let arrow = Rect::from_center_size(pos2(x + 6.0, rect.center().y), vec2(16.0, rect.height()));
+    let empty = open && app.tree.kids.get(path).is_some_and(|k| k.is_empty());
+    if !empty { ui.painter().text(arrow.center(), Align2::CENTER_CENTER, if open { '\u{E70D}' } else { '\u{E76C}' }, theme::icons(8.0), th.faint); }
+    let glyph = if depth == 0 { '\u{EDA2}' } else { '\u{E8B7}' };
+    draw_icon(ui, pos2(x + 22.0, rect.center().y), side_icon(&mut app.side_icons, &app.bg, path), glyph, if depth == 0 { th.dim } else { theme::hex("#FACC15") });
+    text_in(ui, Rect::from_min_max(pos2(x + 34.0, rect.top()), pos2(rect.right() - 4.0, rect.bottom())), Align2::LEFT_CENTER, label, theme::ui_font(12.0), th.fg);
+    let on_arrow = resp.interact_pointer_pos().is_some_and(|p| p.x < arrow.right());
+    if resp.clicked() && on_arrow || resp.double_clicked() {
+        if open { app.tree.open.remove(path); } else {
+            app.tree.open.insert(path.to_string());
+            if !app.tree.kids.contains_key(path) { read_kids(path.to_string(), app.s.show_hidden, app.bg.clone()); }
+        }
+    } else if resp.clicked() { acts.push(Act::Navigate(side, path.to_string())); }
+    if resp.middle_clicked() { acts.push(Act::NewTab(side, path.to_string(), false)); }
+    if resp.secondary_clicked() { // Windows' own menu for the drive or folder, as in WPF
+        let (cx, cy) = crate::ops::cursor_screen();
+        shell::context_menu(app.hwnd, &[std::path::PathBuf::from(path)], cx, cy);
+    }
+    if open {
+        for kid in app.tree.kids.get(path).cloned().unwrap_or_default().into_iter() {
+            let name = std::path::Path::new(&kid).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            tree_node(app, ui, th, side, here, &kid, &name, depth + 1, acts);
+        }
     }
 }
+
+/// A folder's subfolders, read on a worker as Explorer orders them (hidden and system ones as the settings say).
+fn read_kids(dir: String, hidden: bool, bg: crate::pane::Bg) {
+    std::thread::spawn(move || {
+        use std::os::windows::fs::MetadataExt;
+        let skip = if hidden { 0x4 } else { 0x2 | 0x4 }; // FILE_ATTRIBUTE_HIDDEN, _SYSTEM
+        let mut kids: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten()
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & skip == 0))
+            .map(|e| e.path().to_string_lossy().into_owned()).collect();
+        kids.sort_by_cached_key(|k| crate::entry::sort_key(std::path::Path::new(k).file_name().map(|n| n.to_string_lossy()).unwrap_or_default().as_ref()));
+        kids.truncate(2000);
+        bg.send(crate::pane::Msg::TreeKids(dir, kids));
+    });
+}
+
+/// A sidebar row's icon: the shell's own when it has come, the glyph until then.
+fn draw_icon(ui: &Ui, at: egui::Pos2, icon: Option<egui::TextureHandle>, glyph: char, color: Color32) {
+    match icon {
+        Some(t) => { ui.painter().image(t.id(), Rect::from_center_size(at, vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+        None => { ui.painter().text(at, Align2::CENTER_CENTER, glyph, theme::icons(15.0), color); }
+    }
+}
+
+/// The shell's icon for a place in the sidebar, as File Labs shows it: read once per path on a worker.
+fn side_icon(icons: &mut std::collections::HashMap<String, Option<egui::TextureHandle>>, bg: &crate::pane::Bg, path: &str) -> Option<egui::TextureHandle> {
+    if let Some(t) = icons.get(path) { return t.clone(); }
+    icons.insert(path.to_string(), None);
+    let (path, bg) = (path.to_string(), bg.clone());
+    std::thread::spawn(move || {
+        shell::com_init_sta();
+        let t = shell::icon(std::path::Path::new(&path), 32, true).map(|img| crate::passes::texture(&bg.ctx, &path, img));
+        bg.send(Msg::SideIcon(path, t));
+    });
+    None
+}
+
+const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 fn place_glyph(name: &str) -> (char, &'static str) {
     match name {
@@ -157,7 +249,13 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     if hold.double_clicked() { acts.push(Act::Window(Win::Maximize)); } else if hold.drag_started() { acts.push(Act::Window(Win::Drag)); }
     // the Mac's three lights sit in the window's corner, before the name
     let lx = if th.buttons == "lights" { lights(ui, pos2(rect.left() + 18.0, title.center().y + 2.0), app.maximized, acts); 66.0 } else { 0.0 };
-    ui.painter().text(pos2(rect.left() + lx + 24.0, title.center().y + 2.0), Align2::CENTER_CENTER, '\u{EC50}', theme::icons(20.0), th.accent);
+    let logo = ui.ctx().data_mut(|d| d.get_temp::<egui::TextureHandle>(Id::new("logo"))).or_else(|| { // File Labs' own icon, as the WPF title shows it
+        let img = image::load_from_memory(include_bytes!("../assets/app.ico")).ok()?.resize(64, 64, image::imageops::FilterType::Lanczos3).to_rgba8();
+        let t = ui.ctx().load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img), egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("logo"), t.clone()));
+        Some(t)
+    });
+    draw_icon(ui, pos2(rect.left() + lx + 24.0, title.center().y + 2.0), logo, '\u{EC50}', th.accent);
     ui.painter().text(pos2(rect.left() + lx + 44.0, title.center().y + 2.0), Align2::LEFT_CENTER, "File Labs", theme::semibold(15.0), th.fg);
     ui.painter().text(pos2(rect.left() + lx + 116.0, title.center().y + 4.0), Align2::LEFT_CENTER, format!("Rust {}", crate::VERSION), theme::ui_font(11.0), th.faint);
 
@@ -166,165 +264,255 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let mut child = ui.new_child(UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical().id_salt("side").show(&mut child, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        side_card(ui, &th, |ui| {
-        // Quick access: the pinned folders of the list in use
-        let list_name = app.s.quick_lists[app.s.quick_list].0.clone();
-        let (open, head) = section(ui, &th, &mut app.s, &list_name);
-        head.context_menu(|ui| {
-            for i in 0..app.s.quick_lists.len() {
-                if ui.selectable_label(i == app.s.quick_list, app.s.quick_lists[i].0.clone()).clicked() { app.s.quick_list = i; app.s.dirty = true; ui.close_menu(); }
-            }
-            ui.separator();
-            if ui.button("New list…").clicked() { app.d.ask(crate::dialogs::Ask::NewList, "New list", "Name", ""); ui.close_menu(); }
-            if app.s.quick_lists.len() > 1 && ui.button("Delete this list").clicked() { let at = app.s.quick_list; app.s.quick_lists.remove(at); app.s.quick_list = 0; app.s.dirty = true; ui.close_menu(); }
-        });
-        if open {
-            let pins = app.s.pins().clone();
-            if pins.is_empty() { ui.label(egui::RichText::new("   Ctrl+D pins the folder you are in").font(theme::ui_font(11.5)).color(th.faint)); }
-            for (i, pin) in pins.iter().enumerate() {
-                let resp = row(ui, &th, '\u{E8B7}', theme::hex("#FACC15"), &pane::title_of(pin), pin.to_lowercase() == here);
-                if resp.clicked() { acts.push(Act::Navigate(side, pin.clone())); }
-                if resp.middle_clicked() { acts.push(Act::NewTab(side, pin.clone(), false)); }
-                resp.context_menu(|ui| {
-                    if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, pin.clone(), true)); ui.close_menu(); }
-                    if ui.button("Open in the other pane").clicked() { acts.push(Act::Navigate(1 - side, pin.clone())); ui.close_menu(); }
-                    if i > 0 && ui.button("Move up").clicked() { app.s.pins_mut().swap(i, i - 1); ui.close_menu(); }
-                    if ui.button("Unpin").clicked() { app.s.pins_mut().retain(|p| p != pin); ui.close_menu(); }
+        // the sections, in the order they were dragged into; a header dragged onto another section moves it there
+        let order = app.s.sidebar_order.clone();
+        let mut moved: Option<(String, String, bool)> = None;
+        let shown: Vec<String> = order.into_iter().filter(|k| !app.s.sidebar_hidden.contains(k)).collect();
+        for key in &shown {
+            let card = side_card(ui, &th, |ui| match key.as_str() {
+                "quick" => {
+                // Quick access: the pinned folders of the list in use
+                let list_name = app.s.quick_lists[app.s.quick_list].0.clone();
+                let (open, head) = section(ui, &th, &mut app.s, "quick", &list_name);
+                head.context_menu(|ui| {
+                    for i in 0..app.s.quick_lists.len() {
+                        if ui.selectable_label(i == app.s.quick_list, app.s.quick_lists[i].0.clone()).clicked() { app.s.quick_list = i; app.s.dirty = true; ui.close_menu(); }
+                    }
+                    ui.separator();
+                    if ui.button("New list…").clicked() { app.d.ask(crate::dialogs::Ask::NewList, "New list", "Name", ""); ui.close_menu(); }
+                    if app.s.quick_lists.len() > 1 && ui.button("Delete this list").clicked() { let at = app.s.quick_list; app.s.quick_lists.remove(at); app.s.quick_list = 0; app.s.dirty = true; ui.close_menu(); }
                 });
-            }
-        }
-        });
-        side_card(ui, &th, |ui| {
-        if section(ui, &th, &mut app.s, "Favorites").0 {
-            let resp = row(ui, &th, '\u{E7F8}', theme::hex("#60A5FA"), "This PC", here == THIS_PC.to_lowercase());
-            if resp.clicked() { acts.push(Act::Navigate(side, THIS_PC.into())); }
-            for f in &app.favorites {
-                let path = f.path.to_string_lossy().into_owned();
-                let (glyph, color) = place_glyph(&f.name);
-                let resp = row(ui, &th, glyph, theme::hex(color), &f.name, path.to_lowercase() == here);
-                if resp.clicked() { acts.push(Act::Navigate(side, path.clone())); }
-                if resp.middle_clicked() { acts.push(Act::NewTab(side, path.clone(), false)); }
-                resp.context_menu(|ui| {
-                    if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, path.clone(), true)); ui.close_menu(); }
-                    if ui.button("Open in the other pane").clicked() { acts.push(Act::Navigate(1 - side, path.clone())); ui.close_menu(); }
-                });
-            }
-            if row(ui, &th, '\u{E74D}', th.dim, "Recycle Bin", false).clicked() { app.d.open_bin(&app.bg); }
-        }
-        });
-        side_card(ui, &th, |ui| {
-        if section(ui, &th, &mut app.s, "Drives").0 {
-            for d in &app.drives {
-                let root = d.root.to_string_lossy().into_owned();
-                let letter = root.trim_end_matches('\\');
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if d.ready { 46.0 } else { 28.0 }), Sense::click());
-                let on = here.starts_with(&root.to_lowercase());
-                if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(30)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
-                let glyph = match d.kind { shell::DriveKind::Removable => '\u{E88E}', shell::DriveKind::Network => '\u{E8CE}', shell::DriveKind::CdRom => '\u{E958}', _ => '\u{EDA2}' };
-                ui.painter().text(pos2(rect.left() + 18.0, rect.top() + 14.0), Align2::CENTER_CENTER, glyph, theme::icons(15.0), th.dim);
-                text_in(ui, Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 6.0, rect.top() + 28.0)), Align2::LEFT_CENTER, &format!("{} ({letter})", d.label), theme::ui_font(12.5), th.fg);
-                if d.ready && d.total > 0 {
-                    let used = d.total - d.free;
-                    let bar = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 30.0), pos2(rect.right() - 96.0, rect.top() + 34.0));
-                    ui.painter().rect_filled(bar, CornerRadius::same(2), th.veil(26));
-                    let part = used as f32 / d.total as f32;
-                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height())), CornerRadius::same(2), if part > 0.9 { theme::hex("#EF4444") } else { th.accent });
-                    let gb = |b: u64| group((b as f64 / 1e9).round() as usize);
-                    text_in(ui, Rect::from_min_max(pos2(rect.right() - 92.0, rect.top() + 22.0), pos2(rect.right() - 4.0, rect.top() + 42.0)), Align2::RIGHT_CENTER, &format!("{} / {} GB", gb(used), gb(d.total)), theme::ui_font(10.5), th.dim);
+                if open {
+                    let pins = app.s.pins().clone();
+                    if pins.is_empty() { ui.horizontal(|ui| { ui.add_space(6.0); ui.label(egui::RichText::new("Ctrl+D pins a folder here").font(theme::ui_font(11.0)).color(th.faint)); }); }
+                    for (i, pin) in pins.iter().enumerate() {
+                        let resp = row(ui, &th, side_icon(&mut app.side_icons, &app.bg, pin), '\u{E8B7}', theme::hex("#FACC15"), &pane::title_of(pin), pin.to_lowercase() == here);
+                        if resp.clicked() { acts.push(Act::Navigate(side, pin.clone())); }
+                        if resp.middle_clicked() { acts.push(Act::NewTab(side, pin.clone(), false)); }
+                        resp.context_menu(|ui| {
+                            if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, pin.clone(), true)); ui.close_menu(); }
+                            if ui.button("Open in the other pane").clicked() { acts.push(Act::Navigate(1 - side, pin.clone())); ui.close_menu(); }
+                            if i > 0 && ui.button("Move up").clicked() { app.s.pins_mut().swap(i, i - 1); ui.close_menu(); }
+                            if ui.button("Unpin").clicked() { app.s.pins_mut().retain(|p| p != pin); ui.close_menu(); }
+                        });
+                    }
                 }
-                if resp.clicked() { acts.push(Act::Navigate(side, root.clone())); }
-                if resp.middle_clicked() { acts.push(Act::NewTab(side, root.clone(), false)); }
-                let (kind, hwnd) = (d.kind, app.hwnd);
-                resp.context_menu(|ui| {
-                    if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, root.clone(), true)); ui.close_menu(); }
-                    if matches!(kind, shell::DriveKind::Removable | shell::DriveKind::CdRom) && ui.button("Eject").clicked() { shell::eject(std::path::Path::new(&root)); ui.close_menu(); }
-                    if ui.button("Properties").clicked() { shell::properties(hwnd, &[std::path::PathBuf::from(&root)]); ui.close_menu(); }
-                });
+                }
+                "favorites" => {
+                if section(ui, &th, &mut app.s, "favorites", "Favorites").0 {
+                    let resp = row(ui, &th, side_icon(&mut app.side_icons, &app.bg, THIS_PC), '\u{E7F8}', theme::hex("#60A5FA"), "This PC", here == THIS_PC.to_lowercase());
+                    if resp.clicked() { acts.push(Act::Navigate(side, THIS_PC.into())); }
+                    for f in app.favorites.iter().filter(|f| !app.s.sidebar_hidden.contains(&f.name)) {
+                        let path = f.path.to_string_lossy().into_owned();
+                        let (glyph, color) = place_glyph(&f.name);
+                        let resp = row(ui, &th, side_icon(&mut app.side_icons, &app.bg, &path), glyph, theme::hex(color), &f.name, path.to_lowercase() == here);
+                        if resp.clicked() { acts.push(Act::Navigate(side, path.clone())); }
+                        if resp.middle_clicked() { acts.push(Act::NewTab(side, path.clone(), false)); }
+                        resp.context_menu(|ui| {
+                            if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, path.clone(), true)); ui.close_menu(); }
+                            if ui.button("Open in the other pane").clicked() { acts.push(Act::Navigate(1 - side, path.clone())); ui.close_menu(); }
+                        });
+                    }
+                    if row(ui, &th, side_icon(&mut app.side_icons, &app.bg, RECYCLE_BIN), '\u{E74D}', th.dim, "Recycle Bin", false).clicked() { app.d.open_bin(&app.bg); }
+                }
+                }
+                "drives" => {
+                if section(ui, &th, &mut app.s, "drives", "Drives").0 {
+                    // File Labs' drive row: "C:  Label        used / total GB", a thin usage bar under it; drives not ready are left out
+                    for d in app.drives.iter().filter(|d| d.ready && d.total > 0) {
+                        let root = d.root.to_string_lossy().into_owned();
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+                        let resp = resp.on_hover_text(format!("{}  ·  {} free", root, fmt_size(d.free as i64)));
+                        let on = here.starts_with(&root.to_lowercase());
+                        if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
+                        let net = d.kind == shell::DriveKind::Network;
+                        let glyph = if net { '\u{E968}' } else { '\u{EDA2}' };
+                        let top = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 4.0), pos2(rect.right() - 8.0, rect.top() + 21.0));
+                        draw_icon(ui, pos2(rect.left() + 18.0, top.center().y), side_icon(&mut app.side_icons, &app.bg, &root), glyph, th.dim);
+                        let gb = |b: u64| group((b as f64 / 1e9).round() as usize);
+                        let used = d.total - d.free;
+                        let tw = text_in(ui, top, Align2::RIGHT_CENTER, &format!(" / {} GB", gb(d.total)), theme::ui_font(12.0), th.dim);
+                        let uw = text_in(ui, Rect::from_min_max(top.min, pos2(top.right() - tw, top.bottom())), Align2::RIGHT_CENTER, &gb(used), theme::ui_font(12.0), th.fg);
+                        let name_r = Rect::from_min_max(top.min, pos2(top.right() - tw - uw - 6.0, top.bottom()));
+                        let lw = text_in(ui, name_r, Align2::LEFT_CENTER, &format!("{}  ", root.trim_end_matches('\\')), theme::semibold(12.0), th.fg);
+                        let label = if net && !d.unc.is_empty() { format!("({})", d.unc) } else { d.label.clone() };
+                        text_in(ui, Rect::from_min_max(pos2(name_r.left() + lw, name_r.top()), name_r.max), Align2::LEFT_CENTER, &label, theme::ui_font(12.0), th.dim);
+                        let part = used as f32 / d.total as f32;
+                        let bar = Rect::from_min_max(pos2(top.left(), top.bottom() + 4.0), pos2(top.right(), top.bottom() + 6.0));
+                        ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x1A));
+                        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
+                        if part > 0.9 { // almost full: a bright red that glows a little
+                            for k in 1..=3 { ui.painter().rect_filled(fill.expand(k as f32 * 1.5), CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xFF, 0x33, 0x47, 40 / k)); }
+                            ui.painter().rect_filled(fill, CornerRadius::ZERO, theme::hex("#FF3347"));
+                        } else { ui.painter().rect_filled(fill, CornerRadius::ZERO, th.accent); }
+                        if resp.clicked() { acts.push(Act::Navigate(side, root.clone())); }
+                        if resp.middle_clicked() { acts.push(Act::NewTab(side, root.clone(), false)); }
+                        if resp.secondary_clicked() { // Windows' own menu for the drive (Properties, Eject, Format, BitLocker…)
+                            let (x, y) = crate::ops::cursor_screen();
+                            shell::context_menu(app.hwnd, &[std::path::PathBuf::from(&root)], x, y);
+                            let bg = app.bg.clone(); std::thread::spawn(move || bg.send(Msg::Drives(shell::drives()))); // a label or eject shows at once
+                        }
+                    }
+                }
+                }
+                _ => if section(ui, &th, &mut app.s, "tree", "Folders").0 { folder_tree(app, ui, &th, side, &here, acts); },
+            });
+            if let Some(from) = card.dnd_hover_payload::<String>() {
+                if *from != *key {
+                    let after = ui.ctx().pointer_hover_pos().is_some_and(|p| p.y > card.rect.center().y);
+                    let y = if after { card.rect.bottom() + 1.0 } else { card.rect.top() - 1.0 };
+                    ui.painter().hline(card.rect.x_range(), y, Stroke::new(2.0_f32, th.accent));
+                }
+            }
+            if let Some(from) = card.dnd_release_payload::<String>() {
+                let after = ui.ctx().pointer_interact_pos().is_some_and(|p| p.y > card.rect.center().y);
+                if *from != *key { moved = Some(((*from).clone(), key.clone(), after)); }
             }
         }
-        });
+        if let Some((from, to, after)) = moved {
+            let o = &mut app.s.sidebar_order;
+            o.retain(|k| *k != from);
+            let at = o.iter().position(|k| *k == to).map_or(o.len(), |i| i + after as usize);
+            o.insert(at, from);
+            app.s.dirty = true;
+        }
     });
 
     // the foot: the pizza button every free app of the studio has, and the windows of the app
     let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - foot + 6.0), vec2(rect.width() - 24.0, 32.0));
     let resp = ui.interact(pizza, Id::new("pizza"), Sense::click()).on_hover_text("Optional. It goes toward code signing and a Steam listing.");
-    ui.painter().rect_filled(pizza, CornerRadius::same(8), th.map(theme::hex(if resp.hovered() { "#EF4444" } else { "#DC2626" })));
-    ui.painter().text(pizza.center(), Align2::CENTER_CENTER, "Buy me a pizza", theme::semibold(12.5), Color32::WHITE);
+    let fill = if resp.is_pointer_button_down_on() { "#BF3030" } else if resp.hovered() { "#E54848" } else { "#D63A3A" }; // File Labs' own reds
+    ui.painter().rect_filled(pizza, CornerRadius::same((5.0 * th.radius) as u8), th.map(theme::hex(fill)));
+    ui.painter().text(pizza.center(), Align2::CENTER_CENTER, "\u{1F355} Buy me a pizza", theme::semibold(12.0), Color32::WHITE);
     if resp.clicked() { shell::open(std::path::Path::new("https://buymeacoffee.com/protagonistlabs")); }
     let busy = app.engine.jobs().iter().any(|j| !j.finished());
-    let items: [(char, &str, u8); 6] = [('\u{E713}', "Settings (Ctrl+,)", 0), ('\u{E897}', "Help (F1)", 1), ('\u{E734}', "What's new", 2), ('\u{E8AB}', "Transfers", 3), ('\u{E7B8}', "Drop bin", 4), ('\u{E8A0}', "Hide or show the cards", 5)];
-    let mut x = rect.left() + 12.0;
-    for (glyph, tip, which) in items {
+    let items: [(char, &str, u8); 6] = [('\u{E713}', "Settings (Ctrl+,)", 0), ('\u{E897}', "Help (F1)", 1), ('\u{E789}', "What's new", 2), ('\u{E8AB}', "Transfers", 3), ('\u{E7B8}', "Drop bin", 4), ('\u{E8A0}', "Hide or show the cards", 5)];
+    // the drop bin first, on the left; the others to the right, Settings last
+    let order = [4u8, 5, 3, 2, 1, 0];
+    for (k, which) in order.into_iter().enumerate() {
+        let (glyph, tip, _) = items.into_iter().find(|i| i.2 == which).unwrap();
+        let x = if k == 0 { rect.left() + 12.0 } else { rect.right() - 12.0 - (order.len() - k) as f32 * 34.0 + 4.0 };
         let br = Rect::from_min_size(pos2(x, rect.bottom() - 38.0), vec2(30.0, 28.0));
         let color = if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.side_ink.unwrap_or(th.dim) };
         if glyph_btn(ui, br, ("foot", which), glyph, 14.0, color, &th, tip).clicked() {
             match which { 0 => app.d.settings = !app.d.settings, 1 => app.d.help = !app.d.help, 2 => app.d.whats_new = !app.d.whats_new, 3 => app.d.transfers = !app.d.transfers, 4 => app.d.dropbin = !app.d.dropbin,
                 _ => { app.s.stats = if app.s.stats > 0 { 0 } else { 2 }; app.s.dirty = true; } }
         }
-        x += 34.0;
     }
 }
 
-// ---- the three cards under the panes ----
+// ---- the three cards under the panes (File Labs' StatCard: icon, small label, big figure, small line, bar) ----
 
-fn card(ui: &Ui, rect: Rect, th: &Theme, title: &str) -> Rect {
-    ui.painter().rect_filled(rect, CornerRadius::same(th.radius as u8), th.tile());
-    if th.bevel { bevel(ui.painter(), rect, false); } else { ui.painter().rect_stroke(rect, CornerRadius::same(th.radius as u8), Stroke::new(1.0_f32, th.veil(26)), StrokeKind::Inside); }
-    text_in(ui, Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 8.0), vec2(rect.width() - 28.0, 16.0)), Align2::LEFT_CENTER, title, theme::semibold(11.0), th.dim);
-    Rect::from_min_max(pos2(rect.left() + 14.0, rect.top() + 28.0), pos2(rect.right() - 14.0, rect.bottom() - 8.0))
+/// How tall the cards row is: full (2) or compact (1, the label and the figure only).
+fn cards_h(stats: i32) -> f32 { if stats == 1 { 50.0 } else { 86.0 } }
+
+fn card(ui: &Ui, rect: Rect, th: &Theme, icon: Option<(char, Color32)>) -> Rect {
+    let r = th.radius.min(10.0) as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(r), th.veil(8));
+    if th.bevel { edge98(ui.painter(), rect); } else { ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0_f32, th.edge.unwrap_or(th.veil(0x14))), StrokeKind::Inside); }
+    let mut inner = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 9.0), pos2(rect.right() - 14.0, rect.bottom() - 9.0));
+    if let Some((glyph, color)) = icon {
+        ui.painter().text(pos2(inner.left() + 9.0, inner.center().y), Align2::CENTER_CENTER, glyph, theme::icons(18.0), color);
+        inner.min.x += 30.0;
+    }
+    inner
+}
+
+/// A thin bar across the card: a track and its fill.
+fn thin_bar(ui: &Ui, r: Rect, th: &Theme, part: f32, color: Color32) {
+    ui.painter().rect_filled(r, CornerRadius::same(2), th.veil(0x12));
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * part.clamp(0.0, 1.0), r.height())), CornerRadius::same(2), color);
+}
+
+/// "5 min ago", "3 h ago", "yesterday", "12 days ago", then the date, as File Labs says it.
+fn ago(ft: i64, now: i64) -> String {
+    let min = (now - ft).max(0) / 600_000_000;
+    match min {
+        0 => "just now".into(),
+        m if m < 60 => format!("{m} min ago"),
+        m if m < 60 * 24 => format!("{} h ago", m / 60),
+        m if m < 60 * 48 => "yesterday".into(),
+        m if m < 60 * 24 * 60 => format!("{} days ago", m / 60 / 24),
+        _ => crate::entry::local(ft).format("%-d %b %Y").to_string(),
+    }
 }
 
 fn cards(app: &App, ui: &mut Ui, rect: Rect) {
     let th = &app.th;
     let p = &app.panes[app.active];
-    let w = (rect.width() - 16.0) / 3.0;
-    let at = |i: usize| Rect::from_min_size(pos2(rect.left() + i as f32 * (w + 8.0), rect.top()), vec2(w, rect.height()));
-    let line = |ui: &Ui, r: Rect, y: f32, text: &str, big: bool| { text_in(ui, Rect::from_min_size(pos2(r.left(), r.top() + y), vec2(r.width(), if big { 24.0 } else { 16.0 })), Align2::LEFT_CENTER, text, if big { theme::semibold(17.0) } else { theme::ui_font(11.5) }, if big { th.fg } else { th.dim }); };
+    let full = app.s.stats != 1;
+    let w = (rect.width() - 20.0) / 3.0;
+    let at = |i: usize| Rect::from_min_size(pos2(rect.left() + i as f32 * (w + 10.0), rect.top()), vec2(w, rect.height()));
+    let sub = |ui: &Ui, r: Rect, text: &str, color: Color32| text_in(ui, r, Align2::LEFT_CENTER, text, theme::ui_font(11.0), color);
+    // the lines' heights: label 15, figure 27, line 15, bar 4 after 5
+    let rows = |r: Rect| {
+        let h = if full { 15.0 + 27.0 + 15.0 + 9.0 } else { 15.0 + 27.0 };
+        let top = r.center().y - h / 2.0;
+        (Rect::from_min_size(pos2(r.left(), top), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 15.0), vec2(r.width(), 27.0)),
+         Rect::from_min_size(pos2(r.left(), top + 42.0), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 62.0), vec2(r.width(), 4.0)))
+    };
 
     // the drive the folder is on
     let d = &p.drive;
-    let r = card(ui, at(0), th, &if d.total == 0 { "Drive".to_string() } else { format!("{} ({})", if d.label.is_empty() { "Local Disk" } else { &d.label }, d.root.trim_end_matches('\\')) });
     if d.total > 0 {
-        line(ui, r, 0.0, &format!("{} free", fmt_size(d.free as i64)), true);
-        let bar = Rect::from_min_size(pos2(r.left(), r.top() + 32.0), vec2(r.width(), 6.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(3), th.veil(26));
-        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * (1.0 - d.free as f32 / d.total as f32), 6.0)), CornerRadius::same(3), th.accent);
-        line(ui, r, 44.0, &format!("{} used of {}  ·  {}", fmt_size((d.total - d.free) as i64), fmt_size(d.total as i64), d.fs), false);
+        let used = (d.total - d.free) as f32 / d.total as f32;
+        let colour = if used > 0.9 { theme::hex("#FF3347") } else { th.accent };
+        let r = card(ui, at(0), th, full.then_some(('\u{EDA2}', colour)));
+        let (l1, l2, _, bar) = rows(r);
+        let pct = format!("{:.0}% full", used * 100.0);
+        let pw = text_in(ui, l1, Align2::RIGHT_CENTER, &pct, theme::ui_font(11.0), if used > 0.9 { colour } else { th.dim });
+        let name = format!("{}{}", d.root.trim_end_matches('\\'), if d.label.is_empty() { String::new() } else { format!("  {}", d.label) });
+        let nw = text_in(ui, Rect::from_min_max(l1.min, pos2(l1.right() - pw - 8.0, l1.bottom())), Align2::LEFT_CENTER, &name, theme::semibold(11.0), th.fg);
+        sub(ui, Rect::from_min_max(pos2(l1.left() + nw, l1.top()), pos2(l1.right() - pw - 8.0, l1.bottom())), &format!("  ·  {}", d.fs), th.dim);
+        let fw = text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(d.free as i64), theme::semibold(20.0), th.fg);
+        sub(ui, Rect::from_min_max(pos2(l2.left() + fw, l2.top() + 3.0), l2.max), &format!("  free   ·   {} of {} used", fmt_size((d.total - d.free) as i64), fmt_size(d.total as i64)), th.dim);
+        if full { thin_bar(ui, bar, th, used, colour); }
     }
 
-    // this folder: how much, how many, and what kinds of files
-    let r = card(ui, at(1), th, "This folder");
+    // this folder: how much, how many, and what it is made of
+    let r = card(ui, at(1), th, full.then_some(('\u{E8B7}', theme::hex("#60A5FA"))));
+    let (l1, l2, l3, bar) = rows(r);
     let st = &p.stats;
     let folders: i64 = p.listing.entries.iter().filter(|e| e.is_dir).map(|e| e.size().max(0)).sum();
-    line(ui, r, 0.0, &fmt_size(st.file_bytes + folders), true);
-    line(ui, r, 26.0, &format!("{} folders, {} files", group(st.dirs), group(st.files)), false);
-    if st.file_bytes > 0 {
-        let bar = Rect::from_min_size(pos2(r.left(), r.top() + 46.0), vec2(r.width(), 6.0));
+    sub(ui, l1, "This folder", th.dim);
+    text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(st.file_bytes + folders), theme::semibold(20.0), th.fg);
+    if full {
+        let plural = |n: usize, w: &str| format!("{} {w}{}", group(n), if n == 1 { "" } else { "s" });
+        sub(ui, l3, &format!("{} · {}", plural(st.dirs, "folder"), plural(st.files, "file")), th.dim);
+        ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x12));
+        let total: i64 = st.kinds.iter().map(|k| k.2).sum();
+        let shown: Vec<_> = st.kinds.iter().filter(|k| k.2 * 100 >= total).collect(); // slivers under 1% would be noise
+        let sum: i64 = shown.iter().map(|k| k.2).sum();
         let mut x = bar.left();
-        for (_, color, bytes) in &st.kinds {
-            let w = bar.width() * (*bytes as f32 / st.file_bytes as f32);
-            ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w.max(1.0), 6.0)), CornerRadius::ZERO, *color);
+        for (_, color, bytes) in &shown {
+            let w = bar.width() * (*bytes as f32 / sum.max(1) as f32);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2((w - 1.0).max(1.0), bar.height())), CornerRadius::ZERO, *color);
             x += w;
         }
-        let mut x = r.left();
-        for (name, color, bytes) in st.kinds.iter().take(4) {
-            ui.painter().circle_filled(pos2(x + 4.0, r.top() + 64.0), 3.5, *color);
-            x += 12.0 + text_in(ui, Rect::from_min_max(pos2(x + 12.0, r.top() + 56.0), pos2(r.right(), r.top() + 72.0)), Align2::LEFT_CENTER, &format!("{name} {}", fmt_size(*bytes)), theme::ui_font(10.5), th.dim) + 12.0;
-            if x > r.right() - 40.0 { break; }
+        if total > 0 && ui.rect_contains_pointer(bar.expand2(vec2(0.0, 4.0))) {
+            let tip = st.kinds.iter().map(|(n, _, b)| format!("{n}   {:.0}%   {}", 100.0 * *b as f64 / total as f64, fmt_size(*b))).collect::<Vec<_>>().join("\n");
+            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), Id::new("kinds"), |ui| { ui.label(tip); });
         }
     }
 
-    // the selection
-    let r = card(ui, at(2), th, "Selected");
-    match p.sel_count {
-        0 => line(ui, r, 0.0, "Nothing selected", false),
-        1 => if let Some(e) = p.selected().first().map(|&i| p.entry(i)) {
-            line(ui, r, 0.0, &e.name, true);
-            line(ui, r, 26.0, &format!("{}{}", shell::type_name(&e.name, e.is_dir), if e.size() >= 0 { format!("  ·  {}", fmt_size(e.size())) } else { String::new() }), false);
-            if e.modified() != 0 { line(ui, r, 44.0, &format!("Modified {}", full_date(e.modified())), false); }
-        },
-        n => { line(ui, r, 0.0, &format!("{} items", group(n)), true); line(ui, r, 26.0, &fmt_size(p.sel_bytes), false); }
-    }
+    // the selection, or the folder's latest change when nothing is selected
+    let sel = p.selected();
+    let (glyph, title, value, line) = if !sel.is_empty() {
+        let bytes: i64 = sel.iter().map(|&i| p.entry(i).size().max(0)).sum();
+        let measuring = sel.iter().any(|&i| p.entry(i).size() == -1);
+        let folder = st.file_bytes + folders;
+        ('\u{E8B3}', if sel.len() == 1 { "Selected".to_string() } else { format!("{} selected", group(sel.len())) },
+         if measuring { if sel.len() == 1 { "measuring…".to_string() } else { format!("{}+", fmt_size(bytes)) } } else { fmt_size(bytes) },
+         if sel.len() == 1 { p.entry(sel[0]).name.to_string() } else if folder > 0 { format!("{:.1}% of this folder", 100.0 * bytes as f64 / folder as f64).replace(".0%", "%") } else { String::new() })
+    } else {
+        let newest = st.newest.and_then(|i| p.listing.entries.get(i as usize)); // the stats may still be of the listing before
+        ('\u{E823}', "Latest change".to_string(), newest.map_or("—".to_string(), |e| ago(e.modified(), crate::entry::now_filetime())), newest.map(|e| e.name.to_string()).unwrap_or_default())
+    };
+    let r = card(ui, at(2), th, full.then_some((glyph, th.dim)));
+    let (l1, l2, l3, _) = rows(r);
+    sub(ui, l1, &title, th.dim);
+    text_in(ui, l2, Align2::LEFT_CENTER, &value, theme::semibold(20.0), th.fg);
+    if full { sub(ui, l3, &line, th.dim); }
 }
 
 // ---- the bar of keys ----
@@ -338,16 +526,19 @@ fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let status = if app.status.is_empty() { app.panes[side].dir().replace(THIS_PC, "This PC") } else { app.status.clone() };
     let mut x = rect.left() + 4.0;
     for (i, (key, label, cmd)) in hints.into_iter().enumerate() {
-        let font = theme::ui_font(11.5);
-        let kw = if key.is_empty() { 0.0 } else { ui.fonts(|f| f.layout_no_wrap(key.to_string(), theme::semibold(11.0), th.fg).size().x) + 5.0 };
+        let font = theme::ui_font(11.0);
+        let kw = if key.is_empty() { ui.fonts(|f| f.layout_no_wrap('\u{E8AB}'.to_string(), theme::icons(11.0), th.fg).size().x) + 5.0 }
+            else { ui.fonts(|f| f.layout_no_wrap(key.to_string(), font.clone(), th.fg).size().x) + 4.0 };
         let lw = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), th.fg).size().x);
         let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(kw + lw + 12.0, rect.height() - 8.0));
         if r.right() > rect.right() - 60.0 { break; }
         let resp = ui.interact(r, Id::new(("hint", i)), Sense::click());
         if resp.hovered() { ui.painter().rect_filled(r, CornerRadius::same(4), th.veil(20)); }
-        if !key.is_empty() { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, key, theme::semibold(11.0), th.fg); }
+        if key.is_empty() { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, '\u{E8AB}', theme::icons(11.0), th.accent); }
+        else { ui.painter().text(pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, key, font.clone(), th.dim); }
         let busy = label == "Transfers" && app.engine.jobs().iter().any(|j| !j.finished());
-        ui.painter().text(pos2(r.left() + 6.0 + kw, r.center().y), Align2::LEFT_CENTER, label, font, if busy { th.accent } else { th.dim });
+        if busy { ui.painter().rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0_f32, th.accent), StrokeKind::Inside); } // the lamp: a copy is running
+        ui.painter().text(pos2(r.left() + 6.0 + kw, r.center().y), Align2::LEFT_CENTER, label, font, th.fg);
         if resp.clicked() {
             match (cmd, label) {
                 (Some(c), _) => acts.push(Act::Cmd(side, c)),
@@ -368,6 +559,16 @@ pub fn buttons_width(th: &Theme) -> f32 {
 }
 
 /// Windows 98's raised edge: light grey and black outside, white and dark grey inside (sunken: the other way round).
+/// Windows 98's one-pixel edge on panes and cards: white above and left, grey below and right.
+pub fn edge98(p: &egui::Painter, r: Rect) {
+    let r = r.shrink(0.5);
+    let (l, d) = (Stroke::new(1.0_f32, Color32::WHITE), Stroke::new(1.0_f32, theme::hex("#808080")));
+    p.line_segment([r.left_bottom(), r.left_top()], l);
+    p.line_segment([r.left_top(), r.right_top()], l);
+    p.line_segment([r.right_top(), r.right_bottom()], d);
+    p.line_segment([r.right_bottom(), r.left_bottom()], d);
+}
+
 pub fn bevel(p: &egui::Painter, r: Rect, sunken: bool) {
     let (lo, hi) = if sunken { (["#808080", "#000000"], ["#FFFFFF", "#DFDFDF"]) } else { (["#DFDFDF", "#FFFFFF"], ["#000000", "#808080"]) };
     for (i, (light, dark)) in lo.iter().zip(hi.iter()).enumerate() {

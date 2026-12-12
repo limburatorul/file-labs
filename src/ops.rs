@@ -162,7 +162,8 @@ impl App {
                 if pins.iter().any(|x| x.eq_ignore_ascii_case(&dir)) { pins.retain(|x| !x.eq_ignore_ascii_case(&dir)); self.say("Unpinned"); } else { pins.push(dir); self.say("Pinned to Quick access"); }
             },
             Cmd::ToDropBin => {
-                for path in paths { let s = path.to_string_lossy().into_owned(); if !self.dropbin.contains(&s) { self.dropbin.push(s); } }
+                let mut have: std::collections::HashSet<String> = self.dropbin.iter().cloned().collect(); // a set: 100,000 files went in one by one against the whole list
+                for path in paths { let s = path.to_string_lossy().into_owned(); if have.insert(s.clone()) { self.dropbin.push(s); } }
                 self.d.dropbin = true;
             }
             Cmd::ComparePanes => self.compare_panes(),

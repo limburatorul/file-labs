@@ -219,7 +219,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         window("Drop bin").open(&mut open).default_width(420.0).show(ctx, |ui| {
             if app.dropbin.is_empty() { ui.label(dim("Ctrl+B adds the selected files. Collect from several folders, then copy or move them all here.", &th)); }
             let mut remove = None;
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| for (i, path) in app.dropbin.iter().enumerate() {
+            let h = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical().max_height(300.0).show_rows(ui, h, app.dropbin.len(), |ui, range| for i in range { // only the rows in view
+                let path = &app.dropbin[i];
                 ui.horizontal(|ui| { if ui.small_button("×").clicked() { remove = Some(i); } ui.label(name_of(path)).on_hover_text(path); });
             });
             if let Some(i) = remove { app.dropbin.remove(i); }
@@ -275,11 +277,21 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 ui.checkbox(&mut s.item_tips, "Tooltips on files");
                 let mut cards = s.stats > 0;
                 if ui.checkbox(&mut cards, "The three cards under the panes").changed() { s.stats = if cards { 2 } else { 0 }; }
+                let mut compact = s.stats == 1;
+                if s.stats > 0 && ui.checkbox(&mut compact, "Compact: the figures only, one line each").changed() { s.stats = if compact { 1 } else { 2 }; }
                 ui.separator();
                 ui.label(RichText::new("Panes").font(theme::semibold(12.5)));
                 ui.checkbox(&mut s.single_pane, "One pane (Ctrl+P)");
                 ui.checkbox(&mut s.preview, "Preview pane (Alt+P)");
                 ui.checkbox(&mut s.close_empty_pane, "Closing the right pane's last tab leaves one pane");
+                ui.label(RichText::new("Sidebar: what it shows").font(theme::ui_font(12.0)));
+                ui.horizontal_wrapped(|ui| { // the sections, then the places in Favorites
+                    let parts = [("quick", "Quick access"), ("favorites", "Favorites"), ("drives", "Drives"), ("tree", "Folders")].map(|(k, t)| (k.to_string(), t.to_string()));
+                    for (key, title) in parts.into_iter().chain(app.favorites.iter().map(|f| (f.name.clone(), f.name.clone()))) {
+                        let mut on = !s.sidebar_hidden.contains(&key);
+                        if ui.checkbox(&mut on, title).changed() { if on { s.sidebar_hidden.remove(&key); } else { s.sidebar_hidden.insert(key); } }
+                    }
+                });
                 ui.separator();
                 ui.label(RichText::new("Files").font(theme::semibold(12.5)));
                 ui.checkbox(&mut s.show_hidden, "Show hidden files (Ctrl+H)");

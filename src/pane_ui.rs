@@ -93,8 +93,8 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         }
     }
     ui.painter().rect_filled(rect, r, th.card(cx.active));
-    if cx.active || !th.bevel { ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if cx.active { th.accent_a(0xA6) } else { th.veil(15) }), StrokeKind::Inside); }
-    else { crate::chrome::bevel(ui.painter(), rect, false); }
+    if cx.active || !th.bevel { ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if cx.active { th.accent_a(0xA6) } else { th.edge.unwrap_or(th.veil(15)) }), StrokeKind::Inside); }
+    else { crate::chrome::edge98(ui.painter(), rect); }
     if !cx.active && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) { cx.acts.push(Act::Activate(p.side)); }
 
     if let Some(([a, b], across)) = th.strip { // the tab strip's own ground, under the card's rounded top
@@ -314,12 +314,13 @@ fn strip(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
 pub struct Cols { pub rect: Rect, pub x: [f32; 6] } // Name, Version, Type, Size, Modified, end
 pub const COL_NAMES: [&str; 5] = ["Name", "Version", "Type", "Size", "Modified"];
 const COL_KEYS: [SortKey; 5] = [SortKey::Name, SortKey::Version, SortKey::Type, SortKey::Size, SortKey::Modified];
-const COL_DEFAULT: [f32; 5] = [0.0, 62.0, 46.0, 76.0, 172.0];
+const COL_DEFAULT: [f32; 5] = [0.0, 80.0, 50.0, 80.0, 170.0]; // File Labs' own
 
 fn columns(rect: Rect, s: &Settings) -> Cols {
     let w: Vec<f32> = (1..5).map(|i| s.column_widths.get(COL_NAMES[i]).copied().unwrap_or(COL_DEFAULT[i])).collect();
     let others: f32 = w.iter().sum();
-    let name = s.column_widths.get("Name").copied().unwrap_or((rect.width() - others).max(120.0));
+    // Name takes what is left, less a strip kept right of the last column to click on (File Labs' FitName: scrollbar 14, padding 14, gutter 110)
+    let name = s.column_widths.get("Name").copied().unwrap_or((rect.width() - others - 14.0 - 14.0 - 110.0 + 26.0).max(120.0));
     let mut x = [0.0; 6];
     x[0] = rect.left();
     x[1] = x[0] + name;
@@ -422,6 +423,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let clip_ui = ui.clip_rect();
     ui.set_clip_rect(rect.intersect(clip_ui));
     let on_accent = th.on_accent();
+    let lit = Theme { dim: th.fg, ..th.clone() }; // a selected row's quieter columns come up to the text colour
     for pos in first..last {
         let idx = p.rows()[pos];
         let cell = grid.rect(origin, pos);
@@ -442,7 +444,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             }
         }
         match p.view {
-            ViewMode::Details => details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() { &on_accent } else { th }),
+            ViewMode::Details => details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() { &on_accent } else if selected { &lit } else { th }),
             ViewMode::List => { icon_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
                 if !renaming { text_in(ui, Rect::from_min_max(pos2(cell.left() + 30.0, cell.top()), pos2(cell.right() - 6.0, cell.bottom())), Align2::LEFT_CENTER, &e.name, theme::ui_font(12.5), th.fg); } }
             v => {
@@ -494,8 +496,12 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         ui.painter().rect_filled(thumb, CornerRadius::same(3), th.veil(if grip.hovered() || grip.dragged() { 90 } else { 46 }));
     }
 
+    if p.view == ViewMode::Details { // File Labs' line where Name ends: right of it a press starts a selection rectangle
+        let x = cols.x[1];
+        if x > rect.left() && x < rect.right() { ui.painter().vline(x.round() + 0.5, rect.y_range(), Stroke::new(1.0_f32, th.veil(0x18))); }
+    }
     if n == 0 {
-        let msg = if p.loading && !p.listed { "" } else if p.search.as_ref().is_some_and(|q| q.searching) { "Searching…" } else if p.shown.is_some() || p.search.is_some() { "Nothing matches" } else if p.loading { "" } else { "This folder is empty" };
+        let msg = if p.loading && !p.listed { "" } else if p.search.as_ref().is_some_and(|q| q.searching) { "Searching…" } else if p.shown.is_some() || p.search.is_some() { "Nothing matches" } else { "" }; // an empty folder says so in the footer
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, theme::ui_font(13.0), th.faint);
     }
 
@@ -653,8 +659,14 @@ fn footer(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let text = if let Some(q) = &p.search {
         format!("{} found{}", group(p.rows().len()), if q.searching { " · searching…" } else if q.paused { " · paused: Enter in the filter box carries on" } else { "" })
     } else if p.shown.is_some() { format!("{} of {} match “{}”", group(p.rows().len()), group(total), p.filter.trim()) }
-    else if p.sel_count > 0 { format!("{} selected  ·  {}", group(p.sel_count), fmt_size(p.sel_bytes)) }
-    else { format!("{} items", group(total)) };
+    else if p.sel_count > 0 { // summed each frame: a folder's size arrives after it was selected
+        let bytes: i64 = p.rows().iter().filter(|&&i| p.sel.get(i as usize) == Some(&true)).filter_map(|&i| p.listing.entries.get(i as usize)).map(|e| e.size().max(0)).sum(); // for a frame after a search the rows can be of the listing before
+        format!("{} selected  ·  {}", group(p.sel_count), fmt_size(bytes)) }
+    else { // File Labs' line: folders, files, how much, and what is still being measured
+        let folders = p.listing.entries.iter().filter(|e| e.is_dir).count();
+        let bytes: i64 = p.listing.entries.iter().map(|e| e.size().max(0)).sum();
+        let left = p.listing.entries.iter().filter(|e| e.is_dir && e.size() == -1).count();
+        format!("{} folders  ·  {} files  ·  {}{}", group(folders), group(total - folders), fmt_size(bytes), if left > 0 { format!("  ·  measuring {left} folders") } else { String::new() }) };
     text_in(ui, Rect::from_min_max(pos2(rect.left() + 6.0, rect.top()), pos2(rect.right() - 200.0, rect.bottom())), Align2::LEFT_CENTER, &text, theme::ui_font(11.5), th.dim);
 
     let sort_w = 28.0 + ui.fonts(|f| f.layout_no_wrap(p.sort.key.label().to_string(), theme::ui_font(11.5), th.fg).size().x);

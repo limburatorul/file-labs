@@ -25,7 +25,9 @@ pub struct Theme {
     pub dark_strip: bool,  // that ground is dark: what sits on it is drawn light
     pub buttons: &'static str, // the window buttons as that system's: "98", "xp", "lights" (the Mac's), "" Windows 11's
     pub bevel: bool,       // grey edges drawn raised, light above and left, dark below and right (Windows 98)
-    pub side_card: Option<Color32>, // the sidebar sections' own ground (XP's task pane boxes)
+    pub edge: Option<Color32>, // the edges of panes and cards in the theme's own colour (XP's blue-grey, Leopard's grey)
+    pub vivid: f32,        // the light themes tone strong colours down by this, as File Labs does
+    pub side_card: Option<Color32>, // the sidebar sections' own ground (XP's task pane boxes); transparent: no card, None: the faint one
     pub side_ink: Option<Color32>,  // what sits straight on a coloured sidebar, outside its sections (XP's white on blue)
     pub side_caps: bool,   // the sidebar's section titles in bold capitals (Finder's FAVORITES)
     pub font: Option<(&'static str, Option<&'static str>)>, // the theme's own font files in Windows\Fonts: regular, bold
@@ -61,7 +63,11 @@ impl Theme {
     }
     /// A colour as this theme shows it: the terminals turn it into their one colour at its own brightness (as File Labs does the pizza button).
     pub fn map(&self, c: Color32) -> Color32 {
-        if !self.mono { return c; }
+        if !self.mono {
+            let (max, min) = (c.r().max(c.g()).max(c.b()) as f32 / 255.0, c.r().min(c.g()).min(c.b()) as f32 / 255.0);
+            if self.light && max > 0.4 && (max - min) / max > 0.3 { let v = |x: u8| (x as f32 * self.vivid) as u8; return Color32::from_rgb(v(c.r()), v(c.g()), v(c.b())); }
+            return c;
+        }
         let k = ((0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0 * 1.1).min(1.0);
         let mix = |g: u8, m: u8| (g as f32 + (m as f32 - g as f32) * k) as u8;
         Color32::from_rgb(mix(self.window.r(), self.accent.r()), mix(self.window.g(), self.accent.g()), mix(self.window.b(), self.accent.b()))
@@ -73,7 +79,7 @@ impl Theme {
 fn t(id: &'static str, name: &'static str, light: bool, window: &str, sidebar: &str, pane: &str, field: &str, popup: &str,
      fg: &str, dim: &str, faint: &str, accent: &str, radius: f32, mono: bool) -> Theme {
     Theme { id, name, light, window: hex(window), sidebar: hex(sidebar), pane: hex(pane), field: hex(field), popup: hex(popup),
-        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false, buttons: "", bevel: false, side_card: None, side_ink: None, side_caps: false, font: None }
+        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false, buttons: "", bevel: false, edge: None, vivid: 1.0, side_card: None, side_ink: None, side_caps: false, font: None }
 }
 
 pub fn all() -> Vec<Theme> {
@@ -90,14 +96,14 @@ pub fn all() -> Vec<Theme> {
     let rgba = |c: &str, a: u8| over(hex(c), a);
     for t in &mut all {
         match t.id {
-            "default" => { t.solid = false; t.window = rgba("#0A0D13", 0xB3); t.side = [Color32::from_black_alpha(0x40); 2]; }
+            "default" => { t.side_card = Some(Color32::TRANSPARENT); t.solid = false; t.window = rgba("#0A0D13", 0xB3); t.side = [Color32::from_black_alpha(0x40); 2]; }
             "win98" => { t.side = [Color32::from_black_alpha(0x16); 2]; t.strip = Some(([hex("#000080"), hex("#1084D0")], true)); t.dark_strip = true;
-                t.buttons = "98"; t.bevel = true; t.font = Some(("micross.ttf", None)); }
+                t.buttons = "98"; t.bevel = true; t.vivid = 0.7; t.font = Some(("micross.ttf", None)); }
             "xp" => { t.side = [hex("#7BA2E7"), hex("#6375D6")]; t.strip = Some(([hex("#0054E3"), hex("#0A49C6")], false)); t.dark_strip = true;
-                t.buttons = "xp"; t.side_card = Some(rgba("#D6DFF7", 0xF2)); t.side_ink = Some(Color32::WHITE); t.font = Some(("tahoma.ttf", Some("tahomabd.ttf"))); }
-            "leopard" => { t.side = [hex("#E2E7ED"), hex("#D3DAE2")]; t.strip = Some(([hex("#EBEBEB"), hex("#D2D2D2")], false));
-                t.buttons = "lights"; t.side_caps = true; t.font = Some(("l_10646.ttf", None)); }
-            "macos27" => { t.solid = false; t.window = rgba("#F5F5F7", 0xB3); t.field = rgba("#FFFFFF", 0xE6); t.side = [over(Color32::WHITE, 0x4D); 2];
+                t.buttons = "xp"; t.vivid = 0.75; t.edge = Some(hex("#7F9DB9")); t.side_card = Some(rgba("#D6DFF7", 0xF2)); t.side_ink = Some(Color32::WHITE); t.font = Some(("tahoma.ttf", Some("tahomabd.ttf"))); }
+            "leopard" => { t.side_card = Some(Color32::TRANSPARENT); t.side = [hex("#E2E7ED"), hex("#D3DAE2")]; t.strip = Some(([hex("#EBEBEB"), hex("#D2D2D2")], false));
+                t.buttons = "lights"; t.vivid = 0.75; t.edge = Some(hex("#A5A5A5")); t.side_caps = true; t.font = Some(("l_10646.ttf", None)); }
+            "macos27" => { t.side_card = Some(Color32::TRANSPARENT); t.vivid = 0.8; t.solid = false; t.window = rgba("#F5F5F7", 0xB3); t.field = rgba("#FFFFFF", 0xE6); t.side = [over(Color32::WHITE, 0x4D); 2];
                 t.strip = Some(([rgba("#DEDEE3", 0xE0); 2], false)); }
             _ => t.ink = t.fg, // the terminals: every veil is the one colour, fainter
         }
@@ -126,7 +132,7 @@ pub fn install_fonts(ctx: &egui::Context, th: &Theme, extra: bool) {
     let text = if mono && add(&mut fonts, "text", "CascadiaMono.ttf") { true }
         else if own.is_some_and(|(f, _)| add(&mut fonts, "text", f)) { true } else { add(&mut fonts, "text", "segoeui.ttf") };
     // bold: the theme's own, or its regular face (Segoe's semibold beside Tahoma or Lucida would look borrowed)
-    let bold = match own { Some((_, Some(b))) => add(&mut fonts, "bold", b), Some((f, None)) if !mono => add(&mut fonts, "bold", f), _ => false } || add(&mut fonts, "bold", "seguisb.ttf");
+    let bold = match own { Some((_, Some(b))) => add(&mut fonts, "bold", b), Some((f, None)) if !mono => add(&mut fonts, "bold", f), _ => false } || mono && add(&mut fonts, "bold", "CascadiaMono.ttf") || add(&mut fonts, "bold", "seguisb.ttf"); // the terminals stay fixed-width in bold too
     let icon = add(&mut fonts, "icons", "SegoeIcons.ttf") || add(&mut fonts, "icons", "segmdl2.ttf");
     let symbols = add(&mut fonts, "symbols", "seguisym.ttf");
     // the big fallbacks (CJK and friends) only after the first frame: they are tens of megabytes to read

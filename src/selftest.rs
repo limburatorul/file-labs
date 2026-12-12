@@ -129,7 +129,7 @@ impl Script {
                     let px = |p: Pos2| format!("{:.0},{:.0}", (origin.x + p.x) * ppp, (origin.y + p.y) * ppp);
                     let r = app.pane_rects[side];
                     let rows: Vec<String> = (0..14).map(|n| px(crate::pane_ui::row_center(&app.panes[side], r, &app.s, n))).collect();
-                    let _ = writeln!(self.log, "where {} rows {} | pane {} {} | col3 {} | win {} {}", w[1], rows.join(" "), px(r.min), px(r.max), px(crate::pane_ui::column_center(r, &app.s, 3)), px(pos2(0.0, 0.0)), px(ctx.screen_rect().max));
+                    let _ = writeln!(self.log, "where {} rows {} | pane {} {} | col3 {} | win {} {} | ppp {}", w[1], rows.join(" "), px(r.min), px(r.max), px(crate::pane_ui::column_center(r, &app.s, 3)), px(pos2(0.0, 0.0)), px(ctx.screen_rect().max), ppp);
                 }
                 "nav" => { let path = line.splitn(3, ' ').nth(2).unwrap_or("").to_string(); app.active = side; app.panes[side].navigate(&path, None, true, &mut app.s, &app.bg); }
                 "cmd" => match CMDS.iter().find(|c| format!("{c:?}") == w[1]) {

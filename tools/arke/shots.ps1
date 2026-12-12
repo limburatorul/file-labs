@@ -1,7 +1,7 @@
 # Real screen pictures of File Labs (WPF) and the Rust build in each theme: the window comes to the front for 3 s
 # (acrylic is drawn only on an active window), is pictured from the screen (so the backdrop shows), then stopped.  shots.ps1 -Apps wpf,rust -Themes default,xp
 param([string[]]$Apps = @('wpf', 'rust'), [string[]]$Themes = @('default', 'win98', 'xp', 'leopard', 'macos27', 'amber', 'phosphor'), [string]$Build = 'release')
-$S = Split-Path $PSScriptRoot -Parent
+$S = 'C:\Users\tucub\AppData\Local\Temp\claude\87a9726ac351e8b6\da54847a-49fe-42b4-9660-05700f2db299\scratchpad'
 Add-Type -Path (Join-Path $S 'arke\watch.cs') -ReferencedAssemblies System.Drawing
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

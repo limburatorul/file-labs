@@ -120,9 +120,10 @@ pub fn mount_image(path: &Path) -> bool {
 
 pub struct Drive {
     pub root: PathBuf,
-    /// The volume label; a network drive with none shows its share as "(\\server\share)", the rest
-    /// "Local Disk", "Removable disk", "DVD drive", "Network drive".
+    /// The volume label, empty when there is none.
     pub label: String,
+    /// A network drive's share, "\\server\share"; empty for the rest.
+    pub unc: String,
     pub kind: DriveKind,
     pub total: u64,
     pub free: u64,
@@ -178,24 +179,16 @@ pub fn drives() -> Vec<Drive> {
                     label = utf16(&name);
                 }
             }
-            if kind == DriveKind::Network && label.is_empty() {
+            let mut unc = String::new();
+            if kind == DriveKind::Network {
                 let local = wide(&root[..2]);
                 let mut remote = [0u16; 512];
                 let mut len = remote.len() as u32;
                 if unsafe { WNetGetConnectionW(PCWSTR(local.as_ptr()), Some(PWSTR(remote.as_mut_ptr())), &mut len) }.0 == 0 {
-                    label = format!("({})", utf16(&remote));
+                    unc = utf16(&remote);
                 }
             }
-            if label.is_empty() {
-                label = match kind {
-                    DriveKind::Network => "Network drive",
-                    DriveKind::Removable => "Removable disk",
-                    DriveKind::CdRom => "DVD drive",
-                    _ => "Local Disk",
-                }
-                .into();
-            }
-            Drive { root: PathBuf::from(root), label, kind, total, free, ready }
+            Drive { root: PathBuf::from(root), label, unc, kind, total, free, ready }
         })
         .collect()
 }

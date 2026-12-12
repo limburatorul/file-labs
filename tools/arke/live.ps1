@@ -29,20 +29,35 @@ public static class Live {
     public static void Move(int x, int y) { Mouse(0x0001, x, y); }
     public static void Down(int x, int y, bool right) { Mouse(0x0001 | (right ? 0x0008u : 0x0002u), x, y); }
     public static void Up(int x, int y, bool right) { Mouse(0x0001 | (right ? 0x0010u : 0x0004u), x, y); }
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long pt);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    public static IntPtr RootAt(int x, int y) { return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x), 2); }
     public static void Key(ushort vk, bool up) { var i = new IN[1]; i[0].type = 1; i[0].ki.vk = vk; i[0].ki.flags = up ? 2u : 0u; SendInput(1, i, 40); }
 }
 '@
 
-function Guard { if ([Live]::FrontPid() -ne $script:Proc.Id) { throw "stopped: the window in front is not the app's (pid $([Live]::FrontPid()))" } }
+# Brings the app's window to the front with a real click on its own top strip, only if that point is the app's window.
+function Front {
+  if ([Live]::FrontPid() -eq $script:Proc.Id) { return }
+  $r = New-Object 'Live+RECT'; [void][Live]::GetWindowRect($script:Hwnd, [ref]$r)
+  $x = $r.l + 150; $y = $r.t + 24; OnPrimary $x $y
+  if ([Live]::RootAt($x, $y) -ne $script:Hwnd) { throw "stopped: $x,$y is not on the app's window, nothing clicked" }
+  [Live]::Move($x, $y); Start-Sleep -Milliseconds 80; [Live]::Down($x, $y, $false); Start-Sleep -Milliseconds 40; [Live]::Up($x, $y, $false)
+  for ($i = 0; $i -lt 30 -and [Live]::FrontPid() -ne $script:Proc.Id; $i++) { Start-Sleep -Milliseconds 100 }
+}
+function Guard { if ([Live]::FrontPid() -ne $script:Proc.Id) { throw "stopped: the window in front is not the app's (pid $([Live]::FrontPid()) $((Get-Process -Id ([Live]::FrontPid()) -EA SilentlyContinue).ProcessName))" } }
 function OnPrimary([int]$x, [int]$y) { if ($x -lt 0 -or $y -lt 0 -or $x -ge 3840 -or $y -ge 2160) { throw "stopped: $x,$y is not on the primary monitor" } }
+function Mine([int]$x, [int]$y) { if ([Live]::RootAt($x, $y) -ne $script:Hwnd) { throw "stopped: $x,$y is covered by another window, nothing clicked" } }
 function Click([int]$x, [int]$y, [switch]$Right, [switch]$Double) {
-  OnPrimary $x $y; Guard
+  OnPrimary $x $y; Guard; Mine $x $y
   [Live]::Move($x, $y); Start-Sleep -Milliseconds 60
   $n = 1; if ($Double) { $n = 2 }
   for ($i = 0; $i -lt $n; $i++) { [Live]::Down($x, $y, $Right); Start-Sleep -Milliseconds 40; [Live]::Up($x, $y, $Right); Start-Sleep -Milliseconds 70 }
 }
 function Drag([int]$x1, [int]$y1, [int]$x2, [int]$y2, [int[]]$Hold = @()) {
-  OnPrimary $x1 $y1; OnPrimary $x2 $y2; Guard
+  OnPrimary $x1 $y1; OnPrimary $x2 $y2; Guard; Mine $x1 $y1; Mine $x2 $y2
   try {
     [Live]::Move($x1, $y1); Start-Sleep -Milliseconds 80; [Live]::Down($x1, $y1, $false); Start-Sleep -Milliseconds 120
     for ($i = 1; $i -le 20; $i++) {
@@ -70,9 +85,9 @@ function Go([string]$name, [int]$Wait = 1500) {
 }
 function Where-Rows([string]$side) {
   $line = @(Get-Content (Join-Path $Out 'log.txt')) | Where-Object { $_ -like "where $side *" } | Select-Object -Last 1
-  $m = [regex]::Match($line, 'rows (.*?) \| pane (\S+) (\S+) \| col3 (\S+) \| win (\S+) (\S+)')
+  $m = [regex]::Match($line, 'rows (.*?) \| pane (\S+) (\S+) \| col3 (\S+) \| win (\S+) (\S+)(?: \| ppp (\S+))?')
   $pt = { param($t) $a = $t -split ','; ,@([int]$a[0], [int]$a[1]) }
-  @{ rows = @($m.Groups[1].Value -split ' ' | ForEach-Object { & $pt $_ }); min = & $pt $m.Groups[2].Value; max = & $pt $m.Groups[3].Value; col3 = & $pt $m.Groups[4].Value; win = & $pt $m.Groups[5].Value; winmax = & $pt $m.Groups[6].Value }
+  @{ rows = @($m.Groups[1].Value -split ' ' | ForEach-Object { & $pt $_ }); min = & $pt $m.Groups[2].Value; max = & $pt $m.Groups[3].Value; col3 = & $pt $m.Groups[4].Value; win = & $pt $m.Groups[5].Value; winmax = & $pt $m.Groups[6].Value; ppp = $(if ($m.Groups[7].Success) { [double]$m.Groups[7].Value } else { 1.0 }) }
 }
 function Start-App([string]$script, [string]$Left = 'G:\fl-test\rs\a', [string]$Right = 'G:\fl-test\rs\b', [string[]]$Extra = @()) {
   Remove-Item $Prof, $Out -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $Prof | Out-Null

@@ -44,6 +44,8 @@ pub struct App {
     pub qv: quickview::QuickView,
     pub undo: Vec<ops::Undo>,
     pub dropbin: Vec<String>,
+    pub tree: chrome::Tree,
+    pub side_icons: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     pub cut: Vec<String>,
     pub v_down: bool,
     pub drop_keys: Option<(bool, bool, std::time::Instant)>, // Ctrl, Shift when our own drag was let go
@@ -64,6 +66,8 @@ fn main() -> eframe::Result {
     let started = Instant::now();
     bench::trace("main");
     let s = Settings::load();
+    let crash = s.dir.join("crash.txt"); // there is no console: a panic leaves its message and where it happened here
+    std::panic::set_hook(Box::new(move |info| { let _ = std::fs::write(&crash, format!("{info}\n{}", std::backtrace::Backtrace::force_capture())); }));
     let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_transparent(true).with_min_inner_size([760.0, 420.0])
         .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized);
     if let Some(w) = s.window { viewport = viewport.with_position([w[0], w[1]]); }
@@ -102,7 +106,7 @@ impl App {
         chrome::backdrop(hwnd, &th);
         App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
-            maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(),
+            maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), s,
         }
@@ -144,6 +148,8 @@ impl App {
                     if done || paused { self.passes.start(&self.panes[side], ctx); }
                 }
                 Msg::Status(text) => self.status = text,
+                Msg::TreeKids(dir, kids) => { self.tree.kids.insert(dir, kids); }
+                Msg::SideIcon(path, t) => { self.side_icons.insert(path, t); }
                 Msg::RefreshAll => for i in 0..2 { self.panes[i].refresh(&mut self.s, &self.bg); },
                 Msg::Select { side, names } => { self.panes[side].pending_select = Some(names); self.panes[side].apply_pending(); }
                 Msg::Hash { path, result } => self.d.hash_done(path, result),

@@ -1,0 +1,16 @@
+where L
+where R
+shot 0-start
+hold a
+shot 1-opened
+hold b
+state went-to-c
+hold c
+state middle-clicked
+hold d
+shot 3-after-menu
+where L
+hold e
+shot 4-dragged
+hold f
+quit

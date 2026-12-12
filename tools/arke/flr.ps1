@@ -3,7 +3,7 @@
 #   -Mode start   cold start on the folder of 100,000 files, timed from outside until the window stops changing
 #   -Mode bench   the in-app steps
 param([string]$Mode, [int]$Runs = 4, [string]$Left = 'G:\fl-test\arke\f100k', [string]$Right = 'G:\fl-test\arke\small', [int]$Wait = 2500,
-      [string]$Name = 'shot', [string]$Build = 'release', [string[]]$Extra = @(), [string]$Script = '')
+      [string]$Name = 'shot', [int]$Timeout = 0, [string]$Build = 'release', [string[]]$Extra = @(), [string]$Script = '')
 $S = Split-Path $PSScriptRoot -Parent   # the rig lives in tools\arke
 $Exe = "G:\Claude Projects\File Labs Rust\target\$Build\FileLabsRs.exe"
 $B = 'G:\fl-test\arke'
@@ -59,8 +59,11 @@ switch ($Mode) {
     $fg = [Watch]::GetForegroundWindow()
     $proc = Start-Process $Exe -PassThru
     $stole = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
-    while (-not $proc.HasExited -and $sw.ElapsedMilliseconds -lt 240000) { if ([Watch]::Windows('Window Class', [uint32]$proc.Id).Contains([Watch]::GetForegroundWindow())) { $stole++ }; Start-Sleep -Milliseconds 100 }
-    if (-not $proc.HasExited) { $proc | Stop-Process -Force; "the test timed out" }
+    while (-not $proc.HasExited -and $sw.ElapsedMilliseconds -lt $(if ($Timeout) { $Timeout } else { 240000 })) { if ([Watch]::Windows('Window Class', [uint32]$proc.Id).Contains([Watch]::GetForegroundWindow())) { $stole++ }; Start-Sleep -Milliseconds 100 }
+    if (-not $proc.HasExited) {
+      $proc.Refresh(); "the test timed out; responding: $($proc.Responding), cpu $([int]$proc.TotalProcessorTime.TotalMilliseconds) ms, windows: $(@([Watch]::Windows('Window Class', [uint32]$proc.Id)).Count)"
+      [void][Watch]::Settle(@([Watch]::Windows('Window Class', [uint32]$proc.Id))[0], [Diagnostics.Stopwatch]::StartNew(), 300, 2000, (Join-Path $out 'hung.png'))
+      $proc | Stop-Process -Force }
     "exit code $($proc.ExitCode), times the app's window was in front: $stole"
     Get-Content (Join-Path $out 'log.txt')
   }

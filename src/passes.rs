@@ -24,7 +24,7 @@ pub fn shared_icon(e: &Entry) -> Option<String> {
     (!OWN_ICON.contains(&ext.as_str())).then_some(ext)
 }
 
-fn texture(ctx: &egui::Context, name: &str, img: shell::Image) -> TextureHandle {
+pub fn texture(ctx: &egui::Context, name: &str, img: shell::Image) -> TextureHandle {
     let color = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba);
     ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
 }

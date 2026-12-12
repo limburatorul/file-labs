@@ -180,7 +180,7 @@ pub fn size_text(size: i64) -> String {
     match size { SIZE_NONE => String::new(), s if s < 0 => "…".into(), s => fmt_size(s) }
 }
 
-fn local(ft: i64) -> chrono::DateTime<chrono::Local> { chrono::DateTime::<chrono::Local>::from(systemtime_of(ft)) }
+pub fn local(ft: i64) -> chrono::DateTime<chrono::Local> { chrono::DateTime::<chrono::Local>::from(systemtime_of(ft)) }
 
 pub fn date_text(ft: i64) -> String {
     if ft == 0 { String::new() } else { local(ft).format("%Y-%m-%d  %H:%M").to_string() }
@@ -278,6 +278,21 @@ mod tests {
         let names: Vec<&str> = order.iter().map(|&i| &*l.entries[i as usize].name).collect();
         assert_eq!(names, ["dir", "z", "m", "a"]);
     }
+    #[test]
+    fn sidebar_sections_and_theme_colours() {
+        // a first start, with no settings file, still shows every section
+        assert_eq!(crate::settings::Settings::defaults().sidebar_order, ["quick", "favorites", "drives", "tree"]);
+        // the light themes tone strong colours down as File Labs does; greys and the dark themes keep theirs
+        let red = crate::theme::hex("#D63A3A");
+        let xp = crate::theme::by_id("xp");
+        assert_eq!(xp.map(red), eframe::egui::Color32::from_rgb(0xA0, 0x2B, 0x2B));
+        assert_eq!(xp.map(crate::theme::hex("#808080")), crate::theme::hex("#808080"));
+        assert_eq!(crate::theme::by_id("default").map(red), red);
+        // the terminals turn it into their one colour
+        let amber = crate::theme::by_id("amber").map(red);
+        assert!(amber.r() > amber.g() && amber.b() < 0x20);
+    }
+
     #[test]
     fn sizes_and_ages() {
         assert_eq!(fmt_size(16), "16 bytes");
