@@ -22,6 +22,7 @@ pub struct Script {
     out: PathBuf,
     log: std::fs::File,
     shot: Option<String>,
+    pub real: bool,    // FLR_TEST_REAL: the input is real (sent from outside); the script only waits and reports
     todo: Vec<String>, // steps that need the whole app: run at the end of the frame
 }
 
@@ -47,7 +48,7 @@ impl Script {
         let _ = std::fs::create_dir_all(&out);
         let lines = std::fs::read_to_string(file).ok()?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
         let log = std::fs::File::create(out.join("log.txt")).ok()?;
-        Some(Script { lines, frames: VecDeque::new(), wait: Instant::now() + Duration::from_millis(1200), out, log, shot: None, todo: Vec::new() })
+        Some(Script { lines, frames: VecDeque::new(), wait: Instant::now() + Duration::from_millis(1200), out, log, shot: None, real: std::env::var("FLR_TEST_REAL").is_ok(), todo: Vec::new() })
     }
 
     fn click(&mut self, at: Pos2, button: PointerButton, times: usize, mods: Modifiers) {
@@ -60,7 +61,7 @@ impl Script {
 
     /// Before each frame: the next made-up input, if it is time for it.
     pub fn feed(&mut self, app: &App, raw: &mut egui::RawInput) {
-        raw.focused = true;
+        if !self.real { raw.focused = true; }
         if self.frames.is_empty() && self.shot.is_none() && Instant::now() >= self.wait {
             if let Some(line) = self.lines.pop_front() {
                 let w: Vec<&str> = line.split_whitespace().collect();
@@ -119,6 +120,17 @@ impl Script {
             match w[0] {
                 "shot" => { self.shot = Some(w[1].to_string()); ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done
+                    let go = self.out.join(format!("go-{}", w[1]));
+                    if go.exists() { let _ = std::fs::remove_file(go); } else { self.lines.push_front(line.clone()); self.wait = Instant::now() + Duration::from_millis(60); }
+                }
+                "where" => { // screen pixels of a pane's rows and edges, for clicks sent from outside
+                    let (origin, ppp) = ctx.input(|i| (i.viewport().inner_rect.map(|r| r.min).unwrap_or_default(), i.pixels_per_point));
+                    let px = |p: Pos2| format!("{:.0},{:.0}", (origin.x + p.x) * ppp, (origin.y + p.y) * ppp);
+                    let r = app.pane_rects[side];
+                    let rows: Vec<String> = (0..14).map(|n| px(crate::pane_ui::row_center(&app.panes[side], r, &app.s, n))).collect();
+                    let _ = writeln!(self.log, "where {} rows {} | pane {} {} | col3 {} | win {} {}", w[1], rows.join(" "), px(r.min), px(r.max), px(crate::pane_ui::column_center(r, &app.s, 3)), px(pos2(0.0, 0.0)), px(ctx.screen_rect().max));
+                }
                 "nav" => { let path = line.splitn(3, ' ').nth(2).unwrap_or("").to_string(); app.active = side; app.panes[side].navigate(&path, None, true, &mut app.s, &app.bg); }
                 "cmd" => match CMDS.iter().find(|c| format!("{c:?}") == w[1]) {
                     Some(c) if !BARRED.contains(c) => { let side = app.active; app.cmd(side, *c, ctx); }

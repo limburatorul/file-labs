@@ -46,6 +46,7 @@ pub struct App {
     pub dropbin: Vec<String>,
     pub cut: Vec<String>,
     pub v_down: bool,
+    pub drop_keys: Option<(bool, bool, std::time::Instant)>, // Ctrl, Shift when our own drag was let go
     pub done_jobs: std::collections::HashSet<u64>,
     pub asked_jobs: std::collections::HashSet<u64>,
     pub pane_rects: [egui::Rect; 2],
@@ -82,7 +83,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let th = theme::by_id(&s.theme);
         let mut th = th;
-        th.accent = theme::hex(&s.accent);
+        if s.theme == "default" { th.accent = theme::hex(&s.accent); } // the other themes keep their own accent
         theme::install_fonts(&ctx, th.mono, false);
         theme::apply(&ctx, &th);
         if s.text_scale != 1.0 { ctx.set_zoom_factor(s.text_scale); }
@@ -102,7 +103,7 @@ impl App {
         App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(),
-            cut: Vec::new(), v_down: false, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), s,
         }
     }
@@ -183,7 +184,7 @@ impl App {
             Act::LeaveSearch(side) => self.panes[side].leave_search(&mut self.s, &self.bg),
             Act::RenameTo(side, idx, name) => self.rename_to(side, idx, &name),
             // Windows' drag runs its own loop on the real mouse: never from the self-test's made-up clicks
-            Act::DragOut(side) => if self.test.is_none() { self.drag_out(side) },
+            Act::DragOut(side) => if self.test.as_ref().map_or(true, |t| t.real) { self.drag_out(side) },
             Act::Recent(side, what) => { let (copy, dest) = (what.starts_with('c'), what[1..].to_string()); self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, dest); }
             Act::Window(w) => match w {
                 Win::Drag => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),

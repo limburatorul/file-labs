@@ -1,0 +1,27 @@
+where L
+where R
+hold a
+state ctrl-drag
+where L
+hold b
+state after-native-menu
+hold c
+state after-properties
+hold d
+state bin-window
+hold e
+state history-window
+hold f
+where L
+state resized
+hold g
+where L
+state splitter
+hold h
+where L
+state maximized
+hold i
+where L
+state restored
+hold j
+quit

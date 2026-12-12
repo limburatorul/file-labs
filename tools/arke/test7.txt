@@ -1,0 +1,19 @@
+clickrow L 8
+key Ctrl+F5
+wait 500
+click 1229 886
+wait 300
+click 464 487
+wait 1500
+state paused
+shot 51-paused
+wait 1500
+shot 52-paused-later
+click 464 487
+wait 1000
+state resumed
+click 520 487
+wait 1500
+state cancelled
+shot 53-cancelled
+quit

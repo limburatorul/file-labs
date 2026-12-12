@@ -1,0 +1,17 @@
+where L
+where R
+hold a
+state copied-pasted
+where L
+hold b
+state cut-pasted
+where L
+where R
+hold c
+state dragged-move
+where L
+where R
+hold d
+state dragged-copy
+hold e
+quit

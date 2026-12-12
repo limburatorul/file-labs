@@ -409,6 +409,8 @@ impl App {
         let paths = p.selected_paths();
         if paths.is_empty() { return; }
         let effect = shell::drag_out(&paths);
+        // Ctrl / Shift as they were when the button was let go: by the time the drop reaches `dropped` they may be up
+        self.drop_keys = Some((key_down(0x11), key_down(0x10), std::time::Instant::now()));
         // the drag ate the button's release: without this egui keeps the pointer held
         unsafe { PostMessageW(self.hwnd, 0x0202, 0, 0) };
         if effect == shell::DropEffect::Move { self.bg.send(Msg::RefreshAll); }
@@ -428,7 +430,8 @@ impl App {
         if !p.can_write() && p.archive.is_none() { return; }
         if files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }
         let same_drive = pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
-        let kind = if key_down(0x11) { ferry::Kind::Copy } else if key_down(0x10) || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
+        let (ctrl, shift) = match self.drop_keys.take() { Some((c, s, at)) if at.elapsed().as_secs() < 2 => (c, s), _ => (key_down(0x11), key_down(0x10)) };
+        let kind = if ctrl { ferry::Kind::Copy } else if shift || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
         self.active = side;
         self.submit(kind, files, dest);
     }
