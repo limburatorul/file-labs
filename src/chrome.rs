@@ -120,10 +120,18 @@ fn section(ui: &mut Ui, th: &Theme, s: &mut crate::settings::Settings, name: &st
     ui.add_space(6.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let open = !s.sidebar_collapsed.contains(name);
-    text_in(ui, Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(rect.right() - 24.0, rect.bottom())), Align2::LEFT_CENTER, name, theme::semibold(11.5), th.dim);
+    text_in(ui, Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(rect.right() - 24.0, rect.bottom())), Align2::LEFT_CENTER, &if th.side_caps { name.to_uppercase() } else { name.to_string() }, theme::semibold(if th.side_caps { 10.5 } else { 11.5 }), if th.side_caps { th.faint } else { th.dim });
     ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), Align2::CENTER_CENTER, if open { '\u{E70D}' } else { '\u{E76C}' }, theme::icons(8.0), th.faint);
     if resp.clicked() { if open { s.sidebar_collapsed.insert(name.into()); } else { s.sidebar_collapsed.remove(name); } s.dirty = true; }
     (open, resp)
+}
+
+/// A sidebar section, on a ground of its own where the theme has one (XP's light-blue boxes).
+fn side_card(ui: &mut Ui, th: &Theme, add: impl FnOnce(&mut Ui)) {
+    match th.side_card {
+        Some(fill) => { ui.add_space(4.0); egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, add); }
+        None => add(ui),
+    }
 }
 
 fn place_glyph(name: &str) -> (char, &'static str) {
@@ -147,15 +155,18 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let title = Rect::from_min_size(rect.min, vec2(rect.width(), 46.0));
     let hold = ui.interact(title, Id::new("title"), Sense::click_and_drag());
     if hold.double_clicked() { acts.push(Act::Window(Win::Maximize)); } else if hold.drag_started() { acts.push(Act::Window(Win::Drag)); }
-    ui.painter().text(pos2(rect.left() + 24.0, title.center().y + 2.0), Align2::CENTER_CENTER, '\u{EC50}', theme::icons(20.0), th.accent);
-    ui.painter().text(pos2(rect.left() + 44.0, title.center().y + 2.0), Align2::LEFT_CENTER, "File Labs", theme::semibold(15.0), th.fg);
-    ui.painter().text(pos2(rect.left() + 116.0, title.center().y + 4.0), Align2::LEFT_CENTER, format!("Rust {}", crate::VERSION), theme::ui_font(11.0), th.faint);
+    // the Mac's three lights sit in the window's corner, before the name
+    let lx = if th.buttons == "lights" { lights(ui, pos2(rect.left() + 18.0, title.center().y + 2.0), app.maximized, acts); 66.0 } else { 0.0 };
+    ui.painter().text(pos2(rect.left() + lx + 24.0, title.center().y + 2.0), Align2::CENTER_CENTER, '\u{EC50}', theme::icons(20.0), th.accent);
+    ui.painter().text(pos2(rect.left() + lx + 44.0, title.center().y + 2.0), Align2::LEFT_CENTER, "File Labs", theme::semibold(15.0), th.fg);
+    ui.painter().text(pos2(rect.left() + lx + 116.0, title.center().y + 4.0), Align2::LEFT_CENTER, format!("Rust {}", crate::VERSION), theme::ui_font(11.0), th.faint);
 
     let foot = 84.0;
     let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom()), pos2(rect.right() - 6.0, rect.bottom() - foot));
     let mut child = ui.new_child(UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical().id_salt("side").show(&mut child, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
+        side_card(ui, &th, |ui| {
         // Quick access: the pinned folders of the list in use
         let list_name = app.s.quick_lists[app.s.quick_list].0.clone();
         let (open, head) = section(ui, &th, &mut app.s, &list_name);
@@ -182,6 +193,8 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 });
             }
         }
+        });
+        side_card(ui, &th, |ui| {
         if section(ui, &th, &mut app.s, "Favorites").0 {
             let resp = row(ui, &th, '\u{E7F8}', theme::hex("#60A5FA"), "This PC", here == THIS_PC.to_lowercase());
             if resp.clicked() { acts.push(Act::Navigate(side, THIS_PC.into())); }
@@ -198,6 +211,8 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
             }
             if row(ui, &th, '\u{E74D}', th.dim, "Recycle Bin", false).clicked() { app.d.open_bin(&app.bg); }
         }
+        });
+        side_card(ui, &th, |ui| {
         if section(ui, &th, &mut app.s, "Drives").0 {
             for d in &app.drives {
                 let root = d.root.to_string_lossy().into_owned();
@@ -227,12 +242,13 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 });
             }
         }
+        });
     });
 
     // the foot: the pizza button every free app of the studio has, and the windows of the app
     let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - foot + 6.0), vec2(rect.width() - 24.0, 32.0));
     let resp = ui.interact(pizza, Id::new("pizza"), Sense::click()).on_hover_text("Optional. It goes toward code signing and a Steam listing.");
-    ui.painter().rect_filled(pizza, CornerRadius::same(8), theme::hex(if resp.hovered() { "#EF4444" } else { "#DC2626" }));
+    ui.painter().rect_filled(pizza, CornerRadius::same(8), th.map(theme::hex(if resp.hovered() { "#EF4444" } else { "#DC2626" })));
     ui.painter().text(pizza.center(), Align2::CENTER_CENTER, "Buy me a pizza", theme::semibold(12.5), Color32::WHITE);
     if resp.clicked() { shell::open(std::path::Path::new("https://buymeacoffee.com/protagonistlabs")); }
     let busy = app.engine.jobs().iter().any(|j| !j.finished());
@@ -240,7 +256,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let mut x = rect.left() + 12.0;
     for (glyph, tip, which) in items {
         let br = Rect::from_min_size(pos2(x, rect.bottom() - 38.0), vec2(30.0, 28.0));
-        let color = if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.dim };
+        let color = if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.side_ink.unwrap_or(th.dim) };
         if glyph_btn(ui, br, ("foot", which), glyph, 14.0, color, &th, tip).clicked() {
             match which { 0 => app.d.settings = !app.d.settings, 1 => app.d.help = !app.d.help, 2 => app.d.whats_new = !app.d.whats_new, 3 => app.d.transfers = !app.d.transfers, 4 => app.d.dropbin = !app.d.dropbin,
                 _ => { app.s.stats = if app.s.stats > 0 { 0 } else { 2 }; app.s.dirty = true; } }
@@ -253,7 +269,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
 
 fn card(ui: &Ui, rect: Rect, th: &Theme, title: &str) -> Rect {
     ui.painter().rect_filled(rect, CornerRadius::same(th.radius as u8), th.tile());
-    ui.painter().rect_stroke(rect, CornerRadius::same(th.radius as u8), Stroke::new(1.0_f32, th.veil(26)), StrokeKind::Inside);
+    if th.bevel { bevel(ui.painter(), rect, false); } else { ui.painter().rect_stroke(rect, CornerRadius::same(th.radius as u8), Stroke::new(1.0_f32, th.veil(26)), StrokeKind::Inside); }
     text_in(ui, Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 8.0), vec2(rect.width() - 28.0, 16.0)), Align2::LEFT_CENTER, title, theme::semibold(11.0), th.dim);
     Rect::from_min_max(pos2(rect.left() + 14.0, rect.top() + 28.0), pos2(rect.right() - 14.0, rect.bottom() - 8.0))
 }
@@ -346,16 +362,111 @@ fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
 }
 
 /// The window's own buttons, drawn where a title bar would have them. Returns the width they take.
+/// How wide the window buttons are on a tab row, in this theme.
+pub fn buttons_width(th: &Theme) -> f32 {
+    46.0 + match th.buttons { "lights" => 0.0, "98" => 3.0 * 25.0 + 2.0, "xp" => 3.0 * 29.0, _ => 3.0 * 46.0 }
+}
+
+/// Windows 98's raised edge: light grey and black outside, white and dark grey inside (sunken: the other way round).
+pub fn bevel(p: &egui::Painter, r: Rect, sunken: bool) {
+    let (lo, hi) = if sunken { (["#808080", "#000000"], ["#FFFFFF", "#DFDFDF"]) } else { (["#DFDFDF", "#FFFFFF"], ["#000000", "#808080"]) };
+    for (i, (light, dark)) in lo.iter().zip(hi.iter()).enumerate() {
+        let r = r.shrink(i as f32 + 0.5);
+        let (l, d) = (Stroke::new(1.0_f32, theme::hex(light)), Stroke::new(1.0_f32, theme::hex(dark)));
+        p.line_segment([r.left_bottom(), r.left_top()], l);
+        p.line_segment([r.left_top(), r.right_top()], l);
+        p.line_segment([r.right_top(), r.right_bottom()], d);
+        p.line_segment([r.right_bottom(), r.left_bottom()], d);
+    }
+}
+
+/// A top-to-bottom gradient through these stops (0..1).
+fn gradient(p: &egui::Painter, r: Rect, stops: &[(f32, &str)]) {
+    let mut m = egui::Mesh::default();
+    for (i, (at, c)) in stops.iter().enumerate() {
+        let y = r.top() + r.height() * at;
+        m.colored_vertex(pos2(r.left(), y), theme::hex(c));
+        m.colored_vertex(pos2(r.right(), y), theme::hex(c));
+        if i > 0 { let k = (i as u32) * 2; m.add_triangle(k - 2, k - 1, k + 1); m.add_triangle(k - 2, k + 1, k); }
+    }
+    p.add(m);
+}
+
+/// The Mac's three lights, close first, from this point rightwards; a glyph shows on hover, as on the Mac.
+fn lights(ui: &mut Ui, at: egui::Pos2, maximized: bool, acts: &mut Vec<Act>) {
+    let hot = ui.rect_contains_pointer(Rect::from_min_size(at - vec2(8.0, 8.0), vec2(56.0, 16.0)));
+    for (i, (fill, win, glyph)) in [("#FF5F57", Win::Close, '\u{E8BB}'), ("#FEBC2E", Win::Minimize, '\u{E921}'), ("#28C840", Win::Maximize, if maximized { '\u{E923}' } else { '\u{E922}' })].into_iter().enumerate() {
+        let c = at + vec2(i as f32 * 20.0, 0.0);
+        let resp = ui.interact(Rect::from_center_size(c, vec2(16.0, 16.0)), Id::new(("light", i)), Sense::click());
+        ui.painter().circle(c, 6.0, theme::hex(fill), Stroke::new(0.5_f32, Color32::from_black_alpha(0x55)));
+        if hot { ui.painter().text(c, Align2::CENTER_CENTER, glyph, theme::icons(6.5), Color32::from_black_alpha(0x99)); }
+        if resp.clicked() { acts.push(Act::Window(win)); }
+    }
+}
+
 pub fn window_buttons(ui: &mut Ui, right: f32, top: f32, h: f32, th: &Theme, maximized: bool, acts: &mut Vec<Act>) {
-    let items: [(char, &str, Option<Win>); 4] = [('\u{E81C}', "History", None), ('\u{E921}', "Minimize", Some(Win::Minimize)),
-        (if maximized { '\u{E923}' } else { '\u{E922}' }, "Maximize", Some(Win::Maximize)), ('\u{E8BB}', "Close", Some(Win::Close))];
-    let mut x = right - 4.0 * 46.0;
-    for (glyph, tip, win) in items {
-        let br = Rect::from_min_size(pos2(x, top), vec2(44.0, h));
-        let resp = ui.interact(br, Id::new(("winbtn", tip)), Sense::click());
-        if resp.hovered() { ui.painter().rect_filled(br, CornerRadius::same(5), if tip == "Close" { theme::hex("#C42B1C") } else { th.veil(26) }); }
-        ui.painter().text(br.center(), Align2::CENTER_CENTER, glyph, theme::icons(if win.is_none() { 15.0 } else { 10.0 }), if th.dark_strip { Color32::WHITE } else { th.fg });
-        if resp.clicked() { acts.push(match win { Some(w) => Act::Window(w), None => Act::ShowHistory }); }
-        x += 46.0;
+    let mut x = right - buttons_width(th);
+    // History, as Windows 11 draws its buttons, in every theme
+    let hist = Rect::from_min_size(pos2(x, top), vec2(44.0, h));
+    let resp = ui.interact(hist, Id::new(("winbtn", "History")), Sense::click());
+    if resp.hovered() { ui.painter().rect_filled(hist, CornerRadius::same(5), if th.dark_strip { Color32::from_white_alpha(0x2E) } else { th.veil(26) }); }
+    ui.painter().text(hist.center(), Align2::CENTER_CENTER, '\u{E81C}', theme::icons(15.0), if th.dark_strip { Color32::WHITE } else { th.fg });
+    if resp.clicked() { acts.push(Act::ShowHistory); }
+    x += 46.0;
+    if th.buttons == "lights" { return; } // they sit in the sidebar's corner
+    let p = ui.painter().clone();
+    for (role, win) in [Win::Minimize, Win::Maximize, Win::Close].into_iter().enumerate() {
+        let w = match th.buttons { "98" => 25.0 + if role == 2 { 2.0 } else { 0.0 }, "xp" => 29.0, _ => 46.0 };
+        let cell = Rect::from_min_size(pos2(x, top), vec2(w - 2.0, h));
+        let resp = ui.interact(cell, Id::new(("winbtn", role)), Sense::click());
+        match th.buttons {
+            "98" => {
+                // pixel for pixel: a 24×21 raised grey button with its black glyph on a 20×17 face
+                let b = Rect::from_center_size(cell.center() + vec2(if role == 2 { 1.0 } else { 0.0 }, 0.0), vec2(24.0, 21.0));
+                p.rect_filled(b, CornerRadius::ZERO, theme::hex("#C0C0C0"));
+                bevel(&p, b, resp.is_pointer_button_down_on());
+                let o = b.min + vec2(2.0, 2.0);
+                let px = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(o + vec2(x0, y0), o + vec2(x1, y1));
+                let ink = Color32::BLACK;
+                match (role, maximized) {
+                    (0, _) => { p.rect_filled(px(5.0, 11.0, 13.0, 14.0), CornerRadius::ZERO, ink); }
+                    (1, true) => {
+                        p.rect_filled(px(7.0, 1.0, 16.0, 10.0), CornerRadius::ZERO, ink); p.rect_filled(px(8.0, 4.0, 15.0, 9.0), CornerRadius::ZERO, theme::hex("#C0C0C0"));
+                        p.rect_filled(px(4.0, 5.0, 13.0, 14.0), CornerRadius::ZERO, ink); p.rect_filled(px(5.0, 8.0, 12.0, 13.0), CornerRadius::ZERO, theme::hex("#C0C0C0"));
+                    }
+                    (1, false) => { p.rect_filled(px(4.0, 2.0, 16.0, 14.0), CornerRadius::ZERO, ink); p.rect_filled(px(5.0, 5.0, 15.0, 13.0), CornerRadius::ZERO, theme::hex("#C0C0C0")); }
+                    _ => { let s = Stroke::new(2.0_f32, ink); p.line_segment([o + vec2(5.0, 3.0), o + vec2(14.0, 12.0)], s); p.line_segment([o + vec2(14.0, 3.0), o + vec2(5.0, 12.0)], s); }
+                }
+            }
+            "xp" => {
+                // Luna: rounded, white-edged, glossy blue (close red-orange), thick white glyphs on a 25 px face
+                let b = Rect::from_center_size(cell.center(), vec2(25.0, 25.0));
+                let stops: [(f32, &str); 4] = if role == 2 { [(0.0, "#F3A58A"), (0.35, "#E5653F"), (0.75, "#D24A24"), (1.0, "#B9330F")] }
+                    else { [(0.0, "#A6C2FB"), (0.35, "#5B8DF3"), (0.75, "#3C70E6"), (1.0, "#2A58D0")] };
+                p.rect_filled(b, CornerRadius::same(4), theme::hex(stops[2].1));
+                gradient(&p, b.shrink(1.5), &stops);
+                if resp.hovered() { p.rect_filled(b, CornerRadius::same(4), Color32::from_white_alpha(0x30)); }
+                p.rect_stroke(b, CornerRadius::same(4), Stroke::new(1.2_f32, Color32::WHITE), StrokeKind::Inside);
+                let o = b.min;
+                let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(o + vec2(x0, y0), o + vec2(x1, y1));
+                let (w, fill) = (Color32::WHITE, theme::hex(stops[2].1));
+                match (role, maximized) {
+                    (0, _) => { p.rect_filled(r(7.0, 15.5, 14.0, 18.5), CornerRadius::ZERO, w); }
+                    (1, true) => {
+                        p.rect_filled(r(10.0, 5.5, 19.5, 15.0), CornerRadius::ZERO, w); p.rect_filled(r(10.0, 8.5, 17.5, 15.0), CornerRadius::ZERO, fill);
+                        p.rect_filled(r(5.5, 10.0, 15.0, 19.5), CornerRadius::ZERO, w); p.rect_filled(r(7.0, 13.0, 13.5, 18.0), CornerRadius::ZERO, fill);
+                    }
+                    (1, false) => { p.rect_filled(r(6.0, 6.0, 19.0, 19.0), CornerRadius::ZERO, w); p.rect_filled(r(7.5, 9.5, 17.5, 17.5), CornerRadius::ZERO, fill); }
+                    _ => { let s = Stroke::new(2.8_f32, w); p.line_segment([o + vec2(8.5, 8.5), o + vec2(16.5, 16.5)], s); p.line_segment([o + vec2(16.5, 8.5), o + vec2(8.5, 16.5)], s); }
+                }
+            }
+            _ => {
+                let glyph = [ '\u{E921}', if maximized { '\u{E923}' } else { '\u{E922}' }, '\u{E8BB}'][role];
+                if resp.hovered() { p.rect_filled(cell, CornerRadius::same(5), if role == 2 { theme::hex("#C42B1C") } else if th.dark_strip { Color32::from_white_alpha(0x2E) } else { th.veil(26) }); }
+                p.text(cell.center(), Align2::CENTER_CENTER, glyph, theme::icons(10.0), if th.dark_strip || (role == 2 && resp.hovered()) { Color32::WHITE } else { th.fg });
+            }
+        }
+        if resp.clicked() { acts.push(Act::Window(win)); }
+        x += w;
     }
 }

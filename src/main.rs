@@ -84,7 +84,7 @@ impl App {
         let th = theme::by_id(&s.theme);
         let mut th = th;
         if s.theme == "default" { th.accent = theme::hex(&s.accent); } // the other themes keep their own accent
-        theme::install_fonts(&ctx, th.mono, false);
+        theme::install_fonts(&ctx, &th, false);
         theme::apply(&ctx, &th);
         if s.text_scale != 1.0 { ctx.set_zoom_factor(s.text_scale); }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -332,7 +332,7 @@ impl eframe::App for App {
         // CJK, Hangul and emoji fonts are tens of megabytes: read only once a name or a preview needs them
         if !self.full_fonts && self.frames > 1 && (self.qv.wide || self.panes.iter().any(|p| p.stats.wide || p.tabs.iter().any(|t| pane::wide_text(t))) || self.s.pins().iter().any(|t| pane::wide_text(t))) {
             self.full_fonts = true;
-            theme::install_fonts(ctx, self.th.mono, true);
+            theme::install_fonts(ctx, &self.th, true);
         }
         self.messages(ctx);
         if let Some(b) = &mut self.bench { b.frame(self.frame_start); }

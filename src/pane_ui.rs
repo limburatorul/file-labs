@@ -93,7 +93,8 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         }
     }
     ui.painter().rect_filled(rect, r, th.card(cx.active));
-    ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if cx.active { th.accent_a(0xA6) } else { th.veil(15) }), StrokeKind::Inside);
+    if cx.active || !th.bevel { ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if cx.active { th.accent_a(0xA6) } else { th.veil(15) }), StrokeKind::Inside); }
+    else { crate::chrome::bevel(ui.painter(), rect, false); }
     if !cx.active && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) { cx.acts.push(Act::Activate(p.side)); }
 
     if let Some(([a, b], across)) = th.strip { // the tab strip's own ground, under the card's rounded top
@@ -138,7 +139,7 @@ pub fn column_center(rect: Rect, s: &Settings, col: usize) -> Pos2 {
 
 fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let th = cx.th;
-    let buttons = if cx.chrome { 4.0 * 46.0 } else { 0.0 };
+    let buttons = if cx.chrome { crate::chrome::buttons_width(th) } else { 0.0 };
     let avail = rect.width() - buttons - 40.0;
     let n = p.tabs.len();
     let tw = (avail / n as f32).clamp(54.0, 190.0);

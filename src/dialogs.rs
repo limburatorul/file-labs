@@ -301,7 +301,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             if (s.theme.clone(), s.accent.clone()) != (before.0, before.1) {
                 let mut t = theme::by_id(&s.theme);
                 if s.theme == "default" { t.accent = theme::hex(&s.accent); } // the other themes keep their own accent
-                if t.mono != app.th.mono { theme::install_fonts(ctx, t.mono, app.full_fonts); }
+                if t.mono != app.th.mono || t.font != app.th.font { theme::install_fonts(ctx, &t, app.full_fonts); }
                 theme::apply(ctx, &t);
                 crate::chrome::backdrop(app.hwnd, &t);
                 app.th = t;
