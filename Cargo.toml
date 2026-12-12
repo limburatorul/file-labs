@@ -30,3 +30,9 @@ strip = true
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# dist with symbols (a .pdb beside the exe): to read the stacks of a copy that hangs
+[profile.dbgdist]
+inherits = "dist"
+debug = "line-tables-only"
+strip = false

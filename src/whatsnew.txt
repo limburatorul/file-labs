@@ -1,15 +1,703 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
-## 0.1.0 | 2026-12-12 | File Labs, written again in Rust
-File Labs built a second time, in Rust, to see how fast the same file manager can be. It is a comparison build: it does not replace File Labs and does not update itself.
-**Everything File Labs has**
-- Two panes with tabs, the sidebar with Quick access, Favorites, Drives and the Folders tree, the summary cards and the bottom bar.
-- Copies and moves through the **Ferry** engine, with Transfers, Undo and the Drop bin.
-- Search, filters, archives, Quick View, Find duplicates, multi-rename, checksums and the Recycle Bin.
-- Every theme, with its acrylic, the active pane's glow and its own fonts, and every page of Settings.
-**Windows of their own**
-- Settings, Help, What's new, Transfers, Find duplicates, the Recycle Bin, Rename, New file and every question open as a window of their own, drawn as File Labs draws them.
-- The **editor** (F4) keeps a tab per file, colours code, asks before changes are lost, and shows the position, indentation, encoding, line endings and language in its status bar.
-**How fast**
-- On a folder of 100,000 files it opens, sorts and filters **2.5 to 6.4 times faster** than File Labs.
+## 2.0.0 | 2026-12-12 | Rewritten in Rust
+File Labs 2.0 is the same file manager written again from the first line, in Rust instead of .NET. It opens in a third of the time, shows a folder of 100,000 files eight times sooner, and is one 9 MB program instead of 223 MB of runtime. Your settings, Quick access, folder sizes and default file manager carry over.
+**How much faster**
+Measured on the same PC against 1.0.81, five runs each, the middle one kept:
+- The window appears in **324 ms** instead of 704, and the files are on screen at **331 ms** instead of 1,275.
+- A folder of 100,000 files is listed in **103 ms** instead of 875, and the window freezes for **20 ms** instead of 662.
+- Sorting those 100,000 by name takes **32 ms** instead of 357, by size **49 ms** instead of 131.
+- Scrolling through them draws **179 frames of 180** instead of 144, at 2.8 ms a frame instead of 6.1.
+- It settles after starting in **0.5 s** instead of 4.9, and holds **160 MB** of memory in use instead of 279.
+**Everything you use, kept**
+- Two panes with tabs, the sidebar, Quick access and Favorites, the Ferry copy engine with Transfers, Undo and the Drop bin.
+- Search, filters, archives, Quick View, Find duplicates, multi-rename, checksums, the Recycle Bin, every theme and every page of Settings.
+- The editor (F4) with tabs, colours for 34 languages, find and replace, Markdown preview and compare.
+- Updates arrive the way they always did: File Labs asks, checks the download against what GitHub published, and opens again by itself.
+**Not back yet**
+- The editor is File Labs' own now, not VS Code's: no multiple cursors, Format Document or command palette.
+- A list wider than its pane doesn't scroll sideways, Explorer windows other apps open stay in Explorer, and Ctrl+G in Open and Save dialogs is gone.
+- Linux stays on 1.0.81 for now.
+
+## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
+
+## 1.0.81 | 2026-12-09 | Lighter on its feet
+File Labs opens folders faster, and looks calmer while it works: the Transfers window was redrawn, and dialogs, Settings and tooltips got the same care.
+**Faster**
+- Opening a folder or switching tabs holds the window up about a third less: a folder of 49 files went from 106–187 ms to **79–113 ms**, System32 from 104 to 65 ms. Each row in Details is now drawn in one piece.
+- A folder with 2,000 subfolders no longer stutters while their sizes come in: a second of stutter is now **70 ms**.
+- In a folder of thousands the filter waits for a pause in your typing, and a search inside files (content:) reads them in pieces and leaves programs and pictures alone.
+- Network drives are no longer asked about folders you have not opened.
+**Transfers, redrawn**
+- The **Transfers** window is easier to read: the speed and the time left on top, as "1 h 8 min left", over a calmer chart, and each copy or move with a tile in its colour, what it does and where to, and one line of figures. The coloured stripe on the left is gone.
+- Pause, Cancel and Dismiss are small round buttons beside the name. Transfers waiting their turn have a section of their own.
+- The file being copied is named under the figures. It was meant to be there all along and never showed.
+**A calmer look**
+- In every dialog each button looks like one, and the answer Enter gives is in your accent colour. In questions it now sits on the right, where Rename and Create already were.
+- **Settings**: a sign beside every page, choices such as row height as one control with the chosen part raised, switches at the right edge.
+- Tooltips are drawn in File Labs' own style, not as Windows' white boxes, and a long one wraps.
+- The sidebar's groups lose their frames in the File Labs and macOS 27 themes; selected rows are a little rounder.
+- **Amber** and **Phosphor** show the age colours again, red for this hour through to grey for years, where they had turned everything one colour.
+**Fixed**
+- File Labs could close by itself in icon views of big folders of photos. The fault had been there since 1.0.15.
+**On Linux too**
+- The Transfers window has the same new look, and gains what it never had there: the total speed, the time left and the chart.
+
+## 1.0.80 | 2026-11-26 | Your way
+Copies and moves stop opening a window over your files, and File Labs bends to the way you work. Most of this came from your mails: thank you.
+**Transfers out of the way**
+- The **Transfers** button stays in the bottom bar and lights up in your accent colour while a copy or move runs, with a thin progress bar under it; red if one failed. A click shows them all, with Undo.
+- Nothing opens by itself any more, unless File Labs has a question for you. In **Settings → Transfers** you can have the window back (it now closes itself when everything is done) or the cards under the panes, as before 1.0.55.
+- Copying or moving into **Program Files** and other folders Windows protects works: Windows asks for administrator permission and does it, as from Explorer. Before, every file failed.
+**Make it yours**
+- **F5 copies** to the other pane, as in Total Commander, if you turn it on (Settings → Transfers); Ctrl+R then refreshes.
+- Leave out of the sidebar what you don't use: whole sections, or single places such as This PC or Pictures (Settings → Layout and motion).
+- The age badge in the Modified column can be turned off; the colour stays on the row's stripe.
+- Names starting with a dot (.git, .config, a WSL home) can count as hidden files (Settings → Files).
+**On Linux too**
+- The Transfers button that lights up with its progress bar, and the choice of button, window or cards under the panes.
+- F5 copies, sidebar sections and places left out, and the age badge turned off, in Settings. Names starting with a dot were already the hidden files there (Ctrl+H).
+
+## 1.0.79 | 2026-11-25 | Rename works again
+Renaming a single file or folder works again.
+**On Windows**
+- F2 and a new name kept the old one since 1.0.77, with Enter or with a click away; renaming many at once was not affected. Thanks to the user who reported it.
+- On Linux nothing changes in this version.
+
+## 1.0.78 | 2026-11-24 | Themes
+File Labs can now dress as the systems you grew up with, and Settings is no longer one long page.
+**Seven looks**
+- Pick one in **Settings → Appearance**: the File Labs look, **Windows 98**, **Windows XP**, **Mac OS X 10.5**, **macOS 27**, and two terminal screens, **Amber** and **Phosphor**.
+- Each brings its own colours, font and corners, and its own window buttons: Windows 98's grey squares, XP's blue and red ones, the Mac's three coloured dots in the top left.
+- The theme changes at once, with no restart.
+**Settings in pages**
+- Six pages down the side (Appearance, Layout and motion, Files, Transfers, Windows, About) instead of one long scroll, in a window a quarter wider.
+**Also**
+- The active tab is marked by bolder text instead of a coloured line, and with tabs on two rows it no longer looks cut off.
+- The selection rectangle has a darker or lighter edge in your accent colour, so you can see it over rows already selected.
+- Ctrl and the mouse wheel from Details change the view at every notch without holding the window: List and the icons come up in about 60 ms instead of up to half a second.
+- On Linux nothing changes in this version.
+
+## 1.0.77 | 2026-11-23 | Straight to the icons
+The first steps from Details to the icons are smooth now too.
+**On Windows**
+- Ctrl and the mouse wheel from Details go to the icons in one step instead of stopping at each view on the way; the rest of the spin grows the icons smoothly.
+- The icon views come up in about half the time.
+- On Linux nothing changes in this version.
+
+## 1.0.76 | 2026-11-23 | A smooth switch to icons
+Going from Details to icons no longer stutters.
+**On Windows**
+- The view you leave stays still while the new one is built, then fades into it, with the pictures already in place instead of filling in one by one.
+- The thumbnails on screen load first, three at a time, so a folder of photos shows up whole sooner.
+- Ctrl and the mouse wheel step through Details, List and the icons with the same fade at every step.
+**On Linux**
+- The .rpm and Arch packages name File Labs' licence correctly: MIT.
+
+## 1.0.75 | 2026-11-21 | Packages for Linux, and video in Quick View
+File Labs on Linux catches up with Windows and installs the way your distribution expects.
+**On Linux**
+- A .deb for Debian, Ubuntu and Mint, an .rpm for Fedora and a package for Arch, next to the AppImage.
+- Video and music play in Quick View and the preview pane, with pause and a seek bar, using the codecs your desktop already has.
+- Several Quick access lists, as on Windows: switch, add, rename and reorder them from the button on the section's header.
+- On a screen set to 200%, File Labs now follows the desktop's scale instead of staying small.
+- In a narrow window the tabs, the filter box and the drive card no longer draw over each other.
+**On Windows**
+- Nothing changes in this version.
+
+## 1.0.74 | 2026-11-18 | Each folder keeps its own view
+Zoom into a folder of photos and only that folder stays zoomed.
+- Every folder remembers its own view: Details, List or Icons in any size, set from the menu, with Ctrl+Shift+1 to 5 or with Ctrl and the mouse wheel.
+- Leave a photo folder in large thumbnails and the folders you open next come up in Details. Go back and the thumbnails are still there.
+- Folders you never changed open in Details. The old one-view-per-pane setting is dropped, so after the update everything starts in Details once.
+- The same on Windows and on Linux.
+
+## 1.0.73 | 2026-11-15 | The same buttons on Linux
+Small fixes for the Linux version.
+**On Linux**
+- The buttons under the sidebar match Windows: the same icons in the same order, and the pizza drawn like the other icons.
+- After the AppImage updates itself, the old version closes completely instead of staying in the background until you quit.
+**On Windows**
+- Nothing changes in this version.
+
+## 1.0.72 | 2026-11-15 | File Labs on Linux
+File Labs now runs on Linux too, with the same look and the same way of working.
+**On Linux**
+- An AppImage for 64-bit PCs: download it, make it executable, run it. A tarball is there too.
+- Two panes with tabs, Details, List and Icons, folder sizes, filtering as you type and search, Quick View and the preview pane.
+- Copies and moves go through the same engine: one scan, one question for all the conflicts, pause, cancel, Undo, and verification if you want it.
+- Delete goes to your desktop's Trash, and copy and paste work both ways with Dolphin and Nautilus.
+- Open with lists the apps your desktop has for the file, and File Labs can be your default file manager.
+- The AppImage updates itself after asking, checked against what GitHub publishes.
+**On Windows**
+- Nothing changes in this version.
+
+## 1.0.71 | 2026-11-12 | Room to drop
+In Details, a full folder now has a place to drop files into itself.
+- Drop files on the empty space to the right of the Modified column and they land in the folder you're looking at. Before, they went into whatever folder was on that row.
+- Dropping on a row itself works as before: onto a folder, into that folder.
+- While you drag near the top or bottom of a short list, the folder under the pointer no longer flickers on and off.
+
+## 1.0.70 | 2026-11-03 | Just start typing, and icons on every Windows
+Finding a file is now a matter of typing its name, nothing gets deleted for good without a question, and the icons show on Windows 10 too.
+**Filter as you type**
+- Type anywhere in the window and the letters land in the active pane's filter, as in Shelf. **Down** takes you to the list, **Esc** clears it, **Enter** searches every subfolder. This replaces the old jump to a name: the list now narrows to what matches. Space is still Quick view, and shortcuts work as before.
+- A filter stays with its folder: going to another folder, drive or tab clears it, refreshing keeps it. Before, it could follow you and show an empty list over a full folder.
+- While a filter is on, the bottom of the pane says how much it shows: "3 of 110 match “fra”". An **X** beside the funnel empties the filter in one click, and leaves search results if it was showing them.
+**Fixes**
+- On a drive with its Recycle Bin turned off in Windows, **Delete now asks first**. Before, the files were gone for good without a word. Find duplicates asks too.
+- On a PC without Windows 11's icon font, every button, arrow and menu icon was an empty square. File Labs now falls back to the icon font Windows 10 has; on Windows 11 nothing changes. Thanks to Rikus Lategan, who found the cause.
+- After comparing two folders, the status line names the right key: Ctrl+F5 copies the selection across, not F5.
+**One way to install**
+- File Labs now comes only as an installer; the portable zip is gone from the releases. A portable copy you already have keeps working. To move to the installed one, copy what is in its Data folder to %APPDATA%\ProtagonistLabs\File Labs before you first start it.
+**Buy me a pizza**
+- File Labs stays free and has no ads. A red **Buy me a pizza** button now sits at the bottom of the sidebar, with a small nudge now and then. It's optional, it opens a page in your browser, and it goes toward code signing and a Steam listing.
+
+## 1.0.65 | 2026-10-29 | Safer renames, honest transfers, an Undo that's sure
+The same user read 1.0.64's code and found what could still go wrong. All of it is fixed.
+**Renames and names**
+- A batch rename that fails halfway now **puts every name back**, also when names were swapped among themselves. If one can't go back, you're told which, and Ctrl+Z tries again.
+- If File Labs stops in the middle of a batch rename, Ctrl+Z can still put the names back.
+- **Keep both** no longer gives two files the same new name when they come from different folders, and two files of the same name in one copy are asked about like any other clash, instead of one failing.
+**Transfers say what happened**
+- A copy or move with files that failed or were skipped says so in its title: "Moved 4,990 of 5,000 · 10 failed", not "Moved 5,000".
+- A file that arrived just as you pressed Cancel is counted, and Undo knows about it.
+- Pause and Cancel also work while a move between drives is removing the originals.
+**Undo you can trust**
+- Undo puts things back under their **exact old names**, also ones Keep both had renamed.
+- After a delete, Undo brings back **that very item** from the Recycle Bin, never a later one deleted from the same place.
+- Something you put in place of an item since is **left alone**, and Undo says so.
+- Each transfer writes down what it did as it goes, so Undo survives even a crash. The history is saved in one piece, off to the side first, and a failure to save is said.
+**Smoother with big jobs**
+- The Recycle Bin window reads, restores and deletes in the background, with the count as it goes. So do batch renames, putting deleted items back, and Ctrl+C inside an archive.
+- A folder where thousands of files arrive at once refreshes once, not once per file.
+- A search with no limit hands its results to the list a few hundred at a time, as fast as the list takes them.
+- The Drop bin changes in place, and the rename preview waits for a pause in typing when thousands of files are selected.
+
+## 1.0.64 | 2026-10-29 | Moves you can stop, and an Undo that remembers
+The same user's second mail: what big selections and moves could do, and how to take them back.
+**Moves**
+- A move on the same drive now **hears Pause and Cancel** between items, and its progress counts up as it goes. It used to sit at zero and finish whatever you pressed.
+- A move that **gathers items from several folders into one** asks first, with how many and where they all go. Search results dropped on the search's own folder used to land there without a word.
+**Undo**
+- **Ctrl+Z brings back what you deleted**: the batch you sent to the Recycle Bin, from where it was. Deletes from Find duplicates too.
+- A copy or move that was **cancelled or stopped halfway can be undone**: what it had done goes back, and the folders it made go once empty. Files that replaced others stay, since the ones they replaced are gone.
+- Each transfer's card has an **Undo** button when there's something to take back.
+- Undo **survives a restart**, and an undo that couldn't finish (a file in use, say) keeps the rest: Ctrl+Z tries again.
+**Big selections**
+- Dragging 20,000 search results reads them once per drag instead of on every move of the mouse.
+- The **Drop bin** takes thousands of items without slowing down: it checks for doubles at once and only draws the rows in sight.
+**Also**
+- Settings → Files: **Show items for our other apps that aren't installed**. Turn it off and Scan with SpaceScan, Add to Shelf, Add to Reel and Back up with Backup Labs appear only once that app is on the PC.
+
+## 1.0.63 | 2026-10-29 | Bigger searches, faster deletes, your own sizes and dates
+Three wishes from a user's mail.
+**Search**
+- A search in subfolders no longer just stops at 10,000 results. It **pauses** there, and **Enter carries on** from where it stopped, as many times as you like.
+- Pick where it pauses in Settings → Files: 1,000, 10,000, 100,000 or **No limit**.
+**Custom size and dates**
+- The funnel button beside the filter box has **Custom size…**: at least, at most, or both, each in B, KB, MB or GB.
+- And **Custom dates…**: modified on or after a date, before a date, or between the two.
+- Both write their terms into the filter box (size:1.5MB-2GB, after:2026-10-01 before:2026-10-15), so they narrow the folder as you type and work in a search through subfolders too.
+**Delete**
+- **Delete sends the whole selection to the Recycle Bin in one go**: one progress window and, if you have Windows ask, one question, instead of one per file. 2,000 small files took about 9 seconds instead of a minute.
+
+## 1.0.62 | 2026-10-28 | Focus where you'd expect it, and a portable copy
+A long-time tester's newest notes: everything File Labs should keep track of for you, it now does.
+**Keeping your place**
+- **Open path** in Everything or Open-Shell, and **Show in folder** in a browser, now leave the keyboard on the file in File Labs. The hidden Explorer window File Labs takes over could keep the focus and hand it back to the other app when it closed.
+- What you paste or drop is **selected where it lands**, the first of it in sight, so three new files among a hundred are easy to find.
+- **Each tab keeps its selection and how far it was scrolled** while you're in another one.
+**The selection rectangle**
+- Holding it past the top or bottom of the list now scrolls smoothly to the end. Before, the list kept jumping back to where you started, and the count went 50, 100, 50, 100.
+- It no longer runs over the column headers.
+**Transfers and archives**
+- The Transfers window is **as tall as its cards**: one copy, one card, and it grows as more start. The speed and its chart show only while something runs.
+- **Drag files out of a ZIP or TAR** to the other pane, or to any app, and Ctrl+C copies them too. They are copied, and the archive keeps them.
+- A ZIP made with tar, whose paths start with "./", now shows its files instead of a folder called ".", and a name that starts with a dot keeps it.
+**Also**
+- **Drag a folder, a shortcut to one, or a tab onto Quick access** to pin it there.
+- Text size in Settings now applies to the Settings window too.
+- What's new goes to the taskbar when minimized, like Settings.
+- No row tooltip over the empty space to the right of the columns in Details.
+**Portable**
+- A **portable zip** comes with every release: unpack it anywhere, even on a stick. It keeps its settings in a Data folder beside it, installs nothing, and leaves the installed File Labs and its links with the other apps alone.
+
+## 1.0.61 | 2026-10-27 | Small files, several at once
+**Faster copies**
+- Copying many small files is **about twice as fast** on an SSD: files under 16 MB now go four at a time. 1,200 small files on this PC's NVMe drive took 0.31–0.38 s instead of 0.56–0.62 s.
+- It happens only where it helps: when both drives are SSDs or network shares. To or from a spinning disk, files still go one by one, so the heads don't jump between them, and big files always go one by one.
+- It's on in Settings → Transfers, **Copy small files several at once**, if you ever want it off.
+
+## 1.0.60 | 2026-10-27 | Open archives like folders, mount disk images
+**Archives**
+- **Enter on a ZIP, TAR or TAR.GZ opens it like a folder**, right in the pane: go into its folders, see sizes and dates, and the path shows where you are inside it.
+- Enter on a file inside opens a copy of it. **Ctrl+F5** extracts what you selected to the other pane, or right-click → Extract to… anywhere; files already there are left as they were.
+- In a ZIP you can also **add**: drop or paste files into it. **Del** takes items out, after asking, since the Recycle Bin can't hold them.
+- Extract here and Extract to folder now work for TAR and TAR.GZ too.
+**Disk images**
+- Right-click an ISO, IMG, VHD or VHDX → **Mount**: Windows mounts it and it opens in a new tab as a drive. Eject is in that drive's right-click menu.
+
+## 1.0.59 | 2026-10-27 | Duplicates across folders, and by name
+**Find duplicates**
+- Look in **several folders at once**: select two or more folders and right-click → Find duplicates in these folders, or right-click a folder's empty space → Find duplicates here and in the other pane. In the window, the folder names at the top open a list to add another folder or take one out.
+- Choose what counts as a duplicate: **Same content** (the bytes, as before), **Same name and size**, or **Same name**. The last two read nothing, so they're instant even on a big drive, and they find look-alikes rather than proven copies; Delete says so before anything goes.
+- A file inside two of the folders you picked is counted once.
+
+## 1.0.58 | 2026-10-27 | Search by size, date, pattern and text inside files
+**Search**
+- The **funnel button** beside the filter box sets what else to look for: a size, when it was changed, a regular expression on the name, or **text inside files**. Each choice is written into the box, so you can see it and edit it.
+- Or type the terms yourself, beside the words of the name: size:>100MB, size:1MB-100MB, within:7d, after:2026-10-01, re:"^IMG_\d+", content:"invoice".
+- Typing filters the folder as before, now with sizes and dates too. Enter searches every subfolder, and that's where text inside files is read (files up to 64 MB; ones kept only in the cloud are skipped, not downloaded).
+- A term that can't be read, like a broken regular expression, is said at the bottom instead of quietly finding nothing.
+
+## 1.0.57 | 2026-10-27 | Group by date
+**New**
+- **Group by date**, in the Sort menu (the Sort button at the bottom, or Sort by in the right-click menu): files fall under Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Earlier this year and A long time ago, newest first, each heading with how many it holds. Within a group the folder keeps its sort.
+- It's **remembered for each folder**, like its sort, so Downloads can be grouped while the rest stay as they are. Groups show in Details; turning them on in another view switches to Details.
+- A file that changes moves to Today on its own.
+
+## 1.0.56 | 2026-10-27 | Every transfer in its own colour
+The Transfers window, redrawn: the whole picture at the top, and what needs you first.
+**At a glance**
+- The **total speed** of everything running, in big figures, with each transfer's own speed beside it.
+- **One chart as wide as the window**, and it follows the window when you resize it: every running copy or move is a band in its own colour, stacked, so you see what each adds to the total.
+- Each card has a band of **the same colour** down its left edge.
+**In order**
+- Transfers sit in three groups: **Needs you** on top, then **Running**, then **Done**, and move between them on their own.
+- When files already exist, the four answers are **one row of equal buttons**, with Keep both in your accent colour. Pause, Cancel and Dismiss sit on the right of each card.
+
+## 1.0.55 | 2026-10-27 | Transfers get a window of their own
+Copies and moves no longer take room under the panes, and their buttons are easy to find.
+**Transfers**
+- Every copy and move shows in a **Transfers window** that opens with it, beside your files, while the keyboard stays in the list. When files already exist in the destination, the window comes forward with the question.
+- **Bigger buttons with names**: Pause, Cancel and Dismiss, and Keep both, Replace if newer, Replace and Skip, with Keep both in your accent colour.
+- Closing the window doesn't stop anything. The **Transfers** button at the bottom brings it back, with how many are listed.
+**This PC**
+- Right-click a drive for Windows' menu (Properties, Eject, Format…). Right-click the empty space for **Map network drive** and **Disconnect network drive**.
+- Drives in This PC can't be deleted, renamed, cut, moved or dragged away by accident, and nothing can be pasted or created in This PC itself.
+
+## 1.0.54 | 2026-10-27 | This PC, and a selection that survives scrolling
+Two fixes and six wishes from a long-time tester's newest notes.
+**Fixes**
+- **Drag a selection rectangle and scroll** with the wheel, or past the top or bottom of the list, and every file it went over stays selected. Rows that scrolled out of sight used to drop out of the selection.
+- With **Middle-click autoscroll** on, a middle click beside a folder's name in Details (its size, its date, or the space after the last column) starts the autoscroll instead of opening the folder in a new tab. A middle click on the name still opens it.
+**Sidebar**
+- **This PC** is first in Favorites: your drives, in the pane, in letter order. Up from a drive goes back to it.
+- Favorites have **Windows' own menu** on a right-click: Properties, Send to, Empty Recycle Bin and the rest.
+- A Quick access folder's menu has **Move down** next to Move up, and **Properties**. With the Windows menu chosen in Settings, it gets Windows' menu with Move up, Move down and Remove on top.
+**Also**
+- After a click on empty space clears the selection, the file you were on keeps a thin outline, so you can see where the arrow keys will carry on.
+- A column squeezed shut (Version, say) stays shut after File Labs restarts.
+- **Open path** from Everything or Open-Shell now puts the keyboard on the file it selects, so the arrow keys start right there.
+
+## 1.0.53 | 2026-10-26 | Smooth Ctrl+wheel zoom
+**Better**
+- **Ctrl+wheel zooms smoothly.** In the icon views every notch makes the icons a little bigger or smaller, from small to very large, and the tiles glide to the new size instead of the list jumping between three sizes. A quick spin no longer leaps from the smallest view to the largest: going past the smallest icons steps on to List, then Details, one at a time.
+
+## 1.0.52 | 2026-10-26 | Updates no longer leave File Labs running as administrator
+**Fixes**
+- After updating itself, File Labs started again as administrator. Windows then kept other programs from talking to it, so **Open in File Labs** in Shelf, **Open path** in Everything and dragging files in from other windows did nothing. Updates now bring File Labs back as you. This one update still comes through the old updater, so if File Labs restarted on its own, close it once and open it again.
+
+## 1.0.51 | 2026-10-25 | Find duplicates, Quick access lists, autoscroll
+Everything left on a long-time tester's list, down to the two ideas he wasn't sure were even possible.
+**New**
+- **Find duplicates**: right-click a folder's empty space → Find duplicates… lists the files that are exactly alike, in that folder or in its subfolders too. **Select extra copies** keeps the oldest of each; send the rest to the Recycle Bin or move them away. Shortcuts that open the same thing count as duplicates. It works in the background with progress and Stop, and only files of the same size are ever read.
+- **Several Quick access lists**, with names you choose. The "···" on Quick access' header, or a right-click on the header, adds, renames, reorders, deletes and switches lists, and Ctrl+D pins to the one shown. Your Quick access is the first list, and Lume still finds the folders of all of them.
+- **Middle-click autoscroll**, in Settings → Appearance: a middle click on the list's empty space leaves a round marker, and moving the mouse away scrolls the list that way, faster the further you go, smoothly at your screen's rate. A left or middle click stops it. **Up and down only** keeps a wide list from drifting sideways.
+**Right-click**
+- A drive in the sidebar, or a folder in the Folders tree, now has Windows' own menu: Properties, Eject, Format, BitLocker and the rest.
+- File Labs' own menu on a folder's empty space has **View**: XL, L and M icons, List and Details.
+**Settings**
+- **Reset to defaults** puts every setting back with one button, after asking, and each card has its own Reset. Windows integration, your tabs and Quick access stay as they are.
+- A new option closes the second pane together with its last tab. It's off unless you turn it on.
+- Tooltips wait **1.5 s** before they show, up from 1 s, and the next one waits too, so running the pointer down a list no longer pops a tooltip on every row. The wait is a slider in Settings → Files.
+**Fixes**
+- The update window minimizes to the taskbar, like Settings, and the update button brings it back up.
+- With File Labs as the default file manager, **Open path** in Everything selects the file even in a big folder, where Explorer picks it out late. File Labs used to get the folder alone, with its first file selected.
+
+## 1.0.50 | 2026-10-25 | 7-Zip, WinRAR and Open with in the menu
+More of Windows' right-click menu in File Labs' own, and six fixes from the notes of a long-time tester.
+**In the right-click menu**
+- **Open with** is now a list, as in Windows: the apps Windows suggests for the file, with their icons, then Search the Microsoft Store and Choose another app. The app you pick comes to the front, even when it was already open.
+- **7-Zip** and **WinRAR** are there when you have them, with the same commands as in Explorer: Add to archive, Add to "name.7z" or "name.rar", Compress and email and the rest. They follow your 7-Zip and WinRAR settings.
+- Files in your Google Drive folder get **Share with Google Drive**, Copy link to clipboard and Open with Google Drive; other folders get Sync or Backup this folder. They appear only with Google Drive for desktop installed.
+- **Pin to Lume** puts a file, folder or shortcut in Lume's search: type its name in Lume to open it. Unpin from Lume takes it out. It shows when Lume is installed.
+**Opening files**
+- Open with → Notepad in the Windows menu now brings Notepad to the front when it was already open, minimized or behind File Labs, instead of only lighting up its taskbar button.
+- A shortcut to a folder that no longer exists now gets Windows' own message: it says the shortcut no longer works and asks whether to delete it. Yes or No, it's your call; File Labs never removes it for you.
+**Moving around**
+- After a click on Back, Forward or Up, the arrow keys move through the files right away, starting from the folder you just came out of.
+- Pressing the gear while Settings is minimized to the taskbar brings Settings back up, in front. Help and What's new do the same.
+**Dragging**
+- When a drag scrolls the list at its top or bottom edge, the folder lit up as the drop target is always the one under the pointer. It used to stay on the row where the scrolling began and slide away with it.
+**Settings**
+- "Summary cards above the panes" now reads "below the panes", where the cards have been since the tabs moved to the top.
+
+## 1.0.49 | 2026-10-25 | Smooth, and easy to spot
+**A new icon**
+- File Labs has a new icon: a dark folder with two panes on a pink and orange tile. It fills its whole square, so it's easy to spot in the taskbar, even on a 4K screen.
+**Smooth everywhere**
+- Windows and dialogs now fade and grow in as they open, and fade out as they close. The address suggestions, the drop bin, the preview pane and the second pane fade in too.
+- Copy and move progress bars move at your screen's rate instead of a few times a second, and dragging files to the edge of a list scrolls it just as smoothly.
+- The first menu you open after starting File Labs appears at once, instead of after half a second. Settings and Help open straight away.
+- Right-clicking a backup file on a sleeping network drive no longer freezes the window.
+- Turn off animations in Settings, or in Windows, and everything appears at once, as before.
+**Easier scrolling**
+- In a folder with thousands of files, the scroll bar is never shorter than 40 pixels, so it's easy to grab.
+**What's new**
+- Every release here now has its picture.
+
+## 1.0.48 | 2026-10-23 | One home for the program, one for your settings
+All Protagonist Labs apps now live in the same two places, so they're easy to find, back up and remove. File Labs moves over by itself; nothing to do on your side.
+**Where things are now**
+- The program installs to **C:\Program Files\ProtagonistLabs\File Labs**, for everyone on this PC. Installing and updating now show the Windows permission prompt once.
+- Your settings, folder sizes, Quick access, editor tabs and the editor's browser data are all in **%AppData%\ProtagonistLabs\File Labs**, one folder instead of two.
+**Moving over**
+- The first install of this version moves your data in one step and removes the old copy from your user folder, its Start menu entry included. A desktop or taskbar shortcut you had keeps working and now opens the new copy.
+- If File Labs opens folders and Win+E for you, or starts with Windows, those keep working: they're pointed at the new copy.
+- If something held a file open during the move, nothing is copied halfway: File Labs keeps using the old folder and tries again the next time it starts.
+**Updates**
+- Updating asks for permission first. Say no and nothing changes; File Labs tells you the update wasn't installed and carries on.
+**Works with**
+- Shelf, Reel, SpaceScan and Backup Labs are found wherever they're installed, in the new shared folder or the old per-user one, and film posters from Reel's new data folder show in the preview.
+
+## 1.0.47 | 2026-10-22 | The Name line stays on the Name column
+Two small fixes from a sharp-eyed user, both about the list showing exactly what's there.
+**Details view**
+- The faint line that marks where the Name column ends now sits exactly on the column's edge at any width. With the list's text size in Settings set to anything other than 100%, it used to drift off the edge, and further the wider Name got.
+**New files**
+- A program or installer that was still being written while its folder was open, such as a fresh build, now shows its own icon and version once it's finished, instead of a plain setup icon and an empty Version cell.
+
+## 1.0.46 | 2026-10-22 | Show in folder lands on the file, and the list scrolls the way you move
+Three requests from a File Labs power user, all about getting to the right file without hunting for it.
+**Show in folder**
+- When another program asks File Labs to show a file, such as **Open path** in Everything, the file's folder opens with that file selected, in view and ready for the keyboard. Programs that send Explorer's own "/select," form work too.
+**Scrolling**
+- Settings → Appearance → **Smooth scrolling** makes the mouse wheel glide through the file list instead of jumping a few rows at a time. It stays off unless you turn it on.
+- Dragging files near the top or bottom edge of the list now scrolls it, faster the closer you get to the edge, whether the files come from File Labs or from another app. Move away from the edge and it stops.
+**Deleting**
+- **Delete permanently** (Shift+Delete) now shows the Windows progress window for anything that takes more than a moment, with Cancel, instead of working out of sight. With the delete sound off in Settings it stays silent.
+
+## 1.0.45 | 2026-10-22 | Easier to see where a selection starts, and readable renames
+Three small things that make everyday use smoother, all from your feedback.
+**Selecting**
+- In Details, a faint line now marks where the Name column ends. Press to the right of it on any row and drag to select with a rectangle; press on the name to pick the file up.
+**Renaming**
+- The selected part of a name is easy to read again with any accent colour. With a red accent it used to turn into red on red.
+**Starting with Windows**
+- Settings → Windows integration → **Start with Windows, hidden next to the clock** can be ticked straight away; it turns on the icon by the clock it needs. It stays off unless you turn it on.
+
+## 1.0.44 | 2026-10-22 | Opens up to three times faster, and can be ready before you need it
+File Labs now opens up to three times faster. A user told us the window took three to five seconds to appear on a laptop running on battery, so we timed every step of the start and moved everything that didn't need to happen before the first frame.
+**Faster from the first click**
+- On a slow, laptop-like CPU the window now appears in **1.9 s instead of 5.2 s**, and is ready to use in 2.7 s instead of 10.2 s. On a fast PC it opens in 0.8 s.
+- The folder sizes File Labs remembers are read after the window appears, and your files show up right after the first frame.
+- The folder-size file tidies itself: paths that loop through a folder link are dropped. On our PC it shrank from 277 MB to 6.6 MB.
+- Opening File Labs while it's already running (a folder double-click, Win+E) takes about **75 ms**.
+**Ready before you need it**
+- Settings → Windows integration → **Start with Windows, hidden next to the clock** (with Close to the notification area on). File Labs gets ready when you sign in, and even the first window of the day opens in under a tenth of a second.
+**See it for yourself**
+- Settings → About shows how long the last start took, to the window and to your files, and whether the PC was on battery.
+**Also**
+- Closing File Labs right after opening it no longer risks saving only part of the folder sizes.
+- What's new has new banners: twelve pictures of File Labs itself, in more colours.
+
+## 1.0.43 | 2026-10-22 | Tabs at the top, a Drop bin, history and Group into folder
+- **No more title bar.** The tabs are the top row, with minimize, maximize and close at its right end. File Labs' name moved to the top of the sidebar, and Check for updates, What's new, Help and Settings are one row of icons at its bottom. The summary cards sit under the panes.
+- **Drop bin.** Collect files from several folders (drag them onto the bin at the bottom of the sidebar, or press Ctrl+B), then Copy here or Move here sends them all at once.
+- **History.** The button left of minimize lists the folders you visited and the tabs you closed. Ctrl+Shift+T reopens the last closed tab.
+- **No duplicate tabs.** A folder opened from Explorer, another app or Win+E switches to the tab that already shows it.
+- Right-click → **Group into new folder…** moves the selection into a new folder. **Copy to / Move to** list the folders you copied or moved to lately, or let you choose one.
+- Settings → Windows integration → **Close to the notification area**: closing hides File Labs next to the clock, so it opens again at once.
+- **What's new** lists every release by month, each under its own banner, and works offline.
+- **Help** (F1) now covers everything File Labs does, by topic.
+
+## 1.0.42 | 2026-10-21 | Arrows, Delete and Paste into folder behave like Explorer
+- Arrow keys after a click on empty space carry on from the row you were on, as in Explorer.
+- After Shift+Delete (or Delete), the next file is selected instead of nothing.
+- The preview pane can no longer be dragged wider than the window.
+- Recycle Bin: drag to select several items (left or right button); Ctrl adds.
+- Open with → Notepad: a minimized or hidden Notepad window is brought forward with your file.
+- New: a View submenu (icon sizes, List, Details) at the top of the Windows menu on empty space.
+- The mouse wheel scrolls the list while you drag files.
+- The active tab has an accent line along its top.
+- Right-click a folder or a shortcut to one → Paste into folder.
+- Settings → Files: sort shortcuts to folders with the folders (off by default).
+
+## 1.0.41 | 2026-10-20 | What Reel knows about a video, above its preview
+- With Reel 1.13 installed, a video from your Reel library gets a line above its preview (and in Quick View): its poster, then for example "Heat (1995) · watched 12 Oct · Reel", or "The X-Files — S02E04 Memento Mori · not watched · Reel" for an episode.
+- "Reel" in that line opens Reel. The preview's own play button stays the only one.
+- Nothing changes for videos that aren't in Reel, or when Reel isn't installed.
+- Works with: Reel's line says it puts a film's poster and watched state above the preview.
+- Safer: File Labs never contacts a network path just to check whether another app is installed.
+
+## 1.0.40 | 2026-10-20 | Stash and Backup Labs backups previewed and opened in their apps
+- File Labs recognises Stash and Backup Labs backups (`.stash`, `.bkl`, and their older `.zip` ones). The preview shows the date, size and whether the backup is encrypted; for Stash also the mail folders and how many messages each holds, for Backup Labs the number of files and where they came from.
+- "Open in Stash" / "Open in Backup Labs" in the preview, and Enter or a double-click on the file, opens it in its app (Stash 2.1.0 or Backup Labs 1.3.0 and later). Without the app, the button leads to its page.
+- Ordinary zip files behave exactly as before.
+
+## 1.0.39 | 2026-10-18 | Folder shortcuts open and take drops, drop target lit, whiter selection, dark Windows menu
+- Shortcuts to folders behave like folders: middle-click opens the folder in a new tab, double-click opens it, and files dropped on the shortcut go into the folder.
+- While you drag, the folder the files would go into lights up, in a colour apart from the selection.
+- Selected names are whiter: a deeper selection colour, and the pane that isn't active no longer dims its selection.
+- The Windows right-click menu is dark in dark mode.
+- An app opened from the Windows menu (Open with → Notepad) can come to the front.
+- Settings minimizes to the taskbar, and a double-click on a slider's handle puts it back to its default.
+- New option under Windows integration: "Win+E opens File Labs" — switch it off to keep Win+E for File Explorer.
+- The bottom bar shows Ctrl+P One / two panes before Alt+P Preview.
+
+## 1.0.38 | 2026-10-17 | F5 refreshes, Ctrl+drag duplicates, right-drag selects, readable selection
+- **F5 now refreshes**, as in other file managers. Copy to the other pane moved to **Ctrl+F5** (F6 still moves).
+- Ctrl+drag a file or folder inside its own folder to duplicate it, as in Explorer: "name - Copy.ext", "name - Copy (2).ext". Pasting copied files into their own folder does the same, and Ctrl+Z removes the duplicate.
+- Right-drag selects with a rectangle, and letting go opens the menu for what it selected. A plain right-click works as before.
+- New "Ctrl+P One / two panes" button in the bottom bar.
+- Selected names are white on a solid selection that a bright wallpaper can no longer wash out; light accents get dark text.
+- The mouse wheel scrolls the sidebar over the Folders tree too.
+- The sideways scrollbar is as thin and rounded as the vertical one.
+
+## 1.0.37 | 2026-10-16 | Click to rename, Ctrl+drag copies, Name keeps its width, sort per folder, preview pane
+- Click to rename: a slow second click on the name of the selected file renames it, as in Explorer.
+- Ctrl+drag copies files and folders, to the other pane, Explorer or another app. Drops follow Explorer's rules: Ctrl copies, Shift moves, same drive moves, another drive copies.
+- Fixed a crash when Ctrl+dragging several files.
+- The Name column keeps the width you drag it to, also after a restart; a list wider than the pane scrolls sideways. Double-click Name's edge to let it fill the pane again.
+- Each folder remembers its own sort order.
+- New preview pane (Alt+P, or Preview in the bottom bar): the selected file of the active pane beside the panes — pictures, PDFs, text, folders and more.
+- Alt+F4 closes File Labs again instead of opening the editor.
+
+## 1.0.36 | 2026-10-16 | Checks for updates every hour; a failed check says so
+- File Labs now looks for a new version every hour while it's open, and still checks a few seconds after it starts.
+- If Check for updates can't reach GitHub (no connection, or GitHub is busy), it now says so instead of saying you have the latest version.
+
+## 1.0.35 | 2026-10-15 | Rename that behaves like Explorer, a steady rectangle and tab row
+- F2 rename works like Explorer: you can type right away, arrow keys move the cursor, a click anywhere else keeps the new name, Esc cancels, and long names scroll to their end.
+- Double-clicking a word while renaming selects the word instead of opening the file.
+- The drag-to-select rectangle is drawn under the pointer when the file list has a larger text size.
+- Esc in the file list no longer jumps to the top.
+- Hover a file to see its full name, type, size and date (can be turned off in Settings → Files).
+- The tab row no longer twitches when a pinned tab is active.
+- Details view: a wider empty strip right of the columns; right-click it for New folder, Paste, Refresh.
+- Resizing columns right of Name follows the mouse instead of jumping.
+- QuickLook previews the document behind a shortcut.
+- New option: no sound for Shift+Delete (Settings → Files).
+- "Close other tabs" in the tab menu (pinned tabs stay), and Ctrl+F5 refreshes.
+- Fixed two crashes: opening some folders with shortcuts, and a file changing in the hidden pane's folder in one-pane mode.
+
+## 1.0.34 | 2026-10-15 | Protagonist Labs ecosystem card, Quick access for Lume, Works with
+- Your Quick access folders now show up in Lume's search, and open in File Labs.
+- Settings → About has a short "Works with" list of the sister apps that add something to File Labs.
+- Fixed: "Scan with SpaceScan" on a whole drive (like D:\) now opens the right drive.
+- Everything stays on your PC: the apps share a folder in AppData, nothing is sent anywhere.
+
+## 1.0.33 | 2026-10-14 | A place to click and drop for the folder itself
+- **A place to click for "this folder".** In Details, the strip right of the last column is now empty space: a click there clears the selection, so a paste goes into the folder you are looking at, not into a subfolder that happened to be selected.
+- **Drop onto the drive strip** between the address bar and the files to put files in the folder shown, whatever is selected. It lights up while something is dragged over it; a click on it clears the selection too.
+
+## 1.0.32 | 2026-10-14 | Summary cards compact or hidden, the folder you left stays selected, the scroll track pages
+- The summary cards above the panes (drive, folder, selection) can be made compact, one line each, or hidden: Settings → Summary cards above the panes.
+- Going up to a folder, by Up, Back, a breadcrumb or a typed path, keeps the folder you just left selected, so a long listing does not start over from the top.
+- A click on the empty part of a scroll bar scrolls a page, as in Windows.
+
+## 1.0.31 | 2026-10-13 | Tabs shrink back after the window widens
+- **Tabs shrink back after the window widens.** Making the window narrow wrapped the tabs into several rows; widening it again left the tab row that tall, with stretched tabs. It now fits the tabs again.
+
+## 1.0.30 | 2026-10-10 | Text size per area, drag to reorder Quick access, middle-click on the path's empty part
+- **Text size per area**: Settings → Appearance now has a size for the sidebar, the tabs, the path bar and the file list, each from 80% to 150% on top of the window's text size. A bigger file list with a compact sidebar, for example.
+- **Reorder Quick access** by dragging a pinned folder up or down.
+- **Middle-click on the empty part of the path** opens the folder above in a new tab.
+
+## 1.0.29 | 2026-10-10 | A background image, with strength, blur and brightness
+- **Background image**: Settings → Appearance → Background image. Pick any picture; it fills the window behind the panes. Three sliders: **Strength** (how much of it shows), **Blur** and **Brightness** (darker or lighter), so the lists stay readable on any picture.
+
+## 1.0.28 | 2026-10-10 | Tabs wrap into rows instead of shrinking
+- **Tabs on several rows**: when tabs would get narrower than 120 px, they wrap into more rows instead of shrinking further. The rows stay where they are when you switch tabs, so a tab never jumps away from where you left it. Dragging to reorder works across rows.
+
+## 1.0.27 | 2026-10-10 | Space can open QuickLook
+- **QuickLook**: for QuickLook (QL-Win) users, Settings → Files → Space opens QuickLook. While it is running, Space previews in QuickLook, with all its plugins, and the preview follows the selection as you move, the way it does in Explorer. When it is not running, Space opens Quick View as before. Off by default.
+
+## 1.0.26 | 2026-10-10 | One pane, text size, pinned tabs, F1 help
+- **One pane**: hide the right pane, Explorer style. Ctrl+P switches, or Settings → One pane. F5/F6 bring the second pane back, since they copy into it.
+- **Text size**: Settings → Appearance → 100 / 115 / 130 / 150 %. The whole window grows, text, icons and rows together.
+- **Pinned tabs**: right-click a tab → Pin. Pinned tabs sit at the left, have no close button, ignore Ctrl+W and middle-click, and are remembered.
+- **Middle-click on Back, Forward, Up and any part of the path** opens that folder in a new tab, as it already did on folders, the sidebar and the tree.
+- **Sorting keeps your place**: the selected file stays in sight and keeps the keyboard after the order changes.
+- **Shift+Del, Enter** deletes permanently, as in Explorer. Yes is now the default, and Windows no longer asks a second time.
+- **Help (F1)**: every key and feature in one searchable window, also from the sidebar.
+
+## 1.0.25 | 2026-09-30 | Scripts run on Enter, like in Explorer
+- **Scripts run on Enter.** .bat and .cmd files now run when opened, like in Explorer, instead of opening in the editor. Edit (F4) in the right-click menu still edits them.
+- Files opened from File Labs start in their own folder, so scripts that use relative paths work.
+
+## 1.0.24 | 2026-09-29 | The editor gets tabs, a status bar and a memory
+The editor grows up:
+- **Tabs.** Every file opens as a tab in one editor window. Ctrl+Tab and Ctrl+PgUp/PgDn switch, Ctrl+W or a middle click closes, and a dot marks unsaved changes. Closing the window asks once for all of them.
+- **Status bar** with line and column, and the language, encoding (UTF-8, UTF-8 with BOM, UTF-16), line endings (CRLF/LF) and indentation — click any of them to change it.
+- **Changed on disk?** If another program changes an open file, a bar offers to reload it or keep what you have.
+- **Your tabs come back** the next time you open the editor, cursors where you left them.
+- **Settings** (the gear): font size, word wrap, minimap, whitespace, tabs or spaces. Ctrl+mouse wheel zooms.
+- **Markdown preview** beside the text (Ctrl+Shift+V).
+- **Compare in editor:** select two files, right-click, and see them side by side with the differences marked.
+- **Save as administrator** for files like hosts that need it.
+- The editor uses your File Labs accent colour, and its questions are in File Labs' own style.
+
+## 1.0.23 | 2026-09-29 | A built-in code editor
+- **Built-in code editor.** F4, or Edit in the right-click menu, opens a file in the editor from VS Code: colours for about 80 languages (PHP, HTML, JSON, PowerShell, Python, C#, SQL, YAML…), Format Document with Shift+Alt+F, multi-cursor, find and replace. Ctrl+S saves, keeping the file's encoding.
+- Enter or double-click on a code or text file now opens it in the editor. Prefer the app Windows has for it? Settings → Files → turn off *Open code and text files in the File Labs editor*.
+
+## 1.0.22 | 2026-09-29 | Back up with Backup Labs in the context menu
+Back up with Backup Labs, in the right-click menu.
+- **Back up with Backup Labs** on folders and files, several at once too, opens Backup Labs, our free backup app, on a new job that has them as what to back up. Pick where the backups go and it is ready. Needs Backup Labs 1.0.2 or newer.
+- The same item is in the menu of a pane's empty space, for the folder you are in.
+- If Backup Labs is not installed, the item opens its page.
+
+## 1.0.21 | 2026-09-29 | Add to Shelf and Add to Reel in the context menu
+Add to Shelf and Add to Reel, in the right-click menu.
+- **Add to Shelf** on folders and .exe files hands them to Shelf, our game library, which offers them in its Import Games list. Needs Shelf 3.59.0 or newer.
+- **Add to Reel** on folders and videos hands them to Reel, our film library, which adds a video as a film and asks what a folder is: one film, a folder of films or a folder of series. Needs Reel 1.9.11 or newer.
+- Both work whether the app is already running or not, and on several selected items at once. If the app is not installed, the item opens its page.
+
+## 1.0.20 | 2026-09-29 | "show in folder" from other apps opens File Labs
+"Show in folder" from other apps now opens File Labs.
+- qBittorrent's "Open destination folder", a browser's "Show in folder" and similar commands used to open File Explorer even with File Labs as your default. They now open File Labs, with the file selected.
+- The Explorer window they would have opened is never shown.
+- This PC, Control Panel, the Recycle Bin and other places only Explorer can show still open in Explorer.
+- "Open in File Explorer" and "Show in File Explorer" from File Labs' own menu still open Explorer.
+Requires File Labs to be your default file manager (Settings → Windows integration).
+
+## 1.0.19 | 2026-09-29 | Scan with SpaceScan in the context menu
+Right-click a folder (or the empty space in a pane) and pick **Scan with SpaceScan** to see what is filling it up. If SpaceScan is not installed, the item opens its page.
+
+## 1.0.18 | 2026-09-27 | Striped rows and a bolder age bar
+Easier to read long lists, and recent files stand out.
+- Every other row is a touch lighter, so a row is easy to follow across.
+- The age bar left of each name is a wider block in the age colour: files changed minutes or hours ago are easy to spot down a long list.
+- The age badge is more precise under a day: 4h 56' instead of 4h.
+
+## 1.0.17 | 2026-09-27 | Names sort the way Explorer sorts them
+Names sort the way Explorer sorts them.
+- Folders and files starting with a symbol (_drafts, ~temp, (old), #tags) now come first instead of last.
+- Numbers sort by value: folder2 comes before folder10.
+- The same order in the list, the Folders tree and the path bar's folder menus.
+
+## 1.0.16 | 2026-09-27 | Every folder size remembered, a new stats bar, colour wheel
+**Folder sizes are remembered — all of them**
+- Scanning a folder now remembers the size of every folder inside it. Open any folder below one that was scanned and its sizes are there at once.
+- Leave a folder while it is being measured and nothing is lost: coming back continues from where it stopped.
+- Sizes survive restarts (saved every two minutes and on exit) and load in the background, so startup doesn't wait.
+- When a folder changes, its size and every total above it are measured again.
+**A new stats bar**
+- Drive: free space, used of total, and a capacity bar that turns red and glows when the drive is over 90% full.
+- This folder: how many folders and files, and a bar showing what it's made of (images, video, archives, programs, code…).
+- Selection: its size, or — when nothing is selected — the latest change in the folder.
+**Looks**
+- Nearly full drives in the sidebar are bright red with a soft glow.
+- The active pane's edge glows in your accent colour.
+- Settings → Accent colour now has a colour wheel with a brightness slider; the app changes colour live as you drag.
+
+## 1.0.15 | 2026-09-26 | Faster folder changes, no NAS freezes, safer moves
+Faster, and safer with files.
+**Speed**
+- Changing folders or tabs is 4× faster (≈400 ms → ≈90 ms of frozen window) on PCs running password managers, Logitech Options, ShareX, ChatGPT or screen readers — most PCs.
+- A NAS or network drive that is off no longer freezes the window for 21 seconds.
+- Startup no longer waits for every drive to answer.
+- Quick View steps through large photos without freezing.
+- Win+E brings an open File Labs to the front almost instantly.
+- Thumbnail memory is capped.
+**Fixes**
+- Files that grow or change in place (downloads, logs) show their new size and date live.
+- A folder that keeps changing no longer drops your selection or scroll position.
+- Moving a folder onto a folder with the same name merges them, like Explorer.
+- Undo is no longer offered where it could remove files that were already there.
+- Junctions inside a moved folder are left alone.
+- Settings and caches can no longer be left empty by a crash or shutdown.
+- Screen readers now read file names in the list.
+- Updates are checked against GitHub's published SHA-256 before installing.
+- Settings → About: feedback email and website links.
+
+## 1.0.14 | 2026-09-24 | The accent reads as a colour, and a slider tunes it
+The accent colour was drawn at low alpha over an already translucent window, so it washed out twice and a selected row read as grey. The tints are stronger now.
+- Selected rows, the marquee and the active pane's edge are noticeably more blue.
+- Settings > Appearance has a **Strength** slider (30-250%) so the accent can be tuned without a new build.
+- The coloured file-kind glyph went from 50% to 90% opacity.
+
+## 1.0.13 | 2026-09-23 | The icon views only build what is on screen
+- **Zooming is smooth on big folders.** The icon and list views used to build every item — C:\Windows\System32 (5 001 files) in XL icons froze the window. They now build only what is on screen.
+- A wheel spin applies once instead of once per notch, and switching view rebuilds the list a single time.
+- Thumbnails are no longer re-fetched at a new size for every zoom step.
+
+## 1.0.12 | 2026-09-23 | Ctrl+wheel zooms the view
+- **Ctrl + mouse wheel** makes the thumbnails bigger and smaller: it steps through the five view modes, Details → List → M → L → XL icons, and back down again.
+
+## 1.0.11 | 2026-09-23 | Folder cache, motion, appearance settings
+- **Folders are cached**, so switching tabs or going back to a folder is instant: an unchanged folder is not re-read at all and keeps its scroll position, icons and sizes. Icons, thumbnails and sync badges are cached too, and the folders you are likely to open next (other tabs, subfolders, the sidebar's) are read in the background.
+- **Smoother scrolling**: pixel scrolling instead of jumping a row at a time.
+- **Motion**: short fades when a folder is read, when panes change, in Quick View, and a transfer card sliding in. Can be switched off in Settings.
+- **Settings → Appearance**: accent colour (8 colours or any #RRGGBB), row height (Compact / Normal / Roomy), animations on or off.
+- **Updates**: checked every 10 minutes, plus a Check for updates button in the sidebar.
+- Fixed the white selection block in the Folders tree, and the status bar losing its message every 10 seconds.
+
+## 1.0.10 | 2026-09-23 | Sorting everywhere, live drive space, multi-item properties
+- **Sorting in every view**: a Sort button in the pane footer and a Sort by submenu in the right-click menu, so the icon and list views can be sorted too. Sorting by Version now works.
+- **Drive space keeps up**: the sidebar and the figures at the top refresh every 10 seconds and right after a copy, move or delete — no restart needed.
+- **Right-click keeps the selection**: clicking a file name with several items selected no longer drops them.
+- **Properties of several items** opens Windows' combined dialog (total size, counts).
+
+## 1.0.9 | 2026-09-21 | Double-click opens folders and files again
+- Double-clicking a folder opens it again, and double-clicking a program or file launches it (broken in 1.0.8; Enter still worked).
+
+## 1.0.8 | 2026-09-21 | Search, zip, undo, Recycle Bin, sync badges and more
+- **Search in subfolders**: type in the filter box and press Enter (wildcards like *.log work, Esc goes back)
+- **Address bar** suggests folders as you type; the arrows between path segments list the folders inside
+- **Middle click**: folders open in a background tab, tabs close
+- **Drag to select** from empty space, or from the Size/Date columns in Details
+- **ZIP**: Compress to ZIP, Extract here, Extract to folder
+- **Undo (Ctrl+Z)** for renames, new files/folders, zips, shortcuts, and copies/moves without conflicts
+- **Shift+Delete** deletes permanently, always asking first
+- **Rename many** (F2 with several selected): [N] name, [C] counter, [E] extension, find/replace, live preview
+- **Selection**: Num+ by pattern, Num- to deselect, Num* invert; **Shift+F2** compares the two panes
+- **Recycle Bin** in the sidebar: restore, delete, empty
+- **Network**: \\server lists its shares
+- **Menu**: SHA-256 checksum, Create shortcut, Run as administrator
+- **Ctrl+G in Open/Save dialogs** jumps to the folder open in File Labs
+- **Folders tree** in the sidebar
+- **Quick View** shows Office, HTML, mail and more through Windows' own previewers
+- **Sync badges** from Google Drive and Nextcloud on icons, updated live
+- Fixed a crash when clicking a file name
+
+## 1.0.7 | 2026-09-21 | Typing an address works again
+- Typing an address and pressing Enter now goes to that folder (it used to stay put).
+- Paths pasted with quotes around them, like Explorer's Copy as path, are accepted.
+
+## 1.0.6 | 2026-09-20 | Browser-shaped tabs
+**Tabs have the browser shape** — rounded top corners flaring outwards at the bottom, like FilePilot's. The active tab still shows the panel's own surface, whatever opacity you set.
+
+## 1.0.5 | 2026-09-20 | Tabs you can drag and that survive a restart
+**Tabs can be dragged.** Drag a tab to reorder it, or drop it on the other panel's tab bar to move it there. A line shows where it will land.
+**Tabs survive a restart.** The open tabs of both panels, and which one was active, are remembered, so File Labs reopens in the folder you left it in.
+**Switching tabs is instant** — from about 1.2 seconds to under 20 ms. Folders you've visited are kept in memory and painted immediately while being re-read in the background, and the list no longer scrolls itself into place when there's nothing to scroll to. Sidebar and tab icons are fetched in the background, which alone could take most of a second on a network drive.
+
+## 1.0.4 | 2026-09-20 | Sidebar sections you can fold and reorder
+**The sidebar is now three panels: Quick access, Favorites and Drives.**
+- Each has its own border and header. Click a header to fold that section away.
+- Drag a header to reorder the sections. A line shows in the gap where the panel will land.
+- The order and which sections are folded are remembered between sessions.
+
+## 1.0.3 | 2026-09-20 | Rename in the list, and the version in the title bar
+**Rename in the list.** F2 turns the row into an edit box, the way Explorer does it: the extension stays out of the selection, Enter keeps the new name, Esc cancels, and clicking elsewhere keeps it. The row being renamed stays bright inside a bordered box while the rest of the list dims, so it's obvious what you're renaming. Dragging inside the box selects text instead of starting a file drag.
+**New folder** asks in File Labs' own window instead of the old Windows input box.
+**The title bar shows the version.**
+
+## 1.0.2 | 2026-09-20 | Self-update, folder-size cache, New file dialog
+**Self-update.** File Labs now updates itself: it checks shortly after launch and every 30 minutes, downloads the installer, and restarts into the new version. "Later" silences a version until the next launch, and Settings → About has a manual check.
+**Folder sizes are remembered between sessions.** Opening a full 12 TB drive used to rescan everything; now the sizes are there immediately (49 s of CPU → 1.2 s in a real measurement). A size is reused only while the folder itself is unchanged; Ctrl+R rescans.
+**Folders open without freezing the window.** Reading a folder and asking the drive for free space — slow on network drives — happen in the background.
+**New file and New folder.** Ctrl+N asks which type of file to create, using the same list Explorer's New menu shows, plus everyday types it may be missing (text, Markdown, JSON, CSV, PowerShell, batch). Ctrl+Shift+N makes a folder. Both have buttons in the bottom bar.
+**Looks.** Real Windows icons in the sidebar and on tabs, the active tab now shares the panel's surface, and a file that has been cut shows a dimmed icon.
+
+## 1.0.1 | 2026-09-19 | Speed chart in decimal MB/s, like every other figure
+- The transfer speed chart uses the same units as the rest of the app (1 MB = 1000 KB). Its axis used 1024-based units under an MB/s label, so it could disagree with the live reading next to it.
+
+## 1.0.0 | 2026-09-19 | First public release
+First public release.
+Two panes with tabs, copy and move through the Ferry engine (one scan, one conflict decision per job, pause, live speed chart, optional xxHash3 verification), Quick View on Space, folder sizes, Explorer's thumbnails and real right-click menu, and an optional switch to make it the default file manager (folders, drives, Win+E). Windows 11.

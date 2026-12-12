@@ -217,7 +217,7 @@ pub fn write_cards(quick: &[(String, Vec<String>)]) {
     let (root, exe) = (crate::reel::root(), crate::exe());
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
     let data = crate::settings::data_dir().to_string_lossy().into_owned();
-    let card = format!("{{\"schema\":1,\"updated\":\"{now}\",\"id\":\"filelabs\",\"name\":\"File Labs\",\"version\":\"{}\",\"exe\":{},\"data\":{},\"edition\":\"free\",\"paid\":false,\"page\":\"https://protagonistlabs.app/filelabs/\",\"commands\":{{\"open\":[\"{{path}}\"]}}}}",
+    let card = format!("{{\"schema\":1,\"updated\":\"{now}\",\"id\":\"filelabs\",\"name\":\"File Labs\",\"version\":\"{}\",\"exe\":{},\"data\":{},\"edition\":\"free\",\"paid\":false,\"page\":\"https://protagonistlabs.app/filelabs/\",\"commands\":{{\"open\":[\"{{path}}\"],\"duplicates\":[\"--duplicates\",\"{{path}}\"]}}}}",
         crate::VERSION, q(&exe), q(&data));
     let mut seen = std::collections::HashSet::new();
     let items: Vec<String> = quick.iter().flat_map(|l| l.1.iter()).filter(|f| seen.insert(f.to_lowercase())).map(|f| {

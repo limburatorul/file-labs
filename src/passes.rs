@@ -105,7 +105,7 @@ impl Passes {
                 match shared_icon(e) {
                     Some(ext) => {
                         if by_ext.lock().unwrap().contains_key(&ext) { continue; }
-                        if let Some(img) = shell::icon(Path::new(&path), 32, true) { by_ext.lock().unwrap().insert(ext.clone(), texture(&ctx, &ext, img)); }
+                        if let Some(img) = shell::icon(Path::new(&path), 32, true) { let t = texture(&ctx, &ext, img); by_ext.lock().unwrap().insert(ext.clone(), t); } // never egui under this lock: the list holds it while it draws
                     }
                     None => if let Some(img) = shell::icon(Path::new(&path), 32, true) { let _ = e.icon.set(texture(&ctx, &path, img)); }
                 }
@@ -121,9 +121,7 @@ impl Passes {
                 let Some(img) = shell::overlay(Path::new(&path)) else { continue };
                 let n = made.len();
                 let t = made.entry(img.rgba.clone()).or_insert_with(|| texture(&ctx, &format!("badge{n}"), img)).clone();
-                let mut m = by_ext.lock().unwrap();
-                m.insert("badge:".into(), t.clone());
-                m.insert(format!("badge:{}", path.to_lowercase()), t);
+                { let mut m = by_ext.lock().unwrap(); m.insert("badge:".into(), t.clone()); m.insert(format!("badge:{}", path.to_lowercase()), t); }
                 ctx.request_repaint();
             }
         });

@@ -103,6 +103,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
     // run by the installer, as the signed-in user: the cards sister apps read, then the switches it was given
+    if args.first().map(String::as_str) == Some("--duplicates") { std::process::exit(duplicates(&args[1..])); }
     if has("--installed") { ops::write_cards(&s.quick_lists); return Ok(()); }
     if has("--set-default") || has("--unset-default") {
         if !test_copy() { shell::set_default_file_manager(has("--set-default"), &exe(), s.take_win_e); }
@@ -654,6 +655,36 @@ fn path_arg(args: &[String]) -> String {
     let mut s = args.iter().filter(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>().join(" ").trim().to_string();
     while s.starts_with('/') { match s.find(',') { Some(c) if c > 0 => s = s[c + 1..].trim_start().to_string(), _ => break } }
     s.trim_matches('"').trim().to_string()
+}
+
+/// `FileLabs.exe --duplicates <folder>… [--by content|name|name-size] [--hidden] [--top-only]`, as in 1.0: the Find
+/// duplicates search without the window, for Cron Labs and scripts. Each group: what they share, then its files, biggest
+/// saving first. Exit code: 0 none found, 1 found, 2 a folder missing or unreadable.
+fn duplicates(args: &[String]) -> i32 {
+    use std::io::Write;
+    let folders: Vec<std::path::PathBuf> = args.iter().take_while(|a| !a.starts_with("--")).map(std::path::PathBuf::from).collect();
+    let by = match args.iter().position(|a| a == "--by").and_then(|i| args.get(i + 1)).map(String::as_str) {
+        Some("name") => tools::dupes::Match::Name, Some("name-size") => tools::dupes::Match::NameAndSize, _ => tools::dupes::Match::Content,
+    };
+    if folders.is_empty() { eprintln!("Name at least one folder."); return 2; }
+    if let Some(f) = folders.iter().find(|f| !f.is_dir()) { eprintln!("No such folder: {}", f.display()); return 2; }
+    let has = |a: &str| args.iter().any(|x| x == a);
+    let groups = tools::dupes::find_duplicates(&folders, !has("--top-only"), has("--hidden"), by, &Default::default(), &|p| shell::shortcut_target(p).map(|(t, _)| t));
+    let mut out = std::io::stdout().lock();
+    let mut free = 0;
+    for g in &groups {
+        let what = match by {
+            _ if g[0].is_shortcut => "shortcuts to the same place".to_string(),
+            tools::dupes::Match::Name => format!("named {}", g[0].path.file_name().unwrap_or_default().to_string_lossy()),
+            _ => format!("{} each", entry::fmt_size(g[0].size as i64)),
+        };
+        let w = tools::dupes::waste(g, by);
+        free += w;
+        let _ = writeln!(out, "{} files, {what}, {} to free", g.len(), entry::fmt_size(w as i64));
+        for f in g { let _ = writeln!(out, "  {}", f.path.display()); }
+    }
+    let _ = if groups.is_empty() { writeln!(out, "No duplicates.") } else { writeln!(out, "{} group(s), {} files, {} to free.", groups.len(), groups.iter().map(Vec::len).sum::<usize>(), entry::fmt_size(free as i64)) };
+    if groups.is_empty() { 0 } else { 1 }
 }
 
 /// Whether a saved window place still meets a connected screen.
