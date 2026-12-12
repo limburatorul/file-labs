@@ -30,6 +30,38 @@ pub fn backdrop(hwnd: isize, kind: u32, th: &Theme) {
     set(33, if th.radius == 0.0 { 1 } else { 2 }); // DWMWA_WINDOW_CORNER_PREFERENCE: square, round
 }
 
+/// The frame reaches over the whole window (for the backdrop), and Windows draws its own caption buttons in it,
+/// faintly, behind ours. The theme attribute stops that in a normal window; maximized, only a window without the
+/// system-menu style is spared. Once, before the first frame: changing the style later brings them back. The menu
+/// still opens from a right-click on the tab row or the title (`system_menu`); Alt+Space no longer opens it.
+pub fn hide_system_caption(hwnd: isize) {
+    #[link(name = "uxtheme")]
+    extern "system" { fn SetWindowThemeAttribute(hwnd: isize, attr: i32, options: *const [u32; 2], size: u32) -> i32; }
+    if hwnd == 0 { return; }
+    shell::keep_without_system_menu(hwnd);
+    unsafe {
+        SetWindowThemeAttribute(hwnd, 1, &[7, 7], 8); // WTA_NONCLIENT: NODRAWCAPTION | NODRAWICON | NOSYSMENU
+    }
+}
+
+/// Windows' own window menu (Restore, Move, Size, Minimize, Maximize, Close) at the mouse.
+pub fn system_menu(hwnd: isize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMenu(h: isize, revert: i32) -> isize;
+        fn TrackPopupMenu(menu: isize, flags: u32, x: i32, y: i32, reserved: i32, h: isize, rect: *const i32) -> i32;
+        fn PostMessageW(h: isize, msg: u32, w: usize, l: isize) -> i32;
+        fn GetCursorPos(p: *mut [i32; 2]) -> i32;
+    }
+    unsafe {
+        let menu = GetSystemMenu(hwnd, 0);
+        let mut at = [0i32; 2];
+        if menu == 0 || GetCursorPos(&mut at) == 0 { return; }
+        let cmd = TrackPopupMenu(menu, 0x0100 | 0x0002, at[0], at[1], 0, hwnd, std::ptr::null()); // TPM_RETURNCMD | TPM_RIGHTBUTTON
+        if cmd != 0 { PostMessageW(hwnd, 0x0112, cmd as usize, 0); } // WM_SYSCOMMAND
+    }
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn FindWindowExW(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize;
@@ -300,6 +332,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let title = Rect::from_min_size(rect.min, vec2(rect.width(), 46.0));
     let hold = ui.interact(title, Id::new("title"), Sense::click_and_drag());
     if hold.double_clicked() { acts.push(Act::Window(Win::Maximize)); } else if hold.drag_started() { acts.push(Act::Window(Win::Drag)); }
+    if hold.secondary_clicked() { acts.push(Act::Window(Win::Menu)); }
     // the Mac's three lights sit in the window's corner, before the name
     let lx = if th.buttons == "lights" { lights(ui, pos2(rect.left() + 18.0, title.center().y + 2.0), app.maximized, acts); 66.0 } else { 0.0 };
     let logo = ui.ctx().data_mut(|d| d.get_temp::<egui::TextureHandle>(Id::new("logo"))).or_else(|| { // File Labs' own icon, as the WPF title shows it

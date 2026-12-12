@@ -140,8 +140,9 @@ impl Handler {
                 else if let Ok(i) = h.cast::<IInitializeWithItem>() { i.Initialize(&SHCreateItemFromParsingName::<_, _, IShellItem>(&p, None)?, STGM_READ.0)?; }
                 else { return Err(E_NOINTERFACE.into()); }
                 // the parent keeps its drawing off the child
+                // only when it lacks it: a style change on the main window brings Windows' caption buttons back
                 let style = GetWindowLongPtrW(hwnd(parent), GWL_STYLE);
-                SetWindowLongPtrW(hwnd(parent), GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
+                if style & WS_CLIPCHILDREN.0 as isize == 0 { SetWindowLongPtrW(hwnd(parent), GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize); }
                 let child = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, r[0], r[1], r[2] - r[0], r[3] - r[1], Some(hwnd(parent)), None, None, None)?;
                 let rect = RECT { left: 0, top: 0, right: r[2] - r[0], bottom: r[3] - r[1] };
                 h.SetWindow(child, &rect)?;

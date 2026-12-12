@@ -126,6 +126,7 @@ impl App {
         let wake = ctx.clone();
         engine.set_waker(move || wake.request_repaint());
         let hwnd = chrome::hwnd_of(cc);
+        chrome::hide_system_caption(hwnd);
         chrome::backdrop(hwnd, theme::backdrop_kind(&th, &s), &th);
         if let Some(h) = &host {
             h.set_window(hwnd);
@@ -295,6 +296,7 @@ impl App {
             Act::Recent(side, what) => { let (copy, dest) = (what.starts_with('c'), what[1..].to_string()); self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, dest); }
             Act::Window(w) => match w {
                 Win::Drag => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
+                Win::Menu => chrome::system_menu(self.hwnd),
                 Win::Maximize => { self.maximized = !self.maximized; ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized)); }
                 Win::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Win::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

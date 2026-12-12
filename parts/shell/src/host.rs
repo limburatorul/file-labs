@@ -353,3 +353,20 @@ mod tests {
         assert_eq!(icon_from_ico(&[0, 0, 1, 0, 0, 0], 16), 0);
     }
 }
+
+/// The main window keeps its style without WS_SYSMENU: winit sets the style again on every change of state, and
+/// with the system-menu style back Windows draws its caption buttons, faintly, behind File Labs' own.
+pub fn keep_without_system_menu(h: isize) {
+    unsafe extern "system" fn strip(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        if msg == WM_STYLECHANGING && wp.0 as i32 == GWL_STYLE.0 {
+            let s = &mut *(lp.0 as *mut STYLESTRUCT);
+            s.styleNew &= !WS_SYSMENU.0;
+        }
+        unsafe { DefSubclassProc(h, msg, wp, lp) }
+    }
+    unsafe {
+        let _ = SetWindowSubclass(crate::hwnd(h), Some(strip), 0x5359_534D, 0);
+        let style = GetWindowLongPtrW(crate::hwnd(h), GWL_STYLE);
+        SetWindowLongPtrW(crate::hwnd(h), GWL_STYLE, style & !(WS_SYSMENU.0 as isize));
+    }
+}

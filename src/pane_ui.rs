@@ -35,7 +35,7 @@ pub enum Act {
     ShowHistory(egui::Rect), // the button it hangs from
 }
 #[derive(Clone, Copy)]
-pub enum Win { Drag, Maximize, Minimize, Close }
+pub enum Win { Drag, Maximize, Minimize, Close, Menu }
 
 pub struct Cx<'a> {
     pub th: &'a Theme,
@@ -191,6 +191,7 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let resp = ui.interact(free, Id::new(("tabfree", p.side)), Sense::click_and_drag());
         if resp.double_clicked() { cx.acts.push(Act::Window(Win::Maximize)); }
         else if resp.drag_started() { cx.acts.push(Act::Window(Win::Drag)); }
+        if resp.secondary_clicked() { cx.acts.push(Act::Window(Win::Menu)); }
     }
     if cx.chrome { crate::chrome::window_buttons(ui, rect.right(), rect.top(), rect.height() - 2.0, th, cx.maximized, cx.acts); }
 }
