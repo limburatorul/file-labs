@@ -47,6 +47,18 @@ pub struct Cx<'a> {
     pub chrome: bool,     // this pane's tab row carries the window buttons
     pub maximized: bool,
     pub typing: bool,     // a text box has the keyboard: the list doesn't take keys
+    pub drop_pt: Option<Pos2>, // files from another app are being dragged over the window, here
+}
+
+/// The folder a drop at `pt` goes into: a folder's row (or a shortcut to a folder) under it, else none.
+pub fn drop_folder(p: &Pane, s: &Settings, pt: Pos2) -> Option<String> {
+    let (r, w) = p.list_geo;
+    if !r.contains(pt) { return None; }
+    let grid = Grid::of(p.view, w, row_height(s));
+    let pos = grid.at(pos2(r.left(), r.top() - p.scroll_y), pt, p.rows().len())?;
+    let idx = p.rows()[pos];
+    let e = p.entry(idx);
+    if e.is_dir { Some(p.path_at(idx)) } else { crate::pane::lnk_folder(&p.listing.dir, e) }
 }
 
 pub fn text_in(ui: &Ui, rect: Rect, align: Align2, text: &str, font: FontId, color: Color32) -> f32 {
@@ -315,8 +327,9 @@ pub fn path_parts(dir: &str) -> Vec<(String, String)> {
 
 fn strip(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let th = cx.th;
-    let d = &p.drive;
+    let d = p.drive.clone();
     if d.total == 0 || !p.can_write() && p.archive.is_none() { return; }
+    if ui.interact(rect, Id::new(("strip", p.side)), Sense::click()).clicked() { p.clear_selection(); } // as File Labs' drive strip: a click there lets go of the selection
     let text = if let Some((zip, _)) = &p.archive { format!("Inside {}", name_of(zip)) } else { format!("{} free of {}", fmt_size(d.free as i64), fmt_size(d.total as i64)) };
     let w = text_in(ui, rect, Align2::RIGHT_CENTER, &text, theme::ui_font(11.0), th.dim);
     let bar = Rect::from_min_max(pos2(rect.left() + 2.0, rect.center().y - 1.0), pos2(rect.right() - w - 12.0, rect.center().y + 1.0));
@@ -411,6 +424,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let view_w = if p.view == ViewMode::Details { (cols.x[5] - rect.left()).max(rect.width() - sb) } else { rect.width() - sb };
     let grid = Grid::of(p.view, view_w, row_h);
     p.d_cols = grid.cols;
+    p.list_geo = (rect, view_w);
     p.view_h = rect.height();
     p.page_lines = ((rect.height() / grid.cell.y) as usize).max(1);
     let total = grid.lines(n) as f32 * grid.cell.y;
@@ -443,6 +457,15 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
 
     let painter = ui.painter_at(rect);
     let clip_ui = ui.clip_rect();
+    // files dragged in from another app: the folder they would go into is outlined, and the list scrolls at its edges
+    if let Some(pt) = cx.drop_pt.filter(|pt| rect.contains(*pt)) {
+        if let (Some(pos), Some(_)) = (grid.at(origin, pt, n), drop_folder(p, cx.s, pt)) {
+            ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new(("drop", p.side)))).with_clip_rect(rect)
+                .rect_stroke(grid.rect(origin, pos), CornerRadius::same(4), Stroke::new(1.5_f32, th.accent), StrokeKind::Inside);
+        }
+        if pt.y > rect.bottom() - 24.0 { p.scroll_y += 10.0; } else if pt.y < rect.top() + 24.0 { p.scroll_y -= 10.0; }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
     ui.set_clip_rect(rect.intersect(clip_ui));
     let on_accent = th.on_accent();
     let lit = Theme { dim: th.fg, ..th.clone() }; // a selected row's quieter columns come up to the text colour

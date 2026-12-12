@@ -129,6 +129,7 @@ pub struct Pane {
     tab_memory: HashMap<String, (Vec<String>, Option<String>, f32)>,
     pub watch: Option<crate::watch::Watcher>,
     pub d_cols: usize,   // tiles per line in the view on screen, for the arrow keys
+    pub list_geo: (egui::Rect, f32), // where the list was last drawn and how wide its grid is: what a drop lands on
     pub view_h: f32,     // the list's height on screen
     pub page_lines: usize,
     restore: Option<(String, Option<String>, f32)>, // a tab come back to: its folder, the keyboard's row and the scroll // whole lines the list shows: Page Up and Down move by them
@@ -177,7 +178,7 @@ impl Pane {
             edit_focus: false, filter_focus: false, rename: None, search: None, archive: None, drive: DriveInfo::default(),
             pending_select: None, sorting: false, group_dates: false, cache: HashMap::new(), clock: 0,
             cancel: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None,
-            d_cols: 1, view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
+            d_cols: 1, list_geo: (egui::Rect::NOTHING, 0.0), view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
         }
     }
 

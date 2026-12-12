@@ -142,9 +142,10 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
         [Rect::from_min_max(panes.min, pos2(mid - 4.0, panes.bottom())), Rect::from_min_max(pos2(mid + 4.0, panes.top()), panes.max)]
     };
     app.pane_rects = rects;
+    let drop_pt = ui.input(|i| !i.raw.hovered_files.is_empty()).then(|| app.client_cursor(ui.ctx()));
     for side in 0..if single { 1 } else { 2 } {
         let chrome = !app.s.preview && side == if single { 0 } else { 1 };
-        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing };
+        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt };
         pane_ui::draw(ui, rects[side], &mut app.panes[side], &mut cx);
     }
     drop(icons);
@@ -483,6 +484,16 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         let x = if k == 0 { rect.left() + 12.0 } else { rect.right() - 12.0 - (order.len() - k) as f32 * 34.0 + 4.0 };
         let br = Rect::from_min_size(pos2(x, rect.bottom() - 38.0), vec2(30.0, 28.0));
         let color = if which == 3 && failed { theme::hex("#F87171") } else if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.side_ink.unwrap_or(th.dim) };
+        if which == 4 && !app.d.dropbin { app.bin_rect = br; }
+        if which == 4 && !app.dropbin.is_empty() { // how many are in it, on the button
+            let n = app.dropbin.len();
+            let t = if n > 99 { "99+".to_string() } else { n.to_string() };
+            let at = pos2(br.right() - 3.0, br.top() + 6.0);
+            let g = ui.painter().layout_no_wrap(t, theme::semibold(9.0), Color32::WHITE);
+            let pill = Rect::from_center_size(at, vec2((g.size().x + 6.0).max(13.0), 13.0));
+            ui.painter().rect_filled(pill, CornerRadius::same(7), th.accent);
+            ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
+        }
         if glyph_btn(ui, br, ("foot", which), glyph, 14.0, color, &th, tip).clicked() {
             match which { 0 => app.d.settings = !app.d.settings, 1 => app.d.help = !app.d.help, 2 => app.d.whats_new = !app.d.whats_new, 3 => app.d.transfers = !app.d.transfers, 4 => app.d.dropbin = !app.d.dropbin,
                 _ => { app.s.stats = if app.s.stats > 0 { 0 } else { 2 }; app.s.dirty = true; } }
@@ -507,7 +518,9 @@ fn drop_bin(app: &mut App, ui: &mut Ui, th: &Theme, x: egui::Rangef, bottom: f32
     let actions = if app.dropbin.is_empty() { 0.0 } else { 6.0 + 22.0 };
     let h = 8.0 + 22.0 + 2.0 + sg.size().y + 6.0 + rows_h + actions + 8.0;
     let rect = Rect::from_min_max(pos2(x.min + 8.0, bottom - h), pos2(x.max - 8.0, bottom));
+    app.bin_rect = rect;
     let r = CornerRadius::same((8.0 * th.radius / 8.0) as u8);
+    if ui.input(|i| !i.raw.hovered_files.is_empty()) && rect.contains(app.client_cursor(ui.ctx())) { ui.painter().rect_stroke(rect.expand(1.0), r, Stroke::new(1.5_f32, th.accent), StrokeKind::Outside); }
     ui.painter().rect_filled(rect, r, th.veil(0x0D));
     ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, th.veil(0x1A)), StrokeKind::Inside);
     let inner = rect.shrink2(vec2(10.0, 8.0));

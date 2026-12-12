@@ -410,13 +410,7 @@ impl App {
                 if added.is_empty() { self.say(format!("Already in {list}")); }
                 else { pins.extend(added.iter().cloned()); self.s.dirty = true; self.say(format!("Pinned {} to {list}", added.iter().map(|d| name_of(d)).collect::<Vec<_>>().join(", "))); }
             },
-            Cmd::ToDropBin => {
-                let mut have: std::collections::HashSet<String> = self.dropbin.iter().cloned().collect(); // a set: 100,000 files went in one by one against the whole list
-                let (n, mut added) = (paths.len(), 0);
-                for path in paths { let s = path.to_string_lossy().into_owned(); if have.insert(s.clone()) { self.dropbin.push(s); added += 1; } }
-                self.d.dropbin = true;
-                if n > 0 { self.say(if added == 0 { "Already in the Drop bin".to_string() } else { format!("{} added to the Drop bin", plural(added, "item")) }); }
-            }
+            Cmd::ToDropBin => self.to_drop_bin(paths),
             Cmd::ComparePanes => self.compare_panes(),
             Cmd::Undo => self.undo_last(),
             Cmd::ToggleHidden => {
@@ -781,19 +775,37 @@ impl App {
 
     /// Files dropped on the window (from Explorer, another app, or the other pane) go to the pane under the cursor:
     /// moved on the same drive, copied to another; Ctrl copies, Shift moves.
+    /// Into the Drop bin (Ctrl+B, or files dropped on it), each once.
+    fn to_drop_bin(&mut self, paths: Vec<PathBuf>) {
+        let mut have: std::collections::HashSet<String> = self.dropbin.iter().cloned().collect(); // a set: 100,000 files went in one by one against the whole list
+        let (n, mut added) = (paths.len(), 0);
+        for path in paths { let s = path.to_string_lossy().into_owned(); if have.insert(s.clone()) { self.dropbin.push(s); added += 1; } }
+        self.d.dropbin = true;
+        if n > 0 { self.say(if added == 0 { "Already in the Drop bin".to_string() } else { format!("{} added to the Drop bin", plural(added, "item")) }); }
+    }
+
+    /// The mouse, in the window's points: during a drag egui's own pointer stands still.
+    pub fn client_cursor(&self, ctx: &egui::Context) -> egui::Pos2 {
+        let mut pt = { let (x, y) = cursor_screen(); [x, y] };
+        unsafe { ScreenToClient(self.hwnd, &mut pt) };
+        egui::pos2(pt[0] as f32, pt[1] as f32) / ctx.pixels_per_point()
+    }
+
     pub fn dropped(&mut self, ctx: &egui::Context) {
         let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if files.is_empty() { return; }
-        let mut pt = { let (x, y) = cursor_screen(); [x, y] };
-        unsafe { ScreenToClient(self.hwnd, &mut pt) };
-        let at = egui::pos2(pt[0] as f32, pt[1] as f32) / ctx.pixels_per_point();
+        let at = self.client_cursor(ctx);
+        if self.bin_rect.contains(at) { return self.to_drop_bin(files); }
         let side = (0..2).find(|&i| self.pane_rects[i].contains(at)).unwrap_or(self.active);
         let p = &self.panes[side];
-        let dest = p.dir().to_string();
-        if !p.can_write() && p.archive.is_none() { return; }
-        if files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }
-        let same_drive = pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
+        // on a folder's row it goes into that folder (not into one of the dragged folders themselves)
+        let into = crate::pane_ui::drop_folder(p, &self.s, at).filter(|d| !files.iter().any(|f| f.to_string_lossy().eq_ignore_ascii_case(d)));
+        if into.is_none() && !p.can_write() && p.archive.is_none() { return; }
+        let dest = into.unwrap_or_else(|| p.dir().to_string());
         let (ctrl, shift) = match self.drop_keys.take() { Some((c, s, at)) if at.elapsed().as_secs() < 2 => (c, s), _ => (key_down(0x11), key_down(0x10)) };
+        // dropped back where they are: nothing, unless Ctrl asks for a copy beside them ("name - Copy")
+        if !ctrl && files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }
+        let same_drive = pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
         let kind = if ctrl { ferry::Kind::Copy } else if shift || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
         self.active = side;
         self.submit(kind, files, dest);
