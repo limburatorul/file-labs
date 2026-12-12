@@ -97,7 +97,7 @@ impl Passes {
         std::thread::spawn(move || {
             shell::com_init_sta();
             let mut last = std::time::Instant::now();
-            for i in todo {
+            for &i in &todo {
                 if cancel.load(Relaxed) { return; }
                 let e = &l.entries[i as usize];
                 if e.icon.get().is_some() { continue; }
@@ -112,12 +112,26 @@ impl Passes {
                 if last.elapsed().as_millis() > 30 { ctx.request_repaint(); last = std::time::Instant::now(); }
             }
             ctx.request_repaint();
+            // sync badges (Google Drive, OneDrive, Nextcloud...) last: the shell asks every overlay handler about every
+            // file, ~4 ms each. Kept beside the type icons as "badge:<path>"; "badge:" alone says there are any.
+            let mut made: std::collections::HashMap<Vec<u8>, TextureHandle> = std::collections::HashMap::new();
+            for &i in todo.iter().take(2000) {
+                if cancel.load(Relaxed) { return; }
+                let path = path_of(&l.dir, &l.entries[i as usize]);
+                let Some(img) = shell::overlay(Path::new(&path)) else { continue };
+                let n = made.len();
+                let t = made.entry(img.rgba.clone()).or_insert_with(|| texture(&ctx, &format!("badge{n}"), img)).clone();
+                let mut m = by_ext.lock().unwrap();
+                m.insert("badge:".into(), t.clone());
+                m.insert(format!("badge:{}", path.to_lowercase()), t);
+                ctx.request_repaint();
+            }
         });
     }
 
     /// Thumbnails for the icon views: three workers (the shell's thumbnailer mostly waits on the disk), the first 3,000 rows.
     pub fn thumbs(&self, p: &Pane, ctx: &egui::Context) {
-        let size = if p.view.tile() <= 96.0 { 128 } else { 256 };
+        let size = if p.tile() <= 96.0 { 128 } else { 256 };
         let todo: Arc<Vec<u32>> = Arc::new(p.rows().iter().copied().take(3000).collect());
         let next = Arc::new(AtomicUsize::new(0));
         for _ in 0..3 {

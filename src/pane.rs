@@ -129,7 +129,9 @@ pub struct Pane {
     tab_memory: HashMap<String, (Vec<String>, Option<String>, f32)>,
     pub watch: Option<crate::watch::Watcher>,
     pub d_cols: usize,   // tiles per line in the view on screen, for the arrow keys
-    pub list_geo: (egui::Rect, f32), // where the list was last drawn and how wide its grid is: what a drop lands on
+    pub list_geo: (egui::Rect, f32),
+    pub slow_click: Option<(usize, std::time::Instant)>,
+    pub icon: f32, pub icon_target: f32, // Ctrl+wheel in the icon views: the icons' size now and where it glides to (0: the view's own) // a press on the one selected row: a slow second click renames // where the list was last drawn and how wide its grid is: what a drop lands on
     pub view_h: f32,     // the list's height on screen
     pub page_lines: usize,
     restore: Option<(String, Option<String>, f32)>, // a tab come back to: its folder, the keyboard's row and the scroll // whole lines the list shows: Page Up and Down move by them
@@ -178,7 +180,7 @@ impl Pane {
             edit_focus: false, filter_focus: false, rename: None, search: None, archive: None, drive: DriveInfo::default(),
             pending_select: None, sorting: false, group_dates: false, cache: HashMap::new(), clock: 0,
             cancel: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None,
-            d_cols: 1, list_geo: (egui::Rect::NOTHING, 0.0), view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
+            d_cols: 1, list_geo: (egui::Rect::NOTHING, 0.0), slow_click: None, icon: 0.0, icon_target: 0.0, view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
         }
     }
 
@@ -729,6 +731,11 @@ fn patch(old: &Listing, fresh: &Listing) -> Option<bool> {
 
 /// Whether a row is a shortcut to a folder (Settings → Files: sorted with the folders). Read once per row.
 pub fn folder_shortcut(dir: &str, e: &Entry) -> bool { lnk_folder(dir, e).is_some() }
+
+impl Pane {
+    /// The icons' size in the icon views: the view's own, or what Ctrl+wheel made it.
+    pub fn tile(&self) -> f32 { if self.icon > 0.0 && self.view.tile() > 0.0 { self.icon } else { self.view.tile() } }
+}
 
 pub fn lnk_folder(dir: &str, e: &Entry) -> Option<String> {
     if e.is_dir || !e.name.to_ascii_lowercase().ends_with(".lnk") { return None; }

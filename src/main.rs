@@ -352,6 +352,9 @@ impl App {
     pub fn set_view(&mut self, side: usize, mode: settings::ViewMode, ctx: &egui::Context) {
         let p = &mut self.panes[side];
         if p.view == mode { return; }
+        // a view picked anew takes its own icon size; one the Ctrl+wheel glide landed near keeps the size it glided to
+        let near = |px: f32| if px < 88.0 { settings::ViewMode::IconsM } else if px < 152.0 { settings::ViewMode::IconsL } else { settings::ViewMode::IconsXL };
+        if p.icon == 0.0 || mode.tile() == 0.0 || near(p.icon) != mode { p.icon = 0.0; p.icon_target = 0.0; }
         p.view = mode;
         let dir = p.dir().to_lowercase();
         if mode == settings::ViewMode::Details { self.s.folder_views.remove(&dir); } else { self.s.folder_views.insert(dir, mode); }

@@ -145,7 +145,7 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let drop_pt = ui.input(|i| !i.raw.hovered_files.is_empty()).then(|| app.client_cursor(ui.ctx()));
     for side in 0..if single { 1 } else { 2 } {
         let chrome = !app.s.preview && side == if single { 0 } else { 1 };
-        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt };
+        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt, cut: &app.cut };
         pane_ui::draw(ui, rects[side], &mut app.panes[side], &mut cx);
     }
     drop(icons);

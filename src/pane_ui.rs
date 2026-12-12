@@ -48,22 +48,27 @@ pub struct Cx<'a> {
     pub maximized: bool,
     pub typing: bool,     // a text box has the keyboard: the list doesn't take keys
     pub drop_pt: Option<Pos2>, // files from another app are being dragged over the window, here
+    pub cut: &'a [String],     // cut and not yet pasted: drawn faded, as in Explorer
 }
 
 /// The folder a drop at `pt` goes into: a folder's row (or a shortcut to a folder) under it, else none.
 pub fn drop_folder(p: &Pane, s: &Settings, pt: Pos2) -> Option<String> {
     let (r, w) = p.list_geo;
     if !r.contains(pt) { return None; }
-    let grid = Grid::of(p.view, w, row_height(s));
+    let grid = Grid::of(p.view, w, row_height(s), p.tile());
     let pos = grid.at(pos2(r.left(), r.top() - p.scroll_y), pt, p.rows().len())?;
     let idx = p.rows()[pos];
     let e = p.entry(idx);
     if e.is_dir { Some(p.path_at(idx)) } else { crate::pane::lnk_folder(&p.listing.dir, e) }
 }
 
-pub fn text_in(ui: &Ui, rect: Rect, align: Align2, text: &str, font: FontId, color: Color32) -> f32 {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping { max_width: rect.width().max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+pub fn text_in(ui: &Ui, rect: Rect, align: Align2, text: &str, font: FontId, color: Color32) -> f32 { text_rows(ui, rect, align, text, font, color, 1) }
+
+/// Text cut to `rows` lines with an ellipsis; its width.
+pub fn text_rows(ui: &Ui, rect: Rect, align: Align2, text: &str, font: FontId, color: Color32, rows: usize) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, rect.width().max(1.0));
+    job.halign = align.x();
+    job.wrap = egui::text::TextWrapping { max_width: rect.width().max(1.0), max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
     let galley = ui.fonts(|f| f.layout_job(job));
     let w = galley.size().x;
     let at = align.align_size_within_rect(galley.size(), rect).min;
@@ -386,7 +391,17 @@ fn header(ui: &mut Ui, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
                 cx.s.column_widths.insert(COL_NAMES[i].into(), (now + grip.drag_delta().x).clamp(if i == 0 { 40.0 } else { 0.0 }, 1500.0));
                 cx.s.dirty = true;
             }
-            if grip.double_clicked() { cx.s.column_widths.remove(COL_NAMES[i]); cx.s.dirty = true; }
+            if grip.double_clicked() { // Name fills the pane again; another column fits what it holds (the first 2,000 rows)
+                if i == 0 { cx.s.column_widths.remove(COL_NAMES[i]); } else {
+                    let font = theme::ui_font(12.0);
+                    let width = |t: &str| ui.fonts(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x);
+                    let widest = p.rows().iter().take(2000).map(|&k| { let e = p.entry(k); match i {
+                        1 => width(e.version()), 2 => width(&e.ext()), 3 => width(&size_text(e.size())),
+                        _ => width(&date_text(e.modified())) + if cx.s.age_badges { 54.0 } else { 0.0 } } }).fold(width(COL_NAMES[i]) + 14.0, f32::max);
+                    cx.s.column_widths.insert(COL_NAMES[i].into(), (widest + 18.0).ceil());
+                }
+                cx.s.dirty = true;
+            }
             ui.painter().line_segment([pos2(cols.x[i + 1], rect.top() + 6.0), pos2(cols.x[i + 1], rect.bottom() - 6.0)], Stroke::new(1.0_f32, th.veil(16)));
         }
     }
@@ -397,11 +412,11 @@ fn header(ui: &mut Ui, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
 /// Where each row sits, for every view: Details is one row per line; List and the icon views are tiles in a grid.
 struct Grid { cols: usize, cell: egui::Vec2 }
 impl Grid {
-    fn of(view: ViewMode, width: f32, row_h: f32) -> Grid {
+    fn of(view: ViewMode, width: f32, row_h: f32, t: f32) -> Grid {
         match view {
             ViewMode::Details => Grid { cols: 1, cell: vec2(width, row_h) },
             ViewMode::List => { let cols = ((width / 230.0) as usize).max(1); Grid { cols, cell: vec2(width / cols as f32, row_h) } }
-            v => { let t = v.tile(); let cw = t + 28.0; let cols = ((width / cw) as usize).max(1); Grid { cols, cell: vec2(width / cols as f32, t + 44.0) } }
+            _ => { let cw = t + 28.0; let cols = ((width / cw) as usize).max(1); Grid { cols, cell: vec2(width / cols as f32, t + 44.0) } }
         }
     }
     fn lines(&self, n: usize) -> usize { n.div_ceil(self.cols) }
@@ -422,7 +437,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let row_h = row_height(cx.s);
     let sb = 10.0;
     let view_w = if p.view == ViewMode::Details { (cols.x[5] - rect.left()).max(rect.width() - sb) } else { rect.width() - sb };
-    let grid = Grid::of(p.view, view_w, row_h);
+    let grid = Grid::of(p.view, view_w, row_h, p.tile());
     p.d_cols = grid.cols;
     p.list_geo = (rect, view_w);
     p.view_h = rect.height();
@@ -436,11 +451,25 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         // Settings → Smooth scrolling: the wheel glides (egui spreads each notch over a few frames) or jumps
         let smooth = cx.s.smooth_scroll;
         let (d, zoom) = ui.input(|i| (if smooth { i.smooth_scroll_delta.y } else { i.raw_scroll_delta.y }, i.zoom_delta()));
-        if zoom != 1.0 { // Ctrl+wheel: through the views
+        let icons = p.view.tile() > 0.0;
+        if zoom != 1.0 && icons && (zoom > 1.0 || p.tile() > 48.0) { // Ctrl+wheel in the icon views: 16 px a notch, 48 to 256, gliding
+            let from = if p.icon_target > 0.0 { p.icon_target } else { p.tile() };
+            p.icon_target = (from + if zoom > 1.0 { 16.0 } else { -16.0 }).clamp(48.0, 256.0);
+            if p.icon == 0.0 { p.icon = p.tile(); }
+        } else if zoom != 1.0 && p.icon_target == 0.0 { // below the smallest icons: on through List and Details, a view a notch
             let at = ViewMode::ALL.iter().position(|m| *m == p.view).unwrap_or(0);
             let to = if zoom > 1.0 { (at + 1).min(4) } else { at.saturating_sub(1) };
             if to != at { cx.acts.push(Act::View(p.side, ViewMode::ALL[to])); }
         } else if d != 0.0 { p.scroll_y -= d; }
+    }
+    if p.icon_target > 0.0 { // the glide: a third of the way each frame
+        let d = p.icon_target - p.icon;
+        if d.abs() < 0.5 {
+            p.icon = p.icon_target; p.icon_target = 0.0;
+            // the nearest of the three icon views, for the View button, the menus and the next visit
+            let near = if p.icon < 88.0 { ViewMode::IconsM } else if p.icon < 152.0 { ViewMode::IconsL } else { ViewMode::IconsXL };
+            if near != p.view { cx.acts.push(Act::View(p.side, near)); }
+        } else { p.icon += d * 0.3; ui.ctx().request_repaint(); }
     }
     let o = pos2(rect.left(), rect.top() - p.scroll_y);
     let on_row = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pt| grid.at(o, pt, n).is_some_and(|pos| on_row_content(&grid, o, pos, pt, p.view, cols)));
@@ -480,35 +509,48 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         else if hover == Some(pos) { painter.rect_filled(back, CornerRadius::same(4), th.veil(14)); }
         if pos == p.cursor && cx.active && !selected { painter.rect_stroke(back, CornerRadius::same(4), Stroke::new(1.0_f32, th.veil(50)), StrokeKind::Inside); }
         let renaming = p.rename.as_ref().is_some_and(|r| r.idx == idx);
+        // faded: the other rows while one is renamed, and what was cut until it is pasted
+        let faded = p.rename.is_some() && !renaming || !cx.cut.is_empty() && { let path = p.path_at(idx); cx.cut.iter().any(|c| c.eq_ignore_ascii_case(&path)) };
+        let opacity = ui.opacity();
+        if faded { ui.multiply_opacity(0.45); }
         let e = p.entry(idx);
         if p.group_dates && p.view == ViewMode::Details {
             let g = date_group(e.modified(), cx.now);
             if pos == 0 || date_group(p.entry(p.rows()[pos - 1]).modified(), cx.now) != g {
                 painter.line_segment([pos2(cell.left() + 30.0, cell.top()), pos2(cell.right(), cell.top())], Stroke::new(1.0_f32, th.accent_a(110)));
-                text_in(ui, Rect::from_min_max(pos2(cols.x[1] - 170.0, cell.top()), pos2(cols.x[1] - 8.0, cell.bottom())), Align2::RIGHT_CENTER, g, theme::semibold(10.5), th.accent);
+                // sorted by date, so the group runs on until the first row of another one
+                let count = p.rows()[pos..].partition_point(|&i| date_group(p.entry(i).modified(), cx.now) == g);
+                text_in(ui, Rect::from_min_max(pos2(cols.x[1] - 200.0, cell.top()), pos2(cols.x[1] - 8.0, cell.bottom())), Align2::RIGHT_CENTER, &format!("{g}  ·  {}", group(count)), theme::semibold(10.5), th.accent);
             }
         }
         match p.view {
-            ViewMode::Details => details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() { &on_accent } else if selected { &lit } else { th }),
-            ViewMode::List => { icon_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
+            ViewMode::Details => { details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() { &on_accent } else if selected { &lit } else { th });
+                badge_at(ui, Rect::from_center_size(pos2(cell.left() + 19.0, cell.center().y), vec2(16.0, 16.0)), || p.path_at(idx), cx); }
+            ViewMode::List => { if e.modified() != 0 { painter.rect_filled(Rect::from_min_size(pos2(cell.left() + 3.0, cell.top() + 3.0), vec2(3.0, cell.height() - 6.0)), CornerRadius::same(1), age_color(e.modified(), cx.now)); }
+                icon_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
+                badge_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), || p.path_at(idx), cx);
                 if !renaming { text_in(ui, Rect::from_min_max(pos2(cell.left() + 30.0, cell.top()), pos2(cell.right() - 6.0, cell.bottom())), Align2::LEFT_CENTER, &e.name, theme::ui_font(12.5), th.fg); } }
-            v => {
-                let t = v.tile();
+            _ => {
+                let t = p.tile();
+                if e.modified() != 0 { painter.rect_filled(Rect::from_center_size(pos2(cell.center().x, cell.top() + t + 8.0), vec2(t.min(48.0), 2.0)), CornerRadius::same(1), age_color(e.modified(), cx.now)); }
                 icon_at(ui, Rect::from_center_size(pos2(cell.center().x, cell.top() + 6.0 + t / 2.0), vec2(t, t)), e, cx, true);
-                if !renaming { text_in(ui, Rect::from_min_max(pos2(cell.left() + 6.0, cell.top() + t + 10.0), pos2(cell.right() - 6.0, cell.bottom() - 4.0)), Align2::CENTER_TOP, &e.name, theme::ui_font(12.0), th.fg); }
+                badge_at(ui, Rect::from_center_size(pos2(cell.center().x, cell.top() + 6.0 + t / 2.0), vec2(t.min(64.0), t.min(64.0))), || p.path_at(idx), cx);
+                if !renaming { text_rows(ui, Rect::from_min_max(pos2(cell.left() + 6.0, cell.top() + t + 10.0), pos2(cell.right() - 6.0, cell.bottom() - 2.0)), Align2::CENTER_TOP, &e.name, theme::ui_font(12.0), th.fg, 2); }
             }
         }
+        ui.set_opacity(opacity);
     }
     ui.set_clip_rect(clip_ui);
 
     // rename in place
+    let tile = p.tile();
     if let Some(r) = &mut p.rename {
         if let Some(pos) = p.shown.as_deref().unwrap_or(&p.order).iter().position(|&i| i == r.idx) {
             let cell = grid.rect(origin, pos);
             let er = match p.view {
                 ViewMode::Details => Rect::from_min_max(pos2(cell.left() + 30.0, cell.top()), pos2(cols.x[1] - 4.0, cell.bottom())),
                 ViewMode::List => Rect::from_min_max(pos2(cell.left() + 28.0, cell.top()), pos2(cell.right() - 4.0, cell.bottom())),
-                v => Rect::from_min_max(pos2(cell.left() + 4.0, cell.top() + v.tile() + 8.0), pos2(cell.right() - 4.0, cell.top() + v.tile() + 8.0 + row_h)),
+                _ => Rect::from_min_max(pos2(cell.left() + 4.0, cell.top() + tile + 8.0), pos2(cell.right() - 4.0, cell.top() + tile + 8.0 + row_h)),
             };
             let id = Id::new(("rename", p.side));
             let out = egui::TextEdit::singleline(&mut r.text).id(id).font(theme::ui_font(12.5)).desired_width(er.width()).show(&mut ui.new_child(egui::UiBuilder::new().max_rect(er)));
@@ -563,7 +605,10 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
                 if shift { p.select_range(pos, ctrl); }
                 else if ctrl && !secondary { p.toggle(pos); }
                 else if !p.sel[idx] { p.select_only(pos); }
-                else { p.cursor = pos; p.anchor = pos; } // already selected: a click may still become a drag of the whole selection
+                else { // already selected: a click may still become a drag of the whole selection, or (alone, clicked again slowly) a rename
+                    if p.sel_count == 1 && !secondary && p.rename.is_none() { p.slow_click = Some((pos, std::time::Instant::now())); }
+                    p.cursor = pos; p.anchor = pos;
+                }
                 ui.data_mut(|d| d.remove::<Pos2>(band_id));
             }
             None => {
@@ -575,6 +620,14 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     }
     if resp.clicked() && !ctrl && !shift {
         if let Some(pos) = resp.interact_pointer_pos().and_then(|pt| grid.at(origin, pt, n)) { if p.sel_count > 1 && p.sel[p.rows()[pos] as usize] { p.select_only(pos); } }
+    }
+    // the slow second click: half a second after it, with no double-click in between, the name opens for editing
+    if resp.drag_started() || resp.double_clicked() || ctrl || shift { p.slow_click = None; }
+    if let Some((pos, at)) = p.slow_click {
+        let wait = std::time::Duration::from_millis(500);
+        if p.cursor != pos || ui.input(|i| i.pointer.any_down()) && at.elapsed() > wait { p.slow_click = None; }
+        else if at.elapsed() >= wait { p.slow_click = None; cx.acts.push(Act::Cmd(p.side, Cmd::Rename)); }
+        else { ui.ctx().request_repaint_after(wait - at.elapsed()); }
     }
     if resp.double_clicked() {
         if let Some(pos) = resp.interact_pointer_pos().and_then(|pt| grid.at(origin, pt, n)) { cx.acts.push(Act::Cmd(p.side, Cmd::Open)); p.cursor = pos; }
@@ -662,6 +715,14 @@ fn on_row_content(grid: &Grid, origin: Pos2, pos: usize, pt: Pos2, view: ViewMod
         ViewMode::Details => pt.x < cols.x[5],
         ViewMode::List => true,
         _ => grid.rect(origin, pos).shrink(4.0).contains(pt),
+    }
+}
+
+/// A sync app's badge over the icon, when it set one (the icon pass reads them last).
+fn badge_at(ui: &Ui, r: Rect, path: impl FnOnce() -> String, cx: &Cx) {
+    if !cx.icons.contains_key("badge:") { return; }
+    if let Some(t) = cx.icons.get(&format!("badge:{}", path().to_lowercase())) {
+        ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 }
 
