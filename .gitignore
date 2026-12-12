@@ -1,0 +1,7 @@
+target/
+parts/*/target/
+*.log
+tools/arke/out-*/
+tools/arke/profile*/
+tools/arke/*.png
+tools/arke/flr-*.txt

@@ -1,0 +1,435 @@
+//! What the commands do: open, copy and move (through the Ferry engine), delete, rename, new, archives, undo, the
+//! clipboard, drags in and out. Anything that touches the disk for more than a moment runs on a worker and answers with a `Msg`.
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+
+use crate::dialogs::{Ask, Confirmed};
+use crate::entry::*;
+use crate::pane::{self, Bg, Msg, Rename};
+use crate::pane_ui::Cmd;
+use crate::settings::{bump, DEST_MAX};
+use crate::App;
+
+pub enum Undo { Transfer(Vec<ferry::Done>), Rename { from: String, to: String }, Created(String), Recycled(Vec<PathBuf>) }
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetAsyncKeyState(key: i32) -> i16;
+    fn GetForegroundWindow() -> isize;
+    fn GetCursorPos(point: *mut [i32; 2]) -> i32;
+    fn ScreenToClient(hwnd: isize, point: *mut [i32; 2]) -> i32;
+    fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+}
+fn key_down(vk: i32) -> bool { (unsafe { GetAsyncKeyState(vk) }) < 0 }
+pub fn cursor_screen() -> (i32, i32) { let mut p = [0i32; 2]; unsafe { GetCursorPos(&mut p) }; (p[0], p[1]) }
+
+/// A slow job off the UI thread: its message goes to the status line, then the panes re-read their folders.
+fn work(bg: &Bg, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    let bg = bg.clone();
+    std::thread::spawn(move || {
+        shell::com_init_sta();
+        bg.send(Msg::Status(match job() { Ok(s) => s, Err(e) => e }));
+        bg.send(Msg::RefreshAll);
+    });
+}
+
+fn plural(n: usize, what: &str) -> String { if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") } }
+
+/// The "exe" of a sister app's card (%APPDATA%\ProtagonistLabs\apps\<id>.json), when that exe is on disk.
+fn sister_exe(id: &str) -> Option<String> {
+    let card = PathBuf::from(std::env::var("APPDATA").ok()?).join("ProtagonistLabs").join("apps").join(format!("{id}.json"));
+    let text = std::fs::read_to_string(card).ok()?;
+    let rest = &text[text.find("\"exe\"")? + 5..];
+    let rest = &rest[rest.find('"')? + 1..];
+    let (mut out, mut chars) = (String::new(), rest.chars());
+    loop {
+        match chars.next()? { '"' => break, '\\' => out.push(match chars.next()? { 'n' => '\n', 't' => '\t', c => c }), c => out.push(c) }
+    }
+    Path::new(&out).is_file().then_some(out)
+}
+
+impl App {
+    /// Ctrl+V with files on the clipboard reaches egui as nothing at all (it only passes text on), so the key is read from Windows.
+    pub fn ctrl_v(&mut self) -> bool {
+        let down = key_down(0x11) && key_down(0x56) && unsafe { GetForegroundWindow() } == self.hwnd;
+        let edge = down && !self.v_down;
+        self.v_down = down;
+        edge
+    }
+
+    pub fn cmd(&mut self, side: usize, cmd: Cmd, ctx: &egui::Context) {
+        let other = self.panes[1 - side].dir().to_string();
+        let p = &mut self.panes[side];
+        let dir = p.dir().to_string();
+        let sel = p.selected();
+        let paths = p.selected_paths();
+        let first = sel.first().copied();
+        let first_path = first.map(|i| p.path_at(i));
+        match cmd {
+            Cmd::Open => self.open(side),
+            Cmd::OpenNewTab => if let Some(path) = first_path { p.new_tab(&path, false, &mut self.s, &self.bg); },
+            Cmd::OpenWith => if let Some(path) = first_path { shell::open_with(self.hwnd, Path::new(&path)); },
+            Cmd::Edit => if let Some(path) = first_path.filter(|_| p.archive.is_none()) {
+                if self.s.internal_editor { self.d.open_editor(&path, None); } else { let _ = std::process::Command::new("notepad.exe").arg(&path).spawn(); }
+            },
+            Cmd::QuickView => if let Some(path) = first_path.filter(|_| p.archive.is_none()) { self.qv.toggle(&path, &self.bg); },
+            Cmd::Cut | Cmd::Copy => if !paths.is_empty() && p.archive.is_none() {
+                let cut = cmd == Cmd::Cut;
+                if shell::clipboard_set_files(&paths, cut) { self.cut = if cut { paths.iter().map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() }; self.say(format!("{} {}", plural(paths.len(), "item"), if cut { "cut" } else { "copied" })); }
+            },
+            Cmd::Paste | Cmd::PasteInto => {
+                let dest = if cmd == Cmd::PasteInto { first.and_then(|i| { let e = p.entry(i); if e.is_dir { first_path.clone() } else { pane::lnk_folder(&p.listing.dir, e) } }) } else { Some(dir.clone()) };
+                if let (Some(dest), Some((files, cut))) = (dest, shell::clipboard_files()) {
+                    self.cut.clear();
+                    self.submit(if cut { ferry::Kind::Move } else { ferry::Kind::Copy }, files, dest);
+                }
+            }
+            Cmd::CopyPath => if !shell::clipboard_set_text(&if paths.is_empty() { dir.clone() } else { paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\r\n") }) { self.say("The clipboard is in use"); },
+            Cmd::CopyName => { shell::clipboard_set_text(&p.selected_names().join("\r\n")); }
+            Cmd::Rename => if p.can_write() || p.in_search() {
+                match (sel.len(), first) {
+                    (1, Some(idx)) => { let text = p.entry(idx).name.to_string(); p.rename = Some(Rename { idx, text, focus: true }); }
+                    (n, _) if n > 1 && !p.in_search() => self.d.open_multi_rename(&dir, sel.iter().map(|&i| tools::rename::Item { name: p.entry(i).name.to_string(), is_dir: p.entry(i).is_dir }).collect()),
+                    _ => {}
+                }
+            },
+            Cmd::Delete | Cmd::DeleteForever => self.delete(side, cmd == Cmd::DeleteForever),
+            Cmd::NewFolder => if p.can_write() {
+                let name = tools::names::new_name(Path::new(&dir), "New folder", "");
+                match std::fs::create_dir(join(&dir, &name)) {
+                    Ok(()) => { self.undo.push(Undo::Created(join(&dir, &name))); p.pending_rename = Some(name); p.refresh(&mut self.s, &self.bg); }
+                    Err(e) => self.say(format!("Can't create a folder here: {e}")),
+                }
+            },
+            Cmd::NewFile => if p.can_write() { self.d.ask(Ask::NewFile, "New file", "Name", "New file"); },
+            Cmd::CopyOther | Cmd::MoveOther => {
+                if self.s.single_pane { self.d.ask(Ask::CopyTo(cmd == Cmd::CopyOther), if cmd == Cmd::CopyOther { "Copy to" } else { "Move to" }, "Folder", &self.s.destinations.first().cloned().unwrap_or_default()); }
+                else { self.transfer(side, if cmd == Cmd::CopyOther { ferry::Kind::Copy } else { ferry::Kind::Move }, other); }
+            }
+            Cmd::CopyTo | Cmd::MoveTo => self.d.ask(Ask::CopyTo(cmd == Cmd::CopyTo), if cmd == Cmd::CopyTo { "Copy to" } else { "Move to" }, "Folder", &self.s.destinations.first().cloned().unwrap_or(other)),
+            Cmd::Group => if !sel.is_empty() && p.can_write() { self.d.ask(Ask::Group, "Group into new folder", "Folder name", "New folder"); },
+            Cmd::Zip => if let (Some(first), true) = (first, p.can_write()) {
+                let stem = p.entry(first).name.rsplit_once('.').map(|(s, _)| s.to_string()).filter(|s| !s.is_empty() && !p.entry(first).is_dir).unwrap_or_else(|| p.entry(first).name.to_string());
+                let zip = join(&dir, &tools::names::new_name(Path::new(&dir), &stem, ".zip"));
+                let (bg, name) = (self.bg.clone(), name_of(&zip));
+                self.say(format!("Compressing to {name}…"));
+                work(&self.bg, move || {
+                    let last = std::sync::atomic::AtomicU64::new(0);
+                    find::archive::compress(&paths, Path::new(&zip), &|done, total| {
+                        let pct = if total == 0 { 0 } else { done * 100 / total };
+                        if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct { bg.send(Msg::Status(format!("Compressing to {name}… {pct}%"))); }
+                    }).map_err(|e| format!("Can't compress: {e}"))?;
+                    bg.send(Msg::Select { side, names: vec![name.clone()] });
+                    Ok(format!("Compressed to {name}"))
+                });
+            },
+            Cmd::ExtractHere => if let Some(path) = first_path.filter(|_| p.can_write()) {
+                self.say("Extracting…");
+                work(&self.bg, move || find::archive::extract_all(Path::new(&path), Path::new(&dir)).map(|_| format!("Extracted {}", name_of(&path))).map_err(|e| format!("Can't extract: {e}")));
+            },
+            Cmd::ExtractTo => self.d.ask(Ask::ExtractTo, "Extract to", "Folder", &other),
+            Cmd::Mount => if let Some(path) = first_path { work(&self.bg, move || if shell::mount_image(Path::new(&path)) { Ok(format!("Mounted {}", name_of(&path))) } else { Err(format!("Can't mount {}", name_of(&path))) }); },
+            Cmd::Checksum => if let Some(path) = first_path { self.d.open_checksum(&path, &self.bg); },
+            Cmd::Shortcut => if p.can_write() {
+                let mut made = Vec::new();
+                for path in &paths {
+                    let name = tools::names::shortcut_name(Path::new(&dir), &name_of(&path.to_string_lossy()));
+                    match shell::create_shortcut(path, Path::new(&join(&dir, &name))) { Ok(()) => made.push(name), Err(e) => { self.status = e; break; } }
+                }
+                if !made.is_empty() { p.pending_select = Some(made); p.refresh(&mut self.s, &self.bg); }
+            },
+            Cmd::RunAdmin => if let Some(path) = first_path { shell::run_as_admin(Path::new(&path)); },
+            Cmd::Duplicates => {
+                let roots: Vec<PathBuf> = sel.iter().filter(|&&i| p.entry(i).is_dir).map(|&i| PathBuf::from(p.path_at(i))).collect();
+                if p.can_write() { self.d.open_dupes(if roots.is_empty() { vec![PathBuf::from(&dir)] } else { roots }, self.s.show_hidden, &self.bg); }
+            }
+            Cmd::CompareEditor => if paths.len() == 2 { self.d.open_editor(&paths[0].to_string_lossy(), Some(&paths[1].to_string_lossy())); },
+            Cmd::Terminal => if p.can_write() { shell::terminal_here(Path::new(&dir)); },
+            Cmd::ShowInExplorer => shell::show_in_explorer(Path::new(first_path.as_deref().unwrap_or(&dir))),
+            Cmd::NativeMenu => if p.can_write() || p.in_search() {
+                let (x, y) = cursor_screen();
+                let changed = if paths.is_empty() { shell::background_menu(self.hwnd, Path::new(&dir), x, y) } else { shell::context_menu(self.hwnd, &paths, x, y) };
+                if changed { p.refresh(&mut self.s, &self.bg); }
+            },
+            Cmd::Properties => if p.can_write() || p.in_search() { shell::properties(self.hwnd, &if paths.is_empty() { vec![PathBuf::from(&dir)] } else { paths }); },
+            Cmd::Refresh => { self.status.clear(); p.refresh(&mut self.s, &self.bg); }
+            Cmd::SelectAll => p.select_all(),
+            Cmd::Invert => p.invert_selection(),
+            Cmd::SelectPattern | Cmd::DeselectPattern => self.d.ask(Ask::SelectPattern(cmd == Cmd::SelectPattern), if cmd == Cmd::SelectPattern { "Select by pattern" } else { "Deselect by pattern" }, "Pattern (*.jpg;*.png)", "*.*"),
+            Cmd::Pin => if p.can_write() {
+                let pins = self.s.pins_mut();
+                if pins.iter().any(|x| x.eq_ignore_ascii_case(&dir)) { pins.retain(|x| !x.eq_ignore_ascii_case(&dir)); self.say("Unpinned"); } else { pins.push(dir); self.say("Pinned to Quick access"); }
+            },
+            Cmd::ToDropBin => {
+                for path in paths { let s = path.to_string_lossy().into_owned(); if !self.dropbin.contains(&s) { self.dropbin.push(s); } }
+                self.d.dropbin = true;
+            }
+            Cmd::ComparePanes => self.compare_panes(),
+            Cmd::Undo => self.undo_last(),
+            Cmd::ToggleHidden => {
+                self.s.show_hidden = !self.s.show_hidden; self.s.dirty = true;
+                self.say(if self.s.show_hidden { "Hidden files shown" } else { "Hidden files not shown" });
+                for i in 0..2 { self.panes[i].refresh(&mut self.s, &self.bg); }
+            }
+            Cmd::GroupDates => {
+                p.group_dates = !p.group_dates;
+                let key = dir.to_lowercase();
+                if p.group_dates { self.s.date_groups.insert(key); } else { self.s.date_groups.remove(&key); }
+                self.s.dirty = true;
+                if p.group_dates && p.sort.key != SortKey::Modified { self.set_sort(side, SortKey::Modified, true); }
+            }
+            Cmd::SpaceScan | Cmd::AddShelf | Cmd::AddReel | Cmd::Backup => {
+                let (id, name) = match cmd { Cmd::SpaceScan => ("spacescan", "SpaceScan"), Cmd::AddShelf => ("shelf", "Shelf"), Cmd::AddReel => ("reel", "Reel"), _ => ("backuplabs", "Backup Labs") };
+                let args = if paths.is_empty() { vec![PathBuf::from(&dir)] } else { paths };
+                match sister_exe(id) {
+                    Some(exe) => if let Err(e) = std::process::Command::new(exe).args(args).spawn() { self.say(format!("Can't start {name}: {e}")); },
+                    None => self.say(format!("{name} is not installed")),
+                }
+            }
+        }
+        let _ = ctx;
+    }
+
+    fn open(&mut self, side: usize) {
+        let p = &mut self.panes[side];
+        let sel = p.selected();
+        if let [idx] = sel[..] {
+            let e = p.entry(idx);
+            let path = p.path_at(idx);
+            let to = if e.is_dir { Some(path.clone()) } else { pane::lnk_folder(&p.listing.dir, e).or_else(|| (p.archive.is_none() && find::archive::is_archive_name(&path)).then(|| path.clone())) };
+            if let Some(to) = to { p.navigate(&to, None, true, &mut self.s, &self.bg); return; }
+            if let Some((zip, inner)) = p.archive.clone() {
+                // a file inside an archive is opened from a copy in the temp folder
+                let (name, bg) = (e.name.to_string(), self.bg.clone());
+                std::thread::spawn(move || {
+                    let dest = std::env::temp_dir().join("FileLabsRs").join(name_of(&zip));
+                    let _ = std::fs::create_dir_all(&dest);
+                    let _ = std::fs::remove_file(dest.join(&name));
+                    match find::archive::extract(Path::new(&zip), &[name.clone()], &inner, &dest) { Ok(()) => { shell::com_init_sta(); shell::open(&dest.join(&name)); } Err(e) => bg.send(Msg::Status(format!("Can't open {name}: {e}"))) }
+                });
+                return;
+            }
+        }
+        let files: Vec<String> = sel.iter().filter(|&&i| !p.entry(i).is_dir).take(20).map(|&i| p.path_at(i)).collect();
+        let bg = self.bg.clone();
+        std::thread::spawn(move || { shell::com_init_sta(); for f in files { if !shell::open(Path::new(&f)) { bg.send(Msg::Status(format!("Can't open {}", name_of(&f)))); } } });
+    }
+
+    /// The selection of a pane to a folder, an archive, or out of one.
+    pub fn transfer(&mut self, side: usize, kind: ferry::Kind, dest: String) {
+        let p = &self.panes[side];
+        let (sources, names) = (p.selected_paths(), p.selected_names());
+        if sources.is_empty() || dest.is_empty() { return; }
+        if let Some((zip, inner)) = p.archive.clone() {
+            if pane::is_virtual(&dest) { self.say("Extract to a folder"); return; }
+            self.say("Extracting…");
+            work(&self.bg, move || find::archive::extract(Path::new(&zip), &names, &inner, Path::new(&dest)).map(|_| format!("Extracted {}", plural(names.len(), "item"))).map_err(|e| format!("Can't extract: {e}")));
+            return;
+        }
+        self.submit(kind, sources, dest);
+    }
+
+    pub fn submit(&mut self, kind: ferry::Kind, sources: Vec<PathBuf>, dest: String) {
+        if sources.is_empty() { return; }
+        if let Some((zip, inner)) = pane::archive_of(&dest) {
+            self.say(format!("Adding to {}…", name_of(&zip)));
+            let n = sources.len();
+            work(&self.bg, move || find::archive::add(Path::new(&zip), &sources, &inner).map(|_| format!("Added {}", plural(n, "item"))).map_err(|e| format!("Can't add to the archive: {e}")));
+            return;
+        }
+        if pane::is_virtual(&dest) || !Path::new(&dest).is_dir() { self.say(format!("{dest} is not a folder")); return; }
+        // a folder can't be copied into itself
+        let d = dest.to_lowercase();
+        if sources.iter().any(|s| { let s = s.to_string_lossy().to_lowercase(); s == d || d.starts_with(&format!("{}\\", s.trim_end_matches('\\'))) }) { self.say("A folder can't be copied into itself"); return; }
+        self.engine.submit(kind, sources, PathBuf::from(&dest), ferry::Options { verify: self.s.verify, parallel_small: self.s.parallel_copy }, None);
+        bump(&mut self.s.destinations, &dest, DEST_MAX);
+        self.s.dirty = true;
+    }
+
+    /// Once per frame: a transfer that just ended leaves its undo steps and its line of text; one with questions opens the window.
+    pub fn poll_jobs(&mut self) {
+        for job in self.engine.jobs() {
+            let id = job.id();
+            if job.finished() {
+                if self.done_jobs.insert(id) {
+                    let log = job.undo_log();
+                    if !log.is_empty() { self.undo.push(Undo::Transfer(log)); }
+                    let snap = job.snapshot();
+                    self.status = snap.errors.first().cloned().unwrap_or(snap.title);
+                    if !snap.errors.is_empty() { self.d.transfers = true; }
+                    self.bg.send(Msg::RefreshAll);
+                }
+            } else if job.snapshot().phase == ferry::Phase::Conflicts && self.asked_jobs.insert(id) { self.d.transfers = true; }
+        }
+    }
+
+    fn delete(&mut self, side: usize, forever: bool) {
+        let p = &self.panes[side];
+        let paths = p.selected_paths();
+        if paths.is_empty() { return; }
+        if let Some((zip, inner)) = p.archive.clone() {
+            let names = p.selected_names();
+            self.d.confirm(format!("Delete {} from {}? This can't be undone.", plural(names.len(), "item"), name_of(&zip)), Confirmed::FromArchive { zip, inner, names });
+            return;
+        }
+        if !p.can_write() && !p.in_search() { return; }
+        let what = if let [one] = &paths[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { plural(paths.len(), "item") };
+        if !forever && shell::recycle_bin_enabled(Path::new(&pane::drive_root(&paths[0].to_string_lossy()))) {
+            self.undo.push(Undo::Recycled(paths.clone()));
+            let n = paths.len();
+            work(&self.bg, move || shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
+        } else {
+            self.d.confirm(format!("Delete {what} permanently? This can't be undone."), Confirmed::Delete(paths));
+        }
+    }
+
+    pub fn confirmed(&mut self, what: Confirmed) {
+        match what {
+            Confirmed::Delete(paths) => { let n = paths.len(); work(&self.bg, move || shell::delete_forever(&paths).map(|_| format!("{} deleted", plural(n, "item")))); }
+            Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
+            Confirmed::EmptyBin => { let bg = self.bg.clone(); work(&self.bg, move || { let r = shell::bin_empty().map(|_| "Recycle Bin emptied".to_string()); bg.send(Msg::Bin(shell::bin_list())); r }); }
+            Confirmed::BinDelete(ids) => { let bg = self.bg.clone(); work(&self.bg, move || { let r = shell::bin_delete(&ids).map(|_| format!("{} deleted", plural(ids.len(), "item"))); bg.send(Msg::Bin(shell::bin_list())); r }); }
+        }
+    }
+
+    /// The text of a prompt, accepted. `extra` is the chosen type for a new file.
+    pub fn answered(&mut self, ask: Ask, text: String, extra: usize) {
+        let side = self.active;
+        let dir = self.panes[side].dir().to_string();
+        let text = text.trim().to_string();
+        if text.is_empty() { return; }
+        match ask {
+            Ask::NewList => { self.s.quick_lists.push((text, Vec::new())); self.s.quick_list = self.s.quick_lists.len() - 1; self.s.dirty = true; }
+            Ask::SelectPattern(on) => self.panes[side].select_pattern(&text, on),
+            Ask::CopyTo(copy) => self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, text),
+            Ask::ExtractTo => {
+                let p = &self.panes[side];
+                if p.archive.is_some() { self.transfer(side, ferry::Kind::Copy, text); }
+                else if let Some(path) = p.selected().first().map(|&i| p.path_at(i)) {
+                    self.say("Extracting…");
+                    work(&self.bg, move || { std::fs::create_dir_all(&text).map_err(|e| e.to_string())?; find::archive::extract_all(Path::new(&path), Path::new(&text)).map(|_| format!("Extracted {}", name_of(&path))).map_err(|e| format!("Can't extract: {e}")) });
+                }
+            }
+            Ask::NewFile | Ask::Group => {
+                if let Some(c) = tools::names::invalid_char(&text) { self.say(format!("A name can't contain {c}")); return; }
+                if ask == Ask::Group {
+                    let target = join(&dir, &text);
+                    if let Err(e) = std::fs::create_dir(&target) { self.say(format!("Can't create {text}: {e}")); return; }
+                    let sources = self.panes[side].selected_paths();
+                    self.submit(ferry::Kind::Move, sources, target);
+                    self.panes[side].pending_select = Some(vec![text]);
+                } else {
+                    let types = tools::newfile::types();
+                    let ty = types.get(extra);
+                    let ext = ty.map(|t| t.ext.as_str()).unwrap_or("");
+                    let name = if text.contains('.') || ext.is_empty() { text } else { format!("{text}{ext}") };
+                    let path = join(&dir, &name);
+                    if Path::new(&path).exists() { self.say(format!("{name} already exists")); return; }
+                    match std::fs::write(&path, ty.map(|t| t.content.as_slice()).unwrap_or(&[])) {
+                        Ok(()) => { self.undo.push(Undo::Created(path)); self.panes[side].pending_select = Some(vec![name]); self.panes[side].refresh(&mut self.s, &self.bg); }
+                        Err(e) => self.say(format!("Can't create {name}: {e}")),
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn rename_to(&mut self, side: usize, idx: u32, name: &str) {
+        let p = &mut self.panes[side];
+        if idx as usize >= p.listing.entries.len() { return; }
+        let old = p.path_at(idx);
+        if name == &*p.entry(idx).name { return; }
+        if let Some(c) = tools::names::invalid_char(name) { self.say(format!("A name can't contain {c}")); return; }
+        let new = join(&parent_of(&old).unwrap_or_default(), name);
+        // only a change of case may land on a name that exists
+        if Path::new(&new).exists() && !old.eq_ignore_ascii_case(&new) { self.say(format!("{name} already exists")); return; }
+        match std::fs::rename(&old, &new) {
+            Ok(()) => { self.undo.push(Undo::Rename { from: old, to: new }); p.pending_select = Some(vec![name.to_string()]); p.refresh(&mut self.s, &self.bg); }
+            Err(e) => self.say(format!("Can't rename: {e}")),
+        }
+    }
+
+    /// Multi-rename, applied: through temporary names when two files swap, so no step lands on a name still in use.
+    pub fn rename_many(&mut self, dir: &str, pairs: Vec<(String, String)>) {
+        let mut done = 0;
+        let temp: Vec<(String, String, String)> = pairs.into_iter().filter(|(a, b)| a != b).enumerate().map(|(i, (a, b))| (a, format!("~flr{i}.tmp"), b)).collect();
+        for (from, mid, _) in &temp { if let Err(e) = std::fs::rename(join(dir, from), join(dir, mid)) { self.status = format!("Can't rename {from}: {e}"); } }
+        for (from, mid, to) in &temp {
+            if !Path::new(&join(dir, mid)).exists() { continue; }
+            match std::fs::rename(join(dir, mid), join(dir, to)) {
+                Ok(()) => { done += 1; self.undo.push(Undo::Rename { from: join(dir, from), to: join(dir, to) }); }
+                Err(e) => { let _ = std::fs::rename(join(dir, mid), join(dir, from)); self.status = format!("Can't rename {from}: {e}"); }
+            }
+        }
+        if self.status.is_empty() || done > 0 { self.say(format!("{} renamed", plural(done, "item"))); }
+        self.bg.send(Msg::RefreshAll);
+    }
+
+    fn undo_last(&mut self) {
+        let Some(step) = self.undo.pop() else { self.say("Nothing to undo"); return };
+        match step {
+            Undo::Transfer(log) => work(&self.bg, move || { let errors = ferry::undo(&log); if let Some(e) = errors.into_iter().next() { Err(e) } else { Ok("Undone".into()) } }),
+            Undo::Rename { from, to } => { match std::fs::rename(&to, &from) { Ok(()) => self.say(format!("Renamed back to {}", name_of(&from))), Err(e) => self.say(format!("Can't undo the rename: {e}")) } self.bg.send(Msg::RefreshAll); }
+            // what was created is removed only while it is still empty
+            Undo::Created(path) => {
+                let p = Path::new(&path);
+                let ok = if p.is_dir() { std::fs::remove_dir(p).is_ok() } else { std::fs::metadata(p).map(|m| m.len() == 0).unwrap_or(false) && std::fs::remove_file(p).is_ok() };
+                self.say(if ok { format!("Removed {}", name_of(&path)) } else { format!("{} is no longer empty: left in place", name_of(&path)) });
+                self.bg.send(Msg::RefreshAll);
+            }
+            Undo::Recycled(paths) => work(&self.bg, move || {
+                let ids: Vec<String> = shell::bin_list().into_iter().filter(|b| paths.contains(&b.original)).map(|b| b.id).collect();
+                if ids.is_empty() { return Err("Not in the Recycle Bin any more".into()); }
+                shell::bin_restore(&ids).map(|_| format!("{} restored", plural(ids.len(), "item")))
+            }),
+        }
+    }
+
+    /// Shift+F2: what differs between the two folders is selected in both (missing on the other side, or not the same size and date).
+    fn compare_panes(&mut self) {
+        let side_of = |p: &pane::Pane| -> Vec<tools::compare::Side> {
+            p.rows().iter().map(|&i| { let e = p.entry(i); tools::compare::Side { name: e.name.to_string(), size: e.size().max(0) as u64, modified: systemtime_of(e.modified()), is_dir: e.is_dir } }).collect()
+        };
+        let (l, r) = tools::compare::compare(&side_of(&self.panes[0]), &side_of(&self.panes[1]));
+        let counts = (l.len(), r.len());
+        for (side, hits) in [(0, l), (1, r)] {
+            let p = &mut self.panes[side];
+            p.clear_selection();
+            for pos in hits { if let Some(&i) = p.rows().get(pos) { p.sel[i as usize] = true; } }
+            p.count_selection();
+        }
+        self.say(if counts == (0, 0) { "The two folders hold the same files".into() } else { format!("Different: {} on the left, {} on the right", counts.0, counts.1) });
+    }
+
+    /// The selection handed to Windows as a drag: to the other pane, to Explorer, to any app that takes files.
+    pub fn drag_out(&mut self, side: usize) {
+        let p = &self.panes[side];
+        if p.archive.is_some() { return; }
+        let paths = p.selected_paths();
+        if paths.is_empty() { return; }
+        let effect = shell::drag_out(&paths);
+        // the drag ate the button's release: without this egui keeps the pointer held
+        unsafe { PostMessageW(self.hwnd, 0x0202, 0, 0) };
+        if effect == shell::DropEffect::Move { self.bg.send(Msg::RefreshAll); }
+    }
+
+    /// Files dropped on the window (from Explorer, another app, or the other pane) go to the pane under the cursor:
+    /// moved on the same drive, copied to another; Ctrl copies, Shift moves.
+    pub fn dropped(&mut self, ctx: &egui::Context) {
+        let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if files.is_empty() { return; }
+        let mut pt = { let (x, y) = cursor_screen(); [x, y] };
+        unsafe { ScreenToClient(self.hwnd, &mut pt) };
+        let at = egui::pos2(pt[0] as f32, pt[1] as f32) / ctx.pixels_per_point();
+        let side = (0..2).find(|&i| self.pane_rects[i].contains(at)).unwrap_or(self.active);
+        let p = &self.panes[side];
+        let dest = p.dir().to_string();
+        if !p.can_write() && p.archive.is_none() { return; }
+        if files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }
+        let same_drive = pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
+        let kind = if key_down(0x11) { ferry::Kind::Copy } else if key_down(0x10) || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
+        self.active = side;
+        self.submit(kind, files, dest);
+    }
+}

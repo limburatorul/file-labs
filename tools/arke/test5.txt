@@ -1,0 +1,11 @@
+clickrow L 1
+text *
+state inverted
+text +
+wait 200
+state pattern-prompt
+text *.txt
+key Enter
+wait 200
+state pattern
+quit

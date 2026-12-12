@@ -1,0 +1,100 @@
+--- wpf 1
+# 1.0.81  08:37:28  
+nav 100k cold	call 3.5	data 535	drawn 907	freeze 309	busy 686	ui 594	all 2406
+count	100000
+nav small	call 1.8	data 31	drawn 72	freeze 49	busy 89	ui 94	all 531
+nav 100k cached	call 2.0	data 503	drawn 713	freeze 412	busy 382	ui 453	all 2453
+sort size 100k	call 1.7	data 239	drawn 385	freeze 145	busy 303	ui 344	all 2094
+sort name 100k	call 1.7	data 86	drawn 159	freeze 81	busy 130	ui 125	all 1000
+scroll details 100k	moves 129	permove 6.9	freeze 80	busy 27%	ui 891	all 2359	slow <>c.<.cctor>b__8_0 50x2, MediaContext.RenderMessageHandler 43
+END
+--- rust 1
+# File Labs Rust 0.1.0  08:37:42  
+nav 100k cold	call 0.2	data 83	drawn 104	freeze 21	ui 94	all 531
+count	100000
+nav small	call 0.2	data 25	drawn 36	freeze 20	ui 141	all 266
+nav 100k cached	call 0.3	data 98	drawn 115	freeze 20	ui 203	all 562
+sort size 100k	call 0.1	data 50	drawn 65	freeze 19	ui 109	all 234
+sort name 100k	call 0.0	data 16	drawn 35	freeze 21	ui 141	all 422
+scroll details 100k	moves 179	permove 2.6	freeze 21	ui 469	all 906
+END
+--- wpf 2
+# 1.0.81  08:37:54  
+nav 100k cold	call 2.1	data 425	drawn 731	freeze 338	busy 647	ui 641	all 2250
+count	100000
+nav small	call 3.2	data 20	drawn 80	freeze 82	busy 90	ui 78	all 813
+nav 100k cached	call 1.5	data 518	drawn 889	freeze 595	busy 419	ui 438	all 2797
+sort size 100k	call 1.6	data 144	drawn 233	freeze 127	busy 216	ui 203	all 1313
+sort name 100k	call 1.0	data 69	drawn 140	freeze 74	busy 117	ui 94	all 1047
+scroll details 100k	moves 107	permove 6.7	freeze 65	busy 26%	ui 719	all 1922	slow MediaContext.RenderMessageHandler 41, <>c.<.cctor>b__8_0 37x2
+END
+--- rust 2
+# File Labs Rust 0.1.0  08:38:07  
+nav 100k cold	call 0.2	data 100	drawn 117	freeze 21	ui 156	all 328
+count	100000
+nav small	call 0.2	data 25	drawn 33	freeze 20	ui 125	all 281
+nav 100k cached	call 0.2	data 100	drawn 114	freeze 20	ui 156	all 500
+sort size 100k	call 0.1	data 50	drawn 66	freeze 19	ui 141	all 438
+sort name 100k	call 0.0	data 16	drawn 31	freeze 20	ui 109	all 297
+scroll details 100k	moves 179	permove 3.1	freeze 23	ui 547	all 969
+END
+--- wpf 3
+# 1.0.81  08:38:19  
+nav 100k cold	call 2.6	data 531	drawn 809	freeze 333	busy 642	ui 656	all 2609
+count	100000
+nav small	call 3.2	data 30	drawn 87	freeze 63	busy 98	ui 94	all 828
+nav 100k cached	call 1.2	data 391	drawn 873	freeze 658	busy 321	ui 391	all 2781
+sort size 100k	call 1.3	data 88	drawn 202	freeze 184	busy 191	ui 188	all 1188
+sort name 100k	call 1.1	data 65	drawn 135	freeze 72	busy 119	ui 125	all 1141
+scroll details 100k	moves 116	permove 6.5	freeze 73	busy 26%	ui 750	all 2266	slow MediaContext.RenderMessageHandler 40, <>c.<.cctor>b__8_0 36x2
+END
+--- rust 3
+# File Labs Rust 0.1.0  08:38:33  
+nav 100k cold	call 0.2	data 83	drawn 101	freeze 20	ui 156	all 453
+count	100000
+nav small	call 0.3	data 24	drawn 32	freeze 20	ui 62	all 172
+nav 100k cached	call 0.3	data 99	drawn 117	freeze 20	ui 125	all 547
+sort size 100k	call 0.0	data 48	drawn 69	freeze 21	ui 125	all 250
+sort name 100k	call 0.1	data 15	drawn 31	freeze 21	ui 250	all 453
+scroll details 100k	moves 179	permove 2.4	freeze 21	ui 422	all 1078
+END
+--- wpf 4
+# 1.0.81  08:38:45  
+nav 100k cold	call 2.3	data 442	drawn 707	freeze 328	busy 631	ui 531	all 2359
+count	100000
+nav small	call 5.1	data 25	drawn 106	freeze 114	busy 107	ui 78	all 672
+nav 100k cached	call 1.6	data 323	drawn 480	freeze 296	busy 310	ui 359	all 2125
+sort size 100k	call 1.4	data 146	drawn 251	freeze 124	busy 238	ui 234	all 1469
+sort name 100k	call 1.2	data 70	drawn 138	freeze 71	busy 119	ui 125	all 969
+scroll details 100k	moves 109	permove 6.0	freeze 74	busy 26%	ui 656	all 2031	slow <>c.<.cctor>b__8_0 41x2, MediaContext.RenderMessageHandler 37
+END
+--- rust 4
+# File Labs Rust 0.1.0  08:38:58  
+nav 100k cold	call 0.3	data 80	drawn 102	freeze 22	ui 156	all 516
+count	100000
+nav small	call 0.2	data 25	drawn 34	freeze 19	ui 94	all 141
+nav 100k cached	call 0.3	data 116	drawn 135	freeze 22	ui 172	all 547
+sort size 100k	call 0.0	data 48	drawn 65	freeze 19	ui 94	all 266
+sort name 100k	call 0.1	data 16	drawn 34	freeze 19	ui 125	all 250
+scroll details 100k	moves 179	permove 2.6	freeze 22	ui 469	all 812
+END
+--- wpf 5
+# 1.0.81  08:39:10  
+nav 100k cold	call 2.5	data 326	drawn 581	freeze 254	busy 509	ui 453	all 2047
+count	100000
+nav small	call 3.7	data 35	drawn 90	freeze 61	busy 101	ui 94	all 844
+nav 100k cached	call 1.8	data 362	drawn 534	freeze 337	busy 336	ui 375	all 2078
+sort size 100k	call 1.5	data 127	drawn 208	freeze 100	busy 195	ui 203	all 1594
+sort name 100k	call 1.1	data 59	drawn 132	freeze 146	busy 114	ui 63	all 563
+scroll details 100k	moves 120	permove 6.1	freeze 70	busy 24%	ui 734	all 2109	slow MediaContext.RenderMessageHandler 38, <>c.<.cctor>b__8_0 33x2
+END
+--- rust 5
+# File Labs Rust 0.1.0  08:39:23  
+nav 100k cold	call 0.2	data 83	drawn 102	freeze 19	ui 125	all 500
+count	100000
+nav small	call 0.2	data 24	drawn 32	freeze 18	ui 94	all 188
+nav 100k cached	call 0.2	data 99	drawn 115	freeze 143	ui 78	all 406
+sort size 100k	call 0.0	data 49	drawn 65	freeze 24	ui 78	all 344
+sort name 100k	call 0.0	data 15	drawn 31	freeze 21	ui 94	all 234
+scroll details 100k	moves 179	permove 2.2	freeze 20	ui 391	all 875
+END

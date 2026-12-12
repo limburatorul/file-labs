@@ -1,0 +1,78 @@
+state start
+shot 01-start
+key ArrowDown
+key ArrowDown
+state after-2-down
+key F7
+wait 700
+state newfolder-rename
+text made
+key Enter
+wait 700
+state after-newfolder
+clickrow L 2
+key F2
+wait 250
+state rename-box
+text alpha2
+key Enter
+wait 700
+state after-rename
+key Ctrl+Z
+wait 700
+state after-undo-rename
+clickrow L 2
+key Ctrl+F5
+wait 1500
+state after-copy
+clickrow L 4
+key F6
+wait 3000
+state after-move
+key Ctrl+Z
+wait 3000
+state after-undo-move
+shot 02-after-ops
+clickrow L 3
+text be
+wait 300
+state filter-be
+key Escape
+wait 300
+state filter-cleared
+key Ctrl+F
+text x
+key Enter
+wait 900
+state search-x
+shot 03-search
+key Escape
+wait 600
+state search-left
+clickcol L 3
+wait 300
+state sort-size
+clickcol L 0
+wait 300
+state sort-name
+key Ctrl+Shift+3
+wait 900
+shot 04-icons
+state view-icons
+key Ctrl+Shift+1
+key Ctrl+T
+state tab-new
+key Ctrl+W
+state tab-closed
+key Ctrl+P
+wait 200
+shot 05-single
+key Ctrl+P
+clickrow L 3
+key Delete
+wait 300
+state delete-confirm
+key Enter
+wait 900
+state after-delete
+quit

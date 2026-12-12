@@ -1,0 +1,203 @@
+//! key=value lines in settings.txt, the same form (and mostly the same keys) as the WPF app's file.
+//! FLR_PROFILE=<folder> gives a test copy its own settings, as FILELABS_PROFILE does there.
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use crate::entry::SortKey;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode { Details, List, IconsM, IconsL, IconsXL }
+impl ViewMode {
+    pub const ALL: [ViewMode; 5] = [ViewMode::Details, ViewMode::List, ViewMode::IconsM, ViewMode::IconsL, ViewMode::IconsXL];
+    pub fn label(self) -> &'static str {
+        match self { ViewMode::Details => "Details", ViewMode::List => "List", ViewMode::IconsM => "IconsM", ViewMode::IconsL => "IconsL", ViewMode::IconsXL => "IconsXL" }
+    }
+    pub fn title(self) -> &'static str {
+        match self { ViewMode::Details => "Details", ViewMode::List => "List", ViewMode::IconsM => "Medium icons", ViewMode::IconsL => "Large icons", ViewMode::IconsXL => "Extra large icons" }
+    }
+    pub fn parse(s: &str) -> Option<ViewMode> { Self::ALL.into_iter().find(|m| m.label() == s) }
+    pub fn tile(self) -> f32 { match self { ViewMode::IconsM => 64.0, ViewMode::IconsL => 112.0, ViewMode::IconsXL => 192.0, _ => 0.0 } }
+}
+
+pub struct Settings {
+    pub dir: PathBuf,
+    pub theme: String,
+    pub accent: String,
+    pub row_pad: f32,
+    pub text_scale: f32,
+    pub animations: bool,
+    pub single_pane: bool,
+    pub preview: bool,
+    pub preview_width: f32,
+    pub stats: i32,
+    pub item_tips: bool,
+    pub verify: bool,
+    pub parallel_copy: bool,
+    pub search_limit: usize,
+    pub internal_editor: bool,
+    pub show_hidden: bool,
+    pub dots_hidden: bool,
+    pub shortcuts_with_folders: bool,
+    pub native_menu: bool,
+    pub close_empty_pane: bool,
+    pub f5_copies: bool,
+    pub age_badges: bool,
+    pub quick_list: usize,
+    pub quick_lists: Vec<(String, Vec<String>)>, // name → pinned folders
+    pub recent: Vec<String>,
+    pub destinations: Vec<String>,
+    pub closed_tabs: Vec<String>,
+    pub sidebar_width: f32,
+    pub sidebar_collapsed: HashSet<String>,
+    pub sidebar_hidden: HashSet<String>,
+    pub split: f32,
+    pub window: Option<[f32; 4]>,
+    pub maximized: bool,
+    pub column_widths: HashMap<String, f32>,
+    pub folder_views: HashMap<String, ViewMode>,
+    pub folder_sorts: HashMap<String, (SortKey, bool)>,
+    pub date_groups: HashSet<String>,
+    pub tabs: [Vec<String>; 2],
+    pub active_tab: [usize; 2],
+    pub pins: [Vec<usize>; 2],
+    pub last_seen: String,
+    pub dirty: bool,
+}
+
+pub const RECENT_MAX: usize = 25;
+pub const DEST_MAX: usize = 8;
+
+pub fn bump(list: &mut Vec<String>, path: &str, max: usize) {
+    list.retain(|x| !x.eq_ignore_ascii_case(path));
+    list.insert(0, path.to_string());
+    list.truncate(max);
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("FLR_PROFILE") { if !p.is_empty() { return PathBuf::from(p); } }
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("ProtagonistLabs").join("File Labs Rust")
+}
+
+impl Settings {
+    pub fn defaults() -> Settings {
+        Settings {
+            dir: data_dir(), theme: "default".into(), accent: "#4C8DFF".into(), row_pad: 3.0, text_scale: 1.0, animations: true,
+            single_pane: false, preview: false, preview_width: 380.0, stats: 2, item_tips: true, verify: false, parallel_copy: true,
+            search_limit: 10_000, internal_editor: true, show_hidden: false, dots_hidden: false, shortcuts_with_folders: false,
+            native_menu: false, close_empty_pane: false, f5_copies: false, age_badges: true, quick_list: 0,
+            quick_lists: vec![("Quick access".into(), Vec::new())], recent: Vec::new(), destinations: Vec::new(), closed_tabs: Vec::new(),
+            sidebar_width: 270.0, sidebar_collapsed: HashSet::new(), sidebar_hidden: HashSet::new(), split: 0.5, window: None, maximized: false,
+            column_widths: HashMap::new(), folder_views: HashMap::new(), folder_sorts: HashMap::new(), date_groups: HashSet::new(),
+            tabs: [Vec::new(), Vec::new()], active_tab: [0, 0], pins: [Vec::new(), Vec::new()], last_seen: String::new(), dirty: false,
+        }
+    }
+
+    pub fn file(&self) -> PathBuf { self.dir.join("settings.txt") }
+
+    pub fn load() -> Settings {
+        let mut s = Settings::defaults();
+        let Ok(text) = std::fs::read_to_string(s.file()) else { return s };
+        let text = text.trim_start_matches('\u{feff}');
+        let num = |v: &str| v.trim().parse::<f32>().ok().filter(|x| x.is_finite());
+        let list = |v: &str| v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect::<Vec<_>>();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k {
+                "theme" => s.theme = v.into(),
+                "accent" if v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit()) => s.accent = v.into(),
+                "rowpad" => if let Some(x) = num(v) { s.row_pad = x.clamp(0.0, 8.0) },
+                "textscale" => if let Some(x) = num(v) { s.text_scale = x.clamp(0.8, 2.0) },
+                "animations" => s.animations = v == "1",
+                "singlepane" => s.single_pane = v == "1",
+                "preview" => s.preview = v == "1",
+                "previewwidth" => if let Some(x) = num(v) { s.preview_width = x.clamp(200.0, 1200.0) },
+                "stats" => if let Ok(x) = v.parse::<i32>() { if (0..=2).contains(&x) { s.stats = x } },
+                "itemtips" => s.item_tips = v == "1",
+                "verify" => s.verify = v == "1",
+                "parallel" => s.parallel_copy = v != "0",
+                "searchlimit" => if let Ok(x) = v.parse() { s.search_limit = x },
+                "internaleditor" => s.internal_editor = v == "1",
+                "hidden" => s.show_hidden = v == "1",
+                "dothidden" => s.dots_hidden = v == "1",
+                "shortcutfolders" => s.shortcuts_with_folders = v == "1",
+                "nativemenu" => s.native_menu = v == "1",
+                "closeemptypane" => s.close_empty_pane = v == "1",
+                "f5copies" => s.f5_copies = v == "1",
+                "agebadges" => s.age_badges = v != "0",
+                "quicklist" => if let Ok(x) = v.parse() { s.quick_list = x },
+                "quick" => if let Some((name, rest)) = v.split_once('|') {
+                    if s.quick_lists.len() == 1 && s.quick_lists[0].1.is_empty() && s.quick_lists[0].0 == "Quick access" { s.quick_lists.clear(); }
+                    s.quick_lists.push((name.to_string(), list(rest)));
+                },
+                "recent" => s.recent = list(v).into_iter().take(RECENT_MAX).collect(),
+                "destinations" => s.destinations = list(v).into_iter().take(DEST_MAX).collect(),
+                "closedtabs" => s.closed_tabs = list(v),
+                "sidebar" => if let Some(x) = num(v) { s.sidebar_width = x.clamp(160.0, 600.0) },
+                "sidebarcollapsed" => s.sidebar_collapsed = v.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                "sidebarhidden" => s.sidebar_hidden = v.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect(),
+                "split" => if let Some(x) = num(v) { s.split = x.clamp(0.15, 0.85) },
+                "maximized" => s.maximized = v == "1",
+                "window" => {
+                    let p: Vec<f32> = v.split(',').filter_map(num).collect();
+                    if p.len() == 4 && p[2] > 200.0 && p[3] > 150.0 { s.window = Some([p[0], p[1], p[2], p[3]]); }
+                }
+                "lastseen" => s.last_seen = v.into(),
+                "groupdate" if !v.is_empty() => { s.date_groups.insert(v.to_lowercase()); }
+                "folderview" => if let Some((m, p)) = v.split_once('|') { if let Some(m) = ViewMode::parse(m) { s.folder_views.insert(p.to_lowercase(), m); } },
+                "sort" => {
+                    let p: Vec<&str> = v.splitn(3, '|').collect();
+                    if p.len() == 3 && !p[2].is_empty() { s.folder_sorts.insert(p[2].to_lowercase(), (SortKey::parse(p[0]), p[1] == "1")); }
+                }
+                _ => {
+                    if let Some(col) = k.strip_prefix("col.") { if let Some(x) = num(v) { s.column_widths.insert(col.to_string(), x.clamp(30.0, 2000.0)); } }
+                    for (i, side) in ["Left", "Right"].iter().enumerate() {
+                        if k == format!("tabs.{side}") { s.tabs[i] = list(v); }
+                        if k == format!("activetab.{side}") { s.active_tab[i] = v.parse().unwrap_or(0); }
+                        if k == format!("pins.{side}") { s.pins[i] = v.split(',').filter_map(|x| x.parse().ok()).collect(); }
+                    }
+                }
+            }
+        }
+        if s.quick_lists.is_empty() { s.quick_lists.push(("Quick access".into(), Vec::new())); }
+        s.quick_list = s.quick_list.min(s.quick_lists.len() - 1);
+        s
+    }
+
+    pub fn save(&mut self) {
+        self.dirty = false;
+        let b = |x: bool| if x { "1" } else { "0" };
+        let mut out: Vec<String> = vec![
+            format!("theme={}", self.theme), format!("accent={}", self.accent), format!("rowpad={}", self.row_pad),
+            format!("textscale={}", self.text_scale), format!("animations={}", b(self.animations)), format!("singlepane={}", b(self.single_pane)),
+            format!("preview={}", b(self.preview)), format!("previewwidth={}", self.preview_width), format!("stats={}", self.stats),
+            format!("itemtips={}", b(self.item_tips)), format!("verify={}", b(self.verify)), format!("parallel={}", b(self.parallel_copy)),
+            format!("searchlimit={}", self.search_limit), format!("internaleditor={}", b(self.internal_editor)), format!("hidden={}", b(self.show_hidden)),
+            format!("dothidden={}", b(self.dots_hidden)), format!("shortcutfolders={}", b(self.shortcuts_with_folders)), format!("nativemenu={}", b(self.native_menu)),
+            format!("closeemptypane={}", b(self.close_empty_pane)), format!("f5copies={}", b(self.f5_copies)), format!("agebadges={}", b(self.age_badges)),
+            format!("quicklist={}", self.quick_list), format!("recent={}", self.recent.join("|")), format!("destinations={}", self.destinations.join("|")),
+            format!("closedtabs={}", self.closed_tabs.join("|")), format!("sidebar={}", self.sidebar_width),
+            format!("sidebarcollapsed={}", self.sidebar_collapsed.iter().cloned().collect::<Vec<_>>().join(",")),
+            format!("sidebarhidden={}", self.sidebar_hidden.iter().cloned().collect::<Vec<_>>().join(",")),
+            format!("split={}", self.split), format!("maximized={}", b(self.maximized)), format!("lastseen={}", self.last_seen),
+        ];
+        if let Some(w) = self.window { out.push(format!("window={},{},{},{}", w[0], w[1], w[2], w[3])); }
+        for (name, pins) in &self.quick_lists { out.push(format!("quick={}|{}", name, pins.join("|"))); }
+        for (i, side) in ["Left", "Right"].iter().enumerate() {
+            out.push(format!("tabs.{side}={}", self.tabs[i].join("|")));
+            out.push(format!("activetab.{side}={}", self.active_tab[i]));
+            out.push(format!("pins.{side}={}", self.pins[i].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")));
+        }
+        for (c, w) in &self.column_widths { out.push(format!("col.{c}={w}")); }
+        for (p, m) in &self.folder_views { out.push(format!("folderview={}|{}", m.label(), p)); }
+        for (p, (k, d)) in &self.folder_sorts { out.push(format!("sort={}|{}|{}", k.label(), b(*d), p)); }
+        for p in &self.date_groups { out.push(format!("groupdate={p}")); }
+        let _ = std::fs::create_dir_all(&self.dir);
+        // written beside and renamed over: a crash halfway must not leave half a settings file
+        let tmp = self.dir.join("settings.tmp");
+        if std::fs::write(&tmp, out.join("\n")).is_ok() { let _ = std::fs::rename(&tmp, self.file()); }
+    }
+
+    pub fn pins(&self) -> &Vec<String> { &self.quick_lists[self.quick_list].1 }
+    pub fn pins_mut(&mut self) -> &mut Vec<String> { self.dirty = true; &mut self.quick_lists[self.quick_list].1 }
+}

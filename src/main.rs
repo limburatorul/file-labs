@@ -1,0 +1,374 @@
+//! File Labs in Rust: a comparison build of the WPF app. One window, drawn with egui; everything slow on worker threads.
+#![windows_subsystem = "windows"]
+
+mod bench;
+mod chrome;
+mod dialogs;
+mod entry;
+mod ops;
+mod pane;
+mod pane_ui;
+mod passes;
+mod quickview;
+mod selftest;
+mod settings;
+mod theme;
+mod watch;
+
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use eframe::egui;
+
+use pane::{Bg, Msg, Pane};
+use pane_ui::{Act, Cmd, Win};
+use settings::Settings;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub struct App {
+    pub s: Settings,
+    pub th: theme::Theme,
+    pub panes: [Pane; 2],
+    pub active: usize,
+    pub bg: Bg,
+    rx: Receiver<Msg>,
+    pub passes: passes::Passes,
+    pub status: String,
+    pub drives: Vec<shell::Drive>,
+    pub favorites: Vec<shell::Place>,
+    pub engine: ferry::Engine,
+    pub hwnd: isize,
+    pub maximized: bool,
+    pub d: dialogs::Dialogs,
+    pub qv: quickview::QuickView,
+    pub undo: Vec<ops::Undo>,
+    pub dropbin: Vec<String>,
+    pub cut: Vec<String>,
+    pub v_down: bool,
+    pub done_jobs: std::collections::HashSet<u64>,
+    pub asked_jobs: std::collections::HashSet<u64>,
+    pub pane_rects: [egui::Rect; 2],
+    bench: Option<bench::Bench>,
+    test: Option<selftest::Script>,
+    pub started: Instant,
+    pub frame_start: Instant,
+    frames: u64,
+    pub full_fonts: bool,
+    last_save: Instant,
+    drives_at: Instant,
+}
+
+fn main() -> eframe::Result {
+    let started = Instant::now();
+    bench::trace("main");
+    let s = Settings::load();
+    let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_min_inner_size([760.0, 420.0])
+        .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized);
+    if let Some(w) = s.window { viewport = viewport.with_position([w[0], w[1]]); }
+    // a test copy must not take the focus from whoever is working
+    if std::env::var("FLR_NOACTIVATE").is_ok() { viewport = viewport.with_active(false); }
+    if let Ok(icon) = image::load_from_memory(include_bytes!("../assets/app.ico")) {
+        let icon = icon.to_rgba8();
+        viewport = viewport.with_icon(egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() });
+    }
+    let options = eframe::NativeOptions { viewport, persist_window: false, ..Default::default() };
+    eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started)))))
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, mut s: Settings, started: Instant) -> App {
+        bench::trace("window");
+        let ctx = cc.egui_ctx.clone();
+        let th = theme::by_id(&s.theme);
+        let mut th = th;
+        th.accent = theme::hex(&s.accent);
+        theme::install_fonts(&ctx, th.mono, false);
+        theme::apply(&ctx, &th);
+        if s.text_scale != 1.0 { ctx.set_zoom_factor(s.text_scale); }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bg = Bg { tx, ctx: ctx.clone() };
+        let mut panes = [Pane::new(0, &s), Pane::new(1, &s)];
+        // both panes start reading at once, before the first frame
+        for p in panes.iter_mut() { let dir = p.dir().to_string(); p.navigate(&dir, None, false, &mut s, &bg); }
+        let bg2 = bg.clone();
+        std::thread::spawn(move || bg2.send(Msg::Drives(shell::drives())));
+        let passes = passes::Passes::new(&s.dir);
+        let engine = ferry::Engine::new();
+        let wake = ctx.clone();
+        engine.set_waker(move || wake.request_repaint());
+        let hwnd = chrome::hwnd_of(cc);
+        chrome::round_corners(hwnd);
+        App {
+            th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
+            maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: Vec::new(), dropbin: Vec::new(),
+            cut: Vec::new(), v_down: false, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            last_save: Instant::now(), drives_at: Instant::now(), s,
+        }
+    }
+
+    pub fn other(&self, side: usize) -> usize { 1 - side }
+    pub fn say(&mut self, text: impl Into<String>) { self.status = text.into(); }
+
+    fn messages(&mut self, ctx: &egui::Context) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Loaded { side, version, result, select } => {
+                    let ok = result.is_ok();
+                    if self.panes[side].loaded(version, result, select, &mut self.s, &self.bg) && ok {
+                        self.after_show(side, ctx);
+                        let p = &mut self.panes[side];
+                        if let Some(name) = p.pending_rename.take() {
+                            match p.pos_of_name(&name) {
+                                Some(pos) => { p.select_only(pos); p.scroll_to = Some(pos); let idx = p.rows()[pos]; p.rename = Some(pane::Rename { idx, text: name, focus: true }); }
+                                None => p.pending_rename = Some(name),
+                            }
+                        }
+                    }
+                    if side == 0 && self.panes[0].listed { bench::trace("listed"); }
+                }
+                Msg::Patched { side, version, remeasure } => {
+                    let p = &mut self.panes[side];
+                    if version == p.version { p.loading = false; p.listed = true; p.count_selection(); p.apply_pending(); if remeasure { self.passes.measure(p, ctx); } }
+                }
+                Msg::Sorted { side, listing, sort, order } => self.panes[side].sorted(listing, sort, order),
+                Msg::Prefetched { side, item } => self.panes[side].prefetched(item),
+                Msg::Changed { side, dir } => {
+                    let p = &mut self.panes[side];
+                    if p.dir().eq_ignore_ascii_case(&dir) && !p.loading && p.search.is_none() && p.rename.is_none() { p.refresh(&mut self.s, &self.bg); }
+                }
+                Msg::Drive { side, version, info } => if self.panes[side].version == version { self.panes[side].drive = info; },
+                Msg::Found { side, version, batch, done, paused } => {
+                    self.panes[side].found(version, batch, done, paused, &self.bg);
+                    if done || paused { self.passes.start(&self.panes[side], ctx); }
+                }
+                Msg::Status(text) => self.status = text,
+                Msg::RefreshAll => for i in 0..2 { self.panes[i].refresh(&mut self.s, &self.bg); },
+                Msg::Select { side, names } => { self.panes[side].pending_select = Some(names); self.panes[side].apply_pending(); }
+                Msg::Hash { path, result } => self.d.hash_done(path, result),
+                Msg::Dupes(groups) => self.d.dupes_done(groups),
+                Msg::Preview(id, content) => self.qv.loaded(id, content, ctx),
+                Msg::Drives(d) => self.drives = d,
+                Msg::Bin(items) => self.d.bin_loaded(items),
+            }
+        }
+    }
+
+    /// A new folder is on screen: its passes, its watcher, and the folders around it read ahead.
+    fn after_show(&mut self, side: usize, ctx: &egui::Context) {
+        let p = &mut self.panes[side];
+        self.passes.start(p, ctx);
+        let dir = p.dir().to_string();
+        if p.can_write() { if p.watch.as_ref().map(|w| w.dir.as_str()) != Some(dir.as_str()) { p.watch = watch::Watcher::start(&dir, side, &self.bg); } } else { p.watch = None; }
+        if self.bench.is_none() { p.start_prefetch(&[], &self.s, &self.bg); }
+    }
+
+    fn act(&mut self, a: Act, ctx: &egui::Context) {
+        match a {
+            Act::Activate(side) => self.active = side,
+            Act::Cmd(side, cmd) => { self.active = side; self.cmd(side, cmd, ctx); }
+            Act::Navigate(side, to) => {
+                self.active = side;
+                let p = &mut self.panes[side];
+                match to.as_str() { "<back>" => p.go_back(&mut self.s, &self.bg), "<forward>" => p.go_forward(&mut self.s, &self.bg), "<up>" => p.up(&mut self.s, &self.bg), _ => p.navigate(&to, None, true, &mut self.s, &self.bg) }
+            }
+            Act::NewTab(side, dir, front) => { self.panes[side].new_tab(&dir, front, &mut self.s, &self.bg); if front { self.active = side; } }
+            Act::SwitchTab(side, i) => { self.active = side; self.panes[side].switch_tab(i, &mut self.s, &self.bg); }
+            Act::CloseTab(side, i) => {
+                if !self.panes[side].close_tab(i, &mut self.s, &self.bg) && side == 1 && self.s.close_empty_pane { self.s.single_pane = true; self.s.dirty = true; self.active = 0; }
+            }
+            Act::Sort(side, key, desc) => self.set_sort(side, key, desc),
+            Act::View(side, mode) => self.set_view(side, mode, ctx),
+            Act::Search(side, q) => self.panes[side].start_search(&q, &mut self.s, &self.bg),
+            Act::LeaveSearch(side) => self.panes[side].leave_search(&mut self.s, &self.bg),
+            Act::RenameTo(side, idx, name) => self.rename_to(side, idx, &name),
+            // Windows' drag runs its own loop on the real mouse: never from the self-test's made-up clicks
+            Act::DragOut(side) => if self.test.is_none() { self.drag_out(side) },
+            Act::Recent(side, what) => { let (copy, dest) = (what.starts_with('c'), what[1..].to_string()); self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, dest); }
+            Act::Window(w) => match w {
+                Win::Drag => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
+                Win::Maximize => { self.maximized = !self.maximized; ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized)); }
+                Win::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                Win::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            },
+            Act::ShowHistory => self.d.history = !self.d.history,
+        }
+    }
+
+    pub fn set_sort(&mut self, side: usize, key: entry::SortKey, desc: bool) {
+        let p = &mut self.panes[side];
+        let dir = p.dir().to_lowercase();
+        if !dir.is_empty() {
+            if key == entry::SortKey::Name && !desc { self.s.folder_sorts.remove(&dir); } else { self.s.folder_sorts.insert(dir, (key, desc)); }
+            self.s.dirty = true;
+        }
+        p.set_sort(entry::Sort { key, desc, shortcuts: self.s.shortcuts_with_folders }, &self.bg);
+    }
+
+    pub fn set_view(&mut self, side: usize, mode: settings::ViewMode, ctx: &egui::Context) {
+        let p = &mut self.panes[side];
+        if p.view == mode { return; }
+        p.view = mode;
+        let dir = p.dir().to_lowercase();
+        if mode == settings::ViewMode::Details { self.s.folder_views.remove(&dir); } else { self.s.folder_views.insert(dir, mode); }
+        self.s.dirty = true;
+        p.scroll_to = Some(p.cursor);
+        if !matches!(mode, settings::ViewMode::Details | settings::ViewMode::List) { self.passes.thumbs(p, ctx); }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers as M};
+        let typing = ctx.memory(|m| m.focused().is_some()) || self.d.modal();
+        let side = self.active;
+        let pasted = self.ctrl_v();
+        // a menu is open: the keys are its own (Esc closes it, the list underneath stays still)
+        if ctx.is_context_menu_open() || ctx.memory(|m| m.any_popup_open()) { return; }
+        // the modifiers must be exactly these: Ctrl+T is not Ctrl+Shift+T
+        let hit = |m: M, k: Key| ctx.input_mut(|i| i.modifiers.ctrl == m.ctrl && i.modifiers.shift == m.shift && i.modifiers.alt == m.alt && i.consume_key(m, k));
+        let cs = M::CTRL | M::SHIFT;
+
+        // work everywhere, a text box included
+        if hit(M::CTRL, Key::T) { let dir = self.panes[side].dir().to_string(); self.panes[side].new_tab(&dir, true, &mut self.s, &self.bg); }
+        if hit(cs, Key::T) { if let Some(dir) = (!self.s.closed_tabs.is_empty()).then(|| self.s.closed_tabs.remove(0)) { self.panes[side].new_tab(&dir, true, &mut self.s, &self.bg); } }
+        if hit(M::CTRL, Key::W) { let at = self.panes[side].tab; self.act(Act::CloseTab(side, at), ctx); }
+        if hit(cs, Key::Tab) { let p = &self.panes[side]; let to = (p.tab + p.tabs.len() - 1) % p.tabs.len(); self.panes[side].switch_tab(to, &mut self.s, &self.bg); }
+        if hit(M::CTRL, Key::Tab) { let p = &self.panes[side]; let to = (p.tab + 1) % p.tabs.len(); self.panes[side].switch_tab(to, &mut self.s, &self.bg); }
+        if hit(M::CTRL, Key::L) { let p = &mut self.panes[side]; p.edit_path = Some(if p.dir() == pane::THIS_PC { String::new() } else { p.dir().to_string() }); p.edit_focus = true; }
+        if hit(M::CTRL, Key::F) { self.panes[side].filter_focus = true; }
+        if hit(M::CTRL, Key::P) { self.s.single_pane = !self.s.single_pane; self.s.dirty = true; if self.s.single_pane { self.active = 0; } }
+        if hit(M::CTRL, Key::U) { self.swap_panes(); }
+        if hit(M::CTRL, Key::H) { self.cmd(side, Cmd::ToggleHidden, ctx); }
+        if hit(M::CTRL, Key::Comma) { self.d.settings = !self.d.settings; }
+        if hit(M::NONE, Key::F1) { self.d.help = !self.d.help; }
+        if hit(M::ALT, Key::P) { self.s.preview = !self.s.preview; self.s.dirty = true; }
+        if hit(M::CTRL, Key::F5) { self.cmd(side, Cmd::CopyOther, ctx); }
+        if hit(M::NONE, Key::F5) { self.cmd(side, if self.s.f5_copies { Cmd::CopyOther } else { Cmd::Refresh }, ctx); }
+        if hit(M::CTRL, Key::R) { self.cmd(side, Cmd::Refresh, ctx); }
+        if hit(M::NONE, Key::F6) { self.cmd(side, Cmd::MoveOther, ctx); }
+        if hit(M::NONE, Key::F7) || hit(cs, Key::N) { self.cmd(side, Cmd::NewFolder, ctx); }
+        if hit(M::CTRL, Key::N) { self.cmd(side, Cmd::NewFile, ctx); }
+        if hit(M::SHIFT, Key::F2) { self.cmd(side, Cmd::ComparePanes, ctx); }
+        if hit(M::NONE, Key::F4) { self.cmd(side, Cmd::Edit, ctx); }
+        if hit(M::CTRL, Key::Backtick) { self.cmd(side, Cmd::Terminal, ctx); }
+        if hit(M::CTRL, Key::D) { self.cmd(side, Cmd::Pin, ctx); }
+        if hit(M::CTRL, Key::B) { self.cmd(side, Cmd::ToDropBin, ctx); }
+        if hit(cs, Key::C) { self.cmd(side, Cmd::CopyPath, ctx); }
+        if hit(M::ALT, Key::Enter) { self.cmd(side, Cmd::Properties, ctx); }
+        if hit(M::ALT, Key::ArrowLeft) { self.panes[side].go_back(&mut self.s, &self.bg); }
+        if hit(M::ALT, Key::ArrowRight) { self.panes[side].go_forward(&mut self.s, &self.bg); }
+        if hit(M::ALT, Key::ArrowUp) { self.panes[side].up(&mut self.s, &self.bg); }
+        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].into_iter().enumerate() {
+            if hit(cs, k) { self.set_view(side, settings::ViewMode::ALL[i], ctx); }
+        }
+        // the mouse's side buttons
+        let (b4, b5) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
+        if b4 { self.panes[side].go_back(&mut self.s, &self.bg); }
+        if b5 { self.panes[side].go_forward(&mut self.s, &self.bg); }
+
+        if hit(M::NONE, Key::Escape) {
+            if self.qv.open { self.qv.open = false; }
+            else if self.d.close_top() {}
+            else if ctx.memory(|m| m.focused().is_some()) { ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) }); let p = &mut self.panes[side]; p.edit_path = None; p.rename = None; if !p.filter.is_empty() || p.search.is_some() { p.leave_search(&mut self.s, &self.bg); } }
+            else if self.panes[side].search.is_some() || !self.panes[side].filter.is_empty() { self.panes[side].leave_search(&mut self.s, &self.bg); }
+        }
+        if typing { return; }
+
+        // the list has the keyboard
+        if hit(M::NONE, Key::Tab) && !self.s.single_pane { self.active = 1 - side; return; }
+        let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
+        let p = &mut self.panes[side];
+        let page = 20isize;
+        let cur = p.cursor as isize;
+        let nav = |k: Key| ctx.input(|i| !i.modifiers.alt && i.key_pressed(k));
+        let per_line = if p.view == settings::ViewMode::Details { 1 } else { p.d_cols.max(1) as isize };
+        if nav(Key::ArrowDown) { p.move_cursor(cur + per_line, shift, ctrl); }
+        if nav(Key::ArrowUp) { p.move_cursor(cur - per_line, shift, ctrl); }
+        if per_line > 1 { if nav(Key::ArrowRight) { p.move_cursor(cur + 1, shift, ctrl); } if nav(Key::ArrowLeft) { p.move_cursor(cur - 1, shift, ctrl); } }
+        if nav(Key::PageDown) { p.move_cursor(cur + page * per_line, shift, ctrl); }
+        if nav(Key::PageUp) { p.move_cursor(cur - page * per_line, shift, ctrl); }
+        if nav(Key::Home) { p.move_cursor(0, shift, ctrl); }
+        if nav(Key::End) { p.move_cursor(isize::MAX / 2, shift, ctrl); }
+        if hit(M::CTRL, Key::A) { p.select_all(); }
+        if hit(M::NONE, Key::Backspace) { p.up(&mut self.s, &self.bg); }
+        if hit(M::NONE, Key::Enter) || hit(M::NONE, Key::F3) { self.cmd(side, Cmd::Open, ctx); }
+        if hit(M::NONE, Key::F2) { self.cmd(side, Cmd::Rename, ctx); }
+        if hit(M::SHIFT, Key::Delete) { self.cmd(side, Cmd::DeleteForever, ctx); }
+        if hit(M::NONE, Key::Delete) || hit(M::NONE, Key::F8) { self.cmd(side, Cmd::Delete, ctx); }
+        if hit(M::CTRL, Key::C) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) { self.cmd(side, Cmd::Copy, ctx); }
+        if hit(M::CTRL, Key::X) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))) { self.cmd(side, Cmd::Cut, ctx); }
+        if hit(M::CTRL, Key::V) || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) || pasted { self.cmd(side, Cmd::Paste, ctx); }
+        if hit(M::CTRL, Key::Z) { self.cmd(side, Cmd::Undo, ctx); }
+        if hit(M::NONE, Key::Space) { self.cmd(side, Cmd::QuickView, ctx); }
+        // just type: it filters this folder (Num + − * select by pattern instead)
+        let typed: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
+        if !typed.is_empty() && !ctrl {
+            let empty = self.panes[side].filter.is_empty();
+            match typed.as_str() {
+                "+" if empty => self.cmd(side, Cmd::SelectPattern, ctx),
+                "-" if empty => self.cmd(side, Cmd::DeselectPattern, ctx),
+                "*" if empty => self.panes[side].invert_selection(),
+                " " => {}
+                t => { let p = &mut self.panes[side]; p.filter.push_str(t); p.filter_focus = true; if p.search.is_none() { p.apply_filter(); } }
+            }
+        }
+    }
+
+    fn swap_panes(&mut self) {
+        let (a, b) = self.panes.split_at_mut(1);
+        std::mem::swap(&mut a[0], &mut b[0]);
+        self.panes[0].side = 0; self.panes[1].side = 1;
+        for i in 0..2 { self.panes[i].save_tabs(&mut self.s); self.panes[i].watch = None; self.panes[i].refresh(&mut self.s, &self.bg); }
+    }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { self.th.window.to_normalized_gamma_f32() }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame_start = Instant::now();
+        self.frames += 1;
+        if self.frames == 1 { bench::trace("first frame"); }
+        // CJK, Hangul and emoji fonts are tens of megabytes: read only once a name or a preview needs them
+        if !self.full_fonts && self.frames > 1 && (self.qv.wide || self.panes.iter().any(|p| p.stats.wide || p.tabs.iter().any(|t| pane::wide_text(t))) || self.s.pins().iter().any(|t| pane::wide_text(t))) {
+            self.full_fonts = true;
+            theme::install_fonts(ctx, self.th.mono, true);
+        }
+        self.messages(ctx);
+        if let Some(b) = &mut self.bench { b.frame(self.frame_start); }
+        self.dropped(ctx);
+        self.poll_jobs();
+        self.keys(ctx);
+
+        let mut acts: Vec<Act> = Vec::new();
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(self.th.window)).show(ctx, |ui| chrome::layout(self, ui, &mut acts));
+        for a in acts { self.act(a, ctx); }
+        dialogs::draw(self, ctx);
+        quickview::draw(self, ctx);
+        chrome::resize_edges(ctx, self.maximized);
+
+        if self.panes[0].listed && self.frames > 1 { bench::trace_once("rows on screen"); }
+        if let Some(mut b) = self.bench.take() { if b.tick(self, ctx) { self.bench = Some(b); } }
+        if let Some(mut t) = self.test.take() { t.tick(self, ctx); self.test = Some(t); }
+        if self.s.dirty && self.last_save.elapsed().as_millis() > 800 { self.remember_window(ctx); self.s.save(); self.last_save = Instant::now(); }
+        if self.drives_at.elapsed().as_secs() >= 30 { self.drives_at = Instant::now(); let bg = self.bg.clone(); std::thread::spawn(move || bg.send(Msg::Drives(shell::drives()))); }
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(mut t) = self.test.take() { t.feed(self, raw); self.test = Some(t); }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        for i in 0..2 { self.panes[i].save_tabs(&mut self.s); }
+        self.s.save();
+        self.passes.sizes.save();
+    }
+}
+
+impl App {
+    fn remember_window(&mut self, ctx: &egui::Context) {
+        let (outer, max) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().maximized.unwrap_or(false)));
+        self.s.maximized = max;
+        self.maximized = max;
+        if let (Some(r), false) = (outer, max) { self.s.window = Some([r.left(), r.top(), r.width(), r.height()]); }
+    }
+}

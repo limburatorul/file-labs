@@ -1,0 +1,260 @@
+// Shortcuts, launching, drives, known folders, network shares (FileOps.cs, PaneView.xaml.cs, MainWindow.xaml.cs).
+use crate::{drive_root, wide, NoDriveDialogs};
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use windows::core::{w, Interface, PCWSTR, PWSTR};
+use windows::Win32::Foundation::HINSTANCE;
+use windows::Win32::NetworkManagement::NetManagement::*;
+use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+pub(crate) const REMOVABLE: u32 = 2;
+pub(crate) const FIXED: u32 = 3;
+const REMOTE: u32 = 4;
+const CDROM: u32 = 5;
+
+/// What a shortcut points at, and whether that is a folder. None when it is not a readable shortcut,
+/// or points at nothing on disk. A network target is not probed (a server that is off answers after
+/// 21 s): whether it is a folder comes from the shortcut itself, recorded when it was made.
+pub fn shortcut_target(lnk: &Path) -> Option<(PathBuf, bool)> {
+    if !lnk.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        let name = wide(lnk);
+        file.Load(PCWSTR(name.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024]; // stays empty for a shortcut to something that is not a file (Control Panel...)
+        let mut found = WIN32_FIND_DATAW::default();
+        link.GetPath(&mut buf, &mut found, 0).ok()?;
+        let end = buf.iter().position(|&c| c == 0)?;
+        if end == 0 {
+            return None;
+        }
+        let target = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+        if is_remote(&target) {
+            return Some((target, found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0));
+        }
+        let dir = std::fs::metadata(&target).ok()?.is_dir();
+        Some((target, dir))
+    }
+}
+
+/// A shortcut at `lnk` to `target`, working in the target folder (or the file's folder).
+pub fn create_shortcut(target: &Path, lnk: &Path) -> Result<(), String> {
+    let work = if target.is_dir() { target } else { target.parent().unwrap_or(target) };
+    let (t, d, l) = (wide(target), wide(work), wide(lnk));
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+        link.SetPath(PCWSTR(t.as_ptr())).map_err(|e| e.message())?;
+        link.SetWorkingDirectory(PCWSTR(d.as_ptr())).map_err(|e| e.message())?;
+        let file: IPersistFile = link.cast().map_err(|e| e.message())?;
+        file.Save(PCWSTR(l.as_ptr()), true).map_err(|e| e.message())
+    }
+}
+
+fn launched(h: HINSTANCE) -> bool {
+    h.0 as isize > 32
+}
+
+/// As a double-click: the default program, or the folder in Explorer.
+pub fn open(path: &Path) -> bool {
+    let p = wide(path);
+    launched(unsafe { ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) })
+}
+
+/// Windows' "Open with" chooser.
+pub fn open_with(h: isize, path: &Path) {
+    let p = wide(path);
+    let info = OPENASINFO { pcszFile: PCWSTR(p.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION };
+    unsafe {
+        let _ = SHOpenWithDialog(Some(crate::hwnd(h)), &info);
+    }
+}
+
+/// False when the UAC prompt was declined.
+pub fn run_as_admin(path: &Path) -> bool {
+    let (p, d) = (wide(path), wide(path.parent().unwrap_or(path)));
+    launched(unsafe { ShellExecuteW(None, w!("runas"), PCWSTR(p.as_ptr()), PCWSTR::null(), PCWSTR(d.as_ptr()), SW_SHOWNORMAL) })
+}
+
+/// Explorer on purpose, with the item selected.
+pub fn show_in_explorer(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
+/// Windows Terminal here, or PowerShell where it is not installed.
+pub fn terminal_here(dir: &Path) {
+    let mut d = dir.to_string_lossy().into_owned();
+    if d.ends_with('\\') {
+        d.push('\\'); // a lone backslash before the closing quote would escape it
+    }
+    let (args, w) = (wide(format!("-d \"{d}\"")), wide(dir));
+    let ok = launched(unsafe { ShellExecuteW(None, w!("open"), w!("wt.exe"), PCWSTR(args.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL) });
+    if !ok {
+        unsafe { ShellExecuteW(None, w!("open"), w!("powershell.exe"), PCWSTR::null(), PCWSTR(w.as_ptr()), SW_SHOWNORMAL) };
+    }
+}
+
+/// Windows mounts the image as Explorer's Mount does: its class's own "mount" verb (the extension's
+/// default program may be another one, here .vhd belonged to VirtualBox). False when it didn't start.
+pub fn mount_image(path: &Path) -> bool {
+    let vhd = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vhd") || e.eq_ignore_ascii_case("vhdx"));
+    let p = wide(path);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_CLASSNAME,
+        lpVerb: w!("mount"),
+        lpFile: PCWSTR(p.as_ptr()),
+        lpClass: if vhd { w!("Windows.VhdFile") } else { w!("Windows.IsoFile") },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
+pub struct Drive {
+    pub root: PathBuf,
+    /// The volume label; a network drive with none shows its share as "(\\server\share)", the rest
+    /// "Local Disk", "Removable disk", "DVD drive", "Network drive".
+    pub label: String,
+    pub kind: DriveKind,
+    pub total: u64,
+    pub free: u64,
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveKind {
+    Fixed,
+    Removable,
+    Network,
+    CdRom,
+    Other,
+}
+
+/// ("X:\", GetDriveType) of every drive letter in use.
+pub(crate) fn logical_drives() -> Vec<(String, u32)> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26)
+        .filter(|i| mask >> i & 1 == 1)
+        .map(|i| format!("{}:\\", (b'A' + i as u8) as char))
+        .map(|root| {
+            let t = unsafe { GetDriveTypeW(PCWSTR(wide(&root).as_ptr())) };
+            (root, t)
+        })
+        .collect()
+}
+
+fn utf16(buf: &[u16]) -> String {
+    String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
+}
+
+/// Every drive letter. One that isn't ready (an empty card reader) is listed without asking it more.
+pub fn drives() -> Vec<Drive> {
+    let _quiet = NoDriveDialogs::new();
+    logical_drives()
+        .into_iter()
+        .map(|(root, t)| {
+            let kind = match t {
+                FIXED => DriveKind::Fixed,
+                REMOVABLE => DriveKind::Removable,
+                REMOTE => DriveKind::Network,
+                CDROM => DriveKind::CdRom,
+                _ => DriveKind::Other,
+            };
+            let r = wide(&root);
+            let (mut free, mut total) = (0u64, 0u64);
+            let ready = unsafe { GetDiskFreeSpaceExW(PCWSTR(r.as_ptr()), Some(&mut free), Some(&mut total), None) }.is_ok();
+            let mut label = String::new();
+            if ready {
+                let mut name = [0u16; 261];
+                if unsafe { GetVolumeInformationW(PCWSTR(r.as_ptr()), Some(&mut name), None, None, None, None) }.is_ok() {
+                    label = utf16(&name);
+                }
+            }
+            if kind == DriveKind::Network && label.is_empty() {
+                let local = wide(&root[..2]);
+                let mut remote = [0u16; 512];
+                let mut len = remote.len() as u32;
+                if unsafe { WNetGetConnectionW(PCWSTR(local.as_ptr()), Some(PWSTR(remote.as_mut_ptr())), &mut len) }.0 == 0 {
+                    label = format!("({})", utf16(&remote));
+                }
+            }
+            if label.is_empty() {
+                label = match kind {
+                    DriveKind::Network => "Network drive",
+                    DriveKind::Removable => "Removable disk",
+                    DriveKind::CdRom => "DVD drive",
+                    _ => "Local Disk",
+                }
+                .into();
+            }
+            Drive { root: PathBuf::from(root), label, kind, total, free, ready }
+        })
+        .collect()
+}
+
+pub struct Place {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Home, Desktop, Documents, Downloads, Pictures, Music, Videos: the known folders, so a moved Documents
+/// is found. Those that don't exist are left out.
+pub fn favorites() -> Vec<Place> {
+    let known = [
+        ("Home", &FOLDERID_Profile),
+        ("Desktop", &FOLDERID_Desktop),
+        ("Documents", &FOLDERID_Documents),
+        ("Downloads", &FOLDERID_Downloads),
+        ("Pictures", &FOLDERID_Pictures),
+        ("Music", &FOLDERID_Music),
+        ("Videos", &FOLDERID_Videos),
+    ];
+    known
+        .into_iter()
+        .filter_map(|(name, id)| unsafe {
+            let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+            let path = PathBuf::from(p.to_string().ok()?);
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            path.is_dir().then(|| Place { name: name.into(), path })
+        })
+        .collect()
+}
+
+/// The disk shares of `\\server` (no admin shares like C$), or None when it can't be reached.
+pub fn net_shares(server: &str) -> Option<Vec<String>> {
+    let s = wide(server);
+    let mut buf: *mut u8 = std::ptr::null_mut();
+    let (mut read, mut total) = (0u32, 0u32);
+    unsafe {
+        if NetShareEnum(PCWSTR(s.as_ptr()), 1, &mut buf, MAX_PREFERRED_LENGTH, &mut read, &mut total, None) != 0 {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts(buf as *const SHARE_INFO_1, read as usize);
+        // STYPE_DISKTREE is 0; special shares (C$, IPC$) carry a high bit
+        let shares = rows.iter().filter(|r| r.shi1_type.0 == 0).filter_map(|r| r.shi1_netname.to_string().ok()).collect();
+        NetApiBufferFree(Some(buf as *const c_void));
+        Some(shares)
+    }
+}
+
+/// A share or a mapped network drive: anything asked of it may wait for the network. Telling which it
+/// is doesn't (the drive type comes from the mapping, not from the server).
+pub fn is_remote(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.starts_with("\\\\?\\UNC\\") {
+        return true;
+    }
+    match drive_root(path) {
+        Some(root) => unsafe { GetDriveTypeW(PCWSTR(wide(&root).as_ptr())) == REMOTE },
+        None => s.starts_with("\\\\") && !s.starts_with("\\\\?\\") && !s.starts_with("\\\\.\\"),
+    }
+}
+

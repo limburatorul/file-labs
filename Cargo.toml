@@ -1,0 +1,32 @@
+[package]
+name = "filelabs-rs"
+version = "0.1.0"
+edition = "2021"
+description = "File Labs in Rust: a comparison build, measured against the WPF app"
+license = "MIT"
+
+[[bin]]
+name = "FileLabsRs"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
+ferry = { path = "parts/ferry" }
+find = { path = "parts/find" }
+tools = { path = "parts/tools" }
+shell = { path = "parts/shell" }
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "abort"
+strip = true
+
+# the build that is measured
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

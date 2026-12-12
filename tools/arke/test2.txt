@@ -1,0 +1,97 @@
+clickrow L 0
+cmd Zip
+wait 1500
+state after-zip
+key Enter
+wait 700
+state in-zip
+shot 20-zip
+dclickrow L 0
+wait 600
+state in-zip-sub
+clickrow L 1
+key Ctrl+F5
+wait 1200
+state extracted
+key Backspace
+wait 400
+key Backspace
+wait 600
+state out-of-zip
+clickrow L 1
+cmd Checksum
+wait 900
+state checksum
+shot 21-checksum
+key Escape
+cmd Duplicates
+wait 2000
+state dupes
+shot 22-dupes
+key Escape
+clickrow L 5
+clickrow L 6 Shift
+state two-selected
+key F2
+wait 300
+state multirename
+shot 23-multirename
+key Escape
+clickrow L 8
+key Space
+wait 1500
+shot 24-quickview
+key Space
+key Alt+P
+wait 1200
+shot 25-preview
+key Alt+P
+key Ctrl+,
+wait 400
+shot 26-settings
+key Escape
+key F1
+wait 300
+shot 27-help
+key Escape
+key Shift+F2
+state compare
+clickrow L 2
+key Ctrl+B
+wait 200
+state dropbin
+key Escape
+band L 3 6
+wait 200
+state band
+rclickrow L 4
+wait 400
+shot 28-menu
+key Escape
+wait 300
+state menu-closed
+cmd GroupDates
+wait 400
+shot 29-groupdates
+cmd GroupDates
+clickrow L 1
+key F4
+wait 500
+state editor
+shot 30-editor
+key Escape
+key Ctrl+N
+wait 300
+state newfile-prompt
+text notes
+key Enter
+wait 700
+state after-newfile
+nav L ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}
+wait 900
+state thispc
+shot 31-thispc
+key Alt+ArrowLeft
+wait 600
+state back
+quit
