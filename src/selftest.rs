@@ -134,6 +134,9 @@ impl Script {
                 "shot" => { self.shot = Some(w[1].to_string()); ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
                 "editor" => if let Some(e) = &mut app.d.editor { e.test(w[1], line.splitn(3, ' ').nth(2).unwrap_or("")); },
                 "dupesall" => app.d.dupes_all(),
+                // rows for the Recycle Bin window without touching the real bin: only their selection is tested
+                "binfake" => app.d.bin_loaded((0..w[1].parse().unwrap_or(10)).map(|i| shell::BinItem { id: format!("fake-{i}"), name: format!("test-{i:02}.txt"),
+                    original: std::path::PathBuf::from(format!(r"C:\test\test-{i:02}.txt")), deleted: std::time::SystemTime::now(), size: 1000 + i as u64, is_dir: false }).collect()),
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done
                     let go = self.out.join(format!("go-{}", w[1]));

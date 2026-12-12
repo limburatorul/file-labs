@@ -131,7 +131,7 @@ impl Dialogs {
         if let Some(d) = &self.dupes { open.push(format!("dupes[{}]", d.groups.as_ref().map(|g| format!("{} groups", g.len())).unwrap_or("scanning".into()))); }
         if let Some(c) = &self.checksum { open.push(format!("checksum[{:?}]", c.result)); }
         if let Some(e) = &self.editor { open.push(e.describe()); }
-        if let Some(b) = &self.bin { open.push(format!("bin[{:?}]", b.items.as_ref().map(|i| i.len()))); }
+        if let Some(b) = &self.bin { open.push(format!("bin[{:?} items, {} selected]", b.items.as_ref().map(|i| i.len()), b.checked.len())); }
         open.join(" ")
     }
 
@@ -156,7 +156,7 @@ fn eta(secs: f64) -> String { if secs < 90.0 { format!("{secs:.0} s left") } els
 
 /// Where one of them is, and the look its backdrop was last set for.
 #[derive(Default)]
-pub struct Win { hwnd: isize, center: Option<egui::Pos2>, h: f32, look: Option<(String, i32, String)> }
+pub struct Win { pub(crate) hwnd: isize, center: Option<egui::Pos2>, h: f32, look: Option<(String, i32, String)> }
 
 /// What every one of them takes from the app: the theme, and the backdrop behind it.
 pub(crate) struct Look { th: theme::Theme, kind: u32, key: (String, i32, String), main: isize }

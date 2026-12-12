@@ -446,13 +446,29 @@ fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
         // longer than the strip: the strip slides with the view, as Monaco's does
         let slide = if total > mm.height() { (top_line / (text_lines.len() as f32 - seen).max(1.0)).clamp(0.0, 1.0) * (total - mm.height()) } else { 0.0 };
         let first = (slide / 2.0) as usize;
+        // each line in its words' own colours, a pixel a character, as Monaco draws it
+        let job = d.hl.as_ref().map(|h| &h.3);
+        let mut start = text_lines.iter().take(first).map(|l| l.len() + 1).sum::<usize>();
         for (i, l) in text_lines.iter().enumerate().skip(first).take((mm.height() / 2.0) as usize + 1) {
-            let indent = l.len() - l.trim_start().len();
-            let len = l.trim_end().len();
-            if len <= indent { continue; }
             let y = mm.top() + i as f32 * 2.0 - slide;
-            let x0 = mm.left() + 8.0 + indent.min(60) as f32;
-            p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2((x0 + (len - indent) as f32).min(mm.right() - 6.0), y + 1.5)), 0.0, Color32::from_rgba_unmultiplied(0xe6, 0xe9, 0xef, 0x50));
+            let (mut col, mut at) = (0usize, start);
+            let mut k = job.map(|j| j.sections.partition_point(|s| s.byte_range.end <= start)).unwrap_or(0);
+            let mut run: Option<(usize, Color32)> = None;
+            let flush = |run: &mut Option<(usize, Color32)>, col: usize| if let Some((from, c)) = run.take() {
+                let x0 = mm.left() + 8.0 + from as f32;
+                if x0 < mm.right() - 6.0 { p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2((mm.left() + 8.0 + col as f32).min(mm.right() - 6.0), y + 1.5)), 0.0, c); }
+            };
+            for ch in l.chars() {
+                if let Some(j) = job { while k + 1 < j.sections.len() && j.sections[k].byte_range.end <= at { k += 1; } }
+                let c = job.and_then(|j| j.sections.get(k)).map(|s| s.format.color).unwrap_or(TEXT).gamma_multiply(0.6);
+                if ch.is_whitespace() { flush(&mut run, col); }
+                else if run.is_some_and(|r| r.1 != c) { flush(&mut run, col); run = Some((col, c)); }
+                else if run.is_none() { run = Some((col, c)); }
+                col += if ch == '\t' { 4 } else { 1 };
+                at += ch.len_utf8();
+            }
+            flush(&mut run, col);
+            start += l.len() + 1;
         }
         let view = egui::Rect::from_min_size(egui::pos2(mm.left(), mm.top() + top_line * 2.0 - slide), egui::vec2(mm.width(), seen * 2.0));
         let resp = ui.interact(mm, ui.id().with(("minimap", &d.path)), egui::Sense::click_and_drag());

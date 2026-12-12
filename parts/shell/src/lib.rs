@@ -8,6 +8,7 @@ mod host;
 mod img;
 mod menu;
 mod sys;
+mod preview;
 
 pub use bin::*;
 pub use clip::*;
@@ -15,6 +16,7 @@ pub use host::*;
 pub use img::*;
 pub use menu::*;
 pub use sys::*;
+pub use preview::*;
 
 use std::path::Path;
 use windows::core::PCWSTR;

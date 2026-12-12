@@ -9,6 +9,14 @@ path = "src/lib.rs"
 [dependencies.windows]
 version = "0.61"
 features = [
+  "Data_Pdf",
+  "Foundation",
+  "Storage",
+  "Storage_Streams",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Imaging",
+  "Win32_Media_MediaFoundation",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Security",
@@ -30,3 +38,7 @@ features = [
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
 ]
+
+# the COM macro (#[implement]) names it; already in the tree through windows
+[dependencies.windows-core]
+version = "0.61"

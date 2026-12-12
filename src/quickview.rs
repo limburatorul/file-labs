@@ -10,15 +10,27 @@ use crate::pane_ui::{text_in, Act};
 use crate::theme::{self, Theme};
 use crate::App;
 
-pub enum Content { Text(String), Image(egui::ColorImage), Info(Vec<(String, String)>, Option<egui::ColorImage>), Font(String, Vec<u8>) }
-enum Shown { Text(String), Image(TextureHandle), Info(Vec<(String, String)>, Option<TextureHandle>), Font(String) }
+type Rows = Vec<(String, String)>;
+pub enum Content {
+    Text(String), Image(egui::ColorImage), Info(Rows, Option<egui::ColorImage>), Font(String, String, Vec<u8>),
+    Pdf(u32, Vec<egui::ColorImage>), Media(bool, Rows, Option<egui::ColorImage>), Handler(u128, Rows, Option<egui::ColorImage>),
+}
+enum Shown { Text(String), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>), Handler(u128, Rows, Option<TextureHandle>) }
 
 #[derive(Default)]
 struct View { path: String, id: u64, shown: Option<Shown>, size: String }
 
 #[derive(Default)]
-pub struct QuickView { pub open: bool, pub wide: bool, win: View, side: View, next: u64 }
+pub struct QuickView {
+    pub open: bool, pub wide: bool, win: View, side: View, next: u64,
+    // the Quick View window's player and preview handler: COM objects of the UI thread, gone with the file
+    media: Option<shell::Media>, frame: Option<TextureHandle>, handler: Option<(shell::Handler, [i32; 4])>, failed: Option<String>,
+}
 
+const VIDEO: [&str; 11] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "mpg", "mpeg", "3gp", "ts"];
+const AUDIO: [&str; 8] = ["mp3", "wav", "wma", "m4a", "aac", "flac", "ogg", "opus"];
+// text formats better seen rendered than as source, when a preview handler exists for them
+const RENDERED: [&str; 7] = ["html", "htm", "mht", "mhtml", "svg", "rtf", "md"];
 const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico"];
 
 fn read(path: &str) -> Content {
@@ -32,6 +44,15 @@ fn read(path: &str) -> Content {
         if let Ok(t) = m.modified() { info.push(("Modified".into(), full_date(filetime_of(t)))); }
     }
     let is_file = meta.as_ref().is_some_and(|m| m.is_file());
+    let thumb = || { shell::com_init_sta(); shell::icon(p, 256, false).map(|i| egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba)) };
+    if is_file && (VIDEO.contains(&ext.as_str()) || AUDIO.contains(&ext.as_str())) { return Content::Media(VIDEO.contains(&ext.as_str()), info, thumb()); }
+    if is_file && ext == "pdf" {
+        match shell::pdf_pages(p, 100) {
+            Ok((count, pngs)) => return Content::Pdf(count, pngs.iter().filter_map(|b| image::load_from_memory(b).ok()).map(|i| { let i = i.to_rgba8(); egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()) }).collect()),
+            Err(e) => { info.push(("Error".into(), e)); return Content::Info(info, thumb()); }
+        }
+    }
+    let handler = if is_file { shell::handler_for(p) } else { None };
     // a folder: what it holds, a size before each file (FolderListing)
     if meta.as_ref().is_some_and(|m| m.is_dir()) {
         let mut out = String::new();
@@ -44,18 +65,22 @@ fn read(path: &str) -> Content {
     }
     // a zip: its entries (ZipListing)
     if is_file && ["zip", "jar", "nupkg", "apk", "vsix", "whl"].contains(&ext.as_str()) {
-        if let Ok(items) = find::archive::list(p, "") {
-            // ponytail: the top level only; WPF lists every entry down the tree, a walk through `list` if it matters
-            let mut out = format!("{} entries\n\n", items.len());
-            for i in items.iter().take(5000) {
+        // every entry down the tree, folders before what they hold, as ZipFile.Entries lists them
+        fn walk(zip: &Path, inner: &str, rows: &mut Vec<String>) -> std::io::Result<()> {
+            for i in find::archive::list(zip, inner)? {
+                if rows.len() >= 5000 { break; }
+                let full = if inner.is_empty() { i.name.clone() } else { format!("{inner}/{}", i.name) };
                 let when = i.modified.map(|t| full_date(filetime_of(t))).unwrap_or_default();
-                out += &format!("{:>10}  {when}  {}{}\n", if i.is_dir { String::new() } else { fmt_size(i.size as i64) }, i.name, if i.is_dir { "/" } else { "" });
+                rows.push(format!("{:>10}  {when:<16}  {full}{}", if i.is_dir { String::new() } else { fmt_size(i.size as i64) }, if i.is_dir { "/" } else { "" }));
+                if i.is_dir { walk(zip, &full, rows)?; }
             }
-            return Content::Text(out);
+            Ok(())
         }
+        let mut rows = Vec::new();
+        if walk(p, "", &mut rows).is_ok() { return Content::Text(format!("{} entries\n\n{}", rows.len(), rows.join("\n"))); }
     }
     if is_file && ["ttf", "otf"].contains(&ext.as_str()) {
-        if let Ok(b) = std::fs::read(p) { return Content::Font(name_of(path), b); }
+        if let Ok(b) = std::fs::read(p) { return Content::Font(family_of(&b).unwrap_or_else(|| name_of(path)), path.to_lowercase(), b); }
     }
     if is_file && IMAGES.contains(&ext.as_str()) {
         if let Ok(img) = image::open(p) {
@@ -63,6 +88,7 @@ fn read(path: &str) -> Content {
             return Content::Image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
         }
     }
+    if let Some(h) = handler.filter(|_| RENDERED.contains(&ext.as_str())) { return Content::Handler(h, info, thumb()); }
     if is_file {
         use std::io::Read;
         let mut buf = vec![0u8; 256 * 1024];
@@ -72,6 +98,7 @@ fn read(path: &str) -> Content {
                 let text = String::from_utf8_lossy(&buf).into_owned();
                 return Content::Text(if n == buf.len() { text + "\n\n\u{2026} (truncated)" } else { text });
             }
+            if let Some(h) = handler { return Content::Handler(h, info, thumb()); }
             // anything else that can be read: its first 8 KB in hex (HexDump)
             if n > 0 {
                 let mut out = String::new();
@@ -85,9 +112,30 @@ fn read(path: &str) -> Content {
             }
         }
     }
-    shell::com_init_sta();
-    let thumb = shell::icon(p, 256, false).map(|i| egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba));
-    Content::Info(info, thumb)
+    Content::Info(info, thumb())
+}
+
+/// The family a TrueType/OpenType font calls itself: its `name` table's record 1, Windows' English one first.
+fn family_of(b: &[u8]) -> Option<String> {
+    let u16_at = |o: usize| b.get(o..o + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as usize);
+    let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize);
+    let tables = u16_at(4)?;
+    let name = (0..tables).map(|i| 12 + i * 16).find(|&r| b.get(r..r + 4) == Some(b"name"))?;
+    let base = u32_at(name + 8)?;
+    let (count, strings) = (u16_at(base + 2)?, base + u16_at(base + 4)?);
+    let mut best: Option<(u8, String)> = None;
+    for r in (0..count).map(|i| base + 6 + i * 12) {
+        let (platform, lang, id, len, off) = (u16_at(r)?, u16_at(r + 4)?, u16_at(r + 6)?, u16_at(r + 8)?, u16_at(r + 10)?);
+        if id != 1 { continue; }
+        let raw = b.get(strings + off..strings + off + len)?;
+        let (rank, text) = match platform {
+            3 => (if lang == 0x409 { 0 } else { 1 }, String::from_utf16_lossy(&raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>())),
+            1 => (2, raw.iter().map(|&c| c as char).collect()),
+            _ => continue,
+        };
+        if best.as_ref().is_none_or(|(r, _)| rank < *r) { best = Some((rank, text)); }
+    }
+    best.map(|(_, t)| t).filter(|t| !t.trim().is_empty())
 }
 
 impl QuickView {
@@ -101,8 +149,11 @@ impl QuickView {
 
     pub fn toggle(&mut self, path: &str, bg: &Bg) {
         self.open = !self.open;
+        self.stop();
         if self.open { Self::load(&mut self.win, &mut self.next, path, bg); }
     }
+    /// The player and the handler let go (a new file, the window closed).
+    fn stop(&mut self) { self.media = None; self.frame = None; self.handler = None; self.failed = None; }
 
     pub fn loaded(&mut self, id: u64, content: Content, ctx: &egui::Context) {
         let tex = |img: egui::ColorImage| ctx.load_texture(format!("preview{id}"), img, egui::TextureOptions::LINEAR);
@@ -110,10 +161,18 @@ impl QuickView {
         let shown = match content {
             Content::Text(t) => Shown::Text(t), Content::Image(i) => Shown::Image(tex(i)), Content::Info(rows, i) => Shown::Info(rows, i.map(tex)),
             // the font joins egui's own under its file name, for this session
-            Content::Font(name, bytes) => {
-                ctx.add_font(egui::epaint::text::FontInsert::new(&name, egui::FontData::from_owned(bytes),
-                    vec![egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Name(name.clone().into()), priority: egui::epaint::text::FontPriority::Highest }]));
-                Shown::Font(name)
+            // registered under its path: Regular and Bold share a family name, not a file
+            Content::Pdf(count, pages) => Shown::Pdf(count, pages.into_iter().enumerate().map(|(i, p)| ctx.load_texture(format!("pdf{id}-{i}"), p, egui::TextureOptions::LINEAR)).collect()),
+            Content::Media(video, rows, i) => {
+                // Quick View plays at once (the preview pane shows what it is, as WPF's waits for a click)
+                if self.win.id == id { match shell::Media::open(Path::new(&self.win.path)) { Ok(m) => self.media = Some(m), Err(e) => self.failed = Some(e) } }
+                Shown::Media(video, rows, i.map(tex))
+            }
+            Content::Handler(h, rows, i) => Shown::Handler(h, rows, i.map(tex)),
+            Content::Font(family, key, bytes) => {
+                ctx.add_font(egui::epaint::text::FontInsert::new(&key, egui::FontData::from_owned(bytes),
+                    vec![egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Name(key.clone().into()), priority: egui::epaint::text::FontPriority::Highest }]));
+                Shown::Font(family, key)
             }
         };
         if self.win.id == id { self.win.shown = Some(shown); } else if self.side.id == id { self.side.shown = Some(shown); }
@@ -134,22 +193,45 @@ fn show(ui: &mut Ui, shown: &Option<Shown>, th: &Theme) {
                 egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(text).font(egui::FontId::monospace(12.0)).color(Color32::from_white_alpha(0xE6))).extend()));
             });
         }
-        Some(Shown::Font(name)) => {
+        Some(Shown::Font(name, key)) => {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(24).show(ui, |ui| {
                 ui.label(egui::RichText::new(name).color(th.dim));
                 ui.add_space(12.0);
                 for size in [48.0, 32.0, 20.0, 14.0] {
-                    ui.add(egui::Label::new(egui::RichText::new("The quick brown fox jumps over the lazy dog 0123456789 \u{103}\u{e2}\u{ee}\u{219}\u{21b}").font(egui::FontId::new(size, egui::FontFamily::Name(name.as_str().into()))).color(th.fg)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new("The quick brown fox jumps over the lazy dog 0123456789 \u{103}\u{e2}\u{ee}\u{219}\u{21b}").font(egui::FontId::new(size, egui::FontFamily::Name(key.as_str().into()))).color(th.fg)).wrap());
                     ui.add_space(10.0);
                 }
             }));
         }
         Some(Shown::Image(t)) => { let max = ui.available_size() - vec2(32.0, 32.0); ui.add_space(16.0); fit(ui, t, max); }
-        Some(Shown::Info(rows, thumb)) => {
+        Some(Shown::Pdf(_, pages)) => {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(16).show(ui, |ui| {
+                ui.vertical_centered(|ui| for t in pages {
+                    let w = ui.available_width().min(850.0);
+                    ui.image((t.id(), egui::vec2(w, w * t.size_vec2().y / t.size_vec2().x)));
+                    ui.add_space(14.0);
+                });
+            }));
+        }
+        Some(Shown::Info(rows, thumb)) | Some(Shown::Media(_, rows, thumb)) | Some(Shown::Handler(_, rows, thumb)) => {
             if let Some(t) = thumb { fit(ui, t, vec2(ui.available_width(), 256.0)); ui.add_space(8.0); }
             egui::Grid::new("info").num_columns(2).show(ui, |ui| for (k, v) in rows { ui.label(egui::RichText::new(k).color(th.dim)); ui.label(v); ui.end_row(); });
         }
     }
+}
+
+/// File Labs' Summary: the file's picture, its name, what it is, and why it couldn't be shown.
+fn summary(ui: &mut Ui, rows: &Rows, thumb: Option<&TextureHandle>, error: Option<&str>, th: &Theme) {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.add_space((ui.available_height() / 2.0 - 120.0).max(0.0));
+        if let Some(t) = thumb { ui.image((t.id(), egui::vec2(96.0, 96.0))); }
+        let get = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.clone()).unwrap_or_default();
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(get("Name")).font(theme::semibold(16.0)).color(th.fg));
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(format!("{} \u{b7} {}\nModified {}", get("Type"), get("Size"), get("Modified"))).color(Color32::from_white_alpha(0x99)));
+        if let Some(e) = error { ui.add_space(10.0); ui.add(egui::Label::new(egui::RichText::new(e).color(theme::hex("#F87171"))).wrap()); }
+    });
 }
 
 fn current(app: &App) -> Option<String> {
@@ -162,9 +244,11 @@ fn current(app: &App) -> Option<String> {
 /// through the list, as File Labs' does.
 pub fn draw(app: &mut App, ctx: &egui::Context) {
     if !app.qv.open { return; }
-    if let Some(path) = current(app) { if path != app.qv.win.path { let qv = &mut app.qv; QuickView::load(&mut qv.win, &mut qv.next, &path, &app.bg); } }
+    if let Some(path) = current(app) { if path != app.qv.win.path { let qv = &mut app.qv; qv.stop(); QuickView::load(&mut qv.win, &mut qv.next, &path, &app.bg); } }
     let v = &app.qv.win;
-    let title = if v.size.is_empty() { name_of(&v.path) } else { format!("{}  \u{b7}  {}", name_of(&v.path), v.size) };
+    let mut title = if v.size.is_empty() { name_of(&v.path) } else { format!("{}  \u{b7}  {}", name_of(&v.path), v.size) };
+    if let Some(Shown::Pdf(count, _)) = &v.shown { title += &format!("  \u{b7}  {count} pages"); }
+    let hwnd = app.d.wins.get("quick").map(|w| w.hwnd).unwrap_or(0);
     let look = crate::dialogs::Look::of(app);
     let (mut step, mut close) = (0isize, false);
     let th = app.th.clone();
@@ -174,9 +258,75 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) { step = 1; }
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) { step = -1; }
         });
-        show(ui, &app.qv.win.shown, &th);
+        let qv = &mut app.qv;
+        match &qv.win.shown {
+            Some(Shown::Media(video, rows, thumb)) if qv.failed.is_none() => {
+                let video = *video;
+                if let Some(e) = qv.media.as_ref().and_then(|m| m.failed()) { qv.failed = Some(format!("Can't play this file (missing codec?): {e}")); qv.media = None; return; }
+                let Some(m) = &mut qv.media else { return };
+                if let Some((w, h, px)) = m.frame() {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                    match &mut qv.frame { Some(t) => t.set(img, egui::TextureOptions::LINEAR), None => qv.frame = Some(ui.ctx().load_texture("qv-video", img, egui::TextureOptions::LINEAR)) }
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(15));
+                ui.input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) { m.toggle(); }
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) { m.seek(m.position() - 5.0); }
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) { m.seek(m.position() + 5.0); }
+                });
+                let full = ui.max_rect();
+                let stage = Rect::from_min_max(full.min, egui::pos2(full.right(), full.bottom() - 44.0));
+                if video {
+                    ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
+                    if let Some(t) = &qv.frame {
+                        let k = (stage.width() / t.size_vec2().x).min(stage.height() / t.size_vec2().y);
+                        ui.painter().image(t.id(), Rect::from_center_size(stage.center(), t.size_vec2() * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if ui.interact(stage, ui.id().with("qv-stage"), egui::Sense::click()).clicked() { m.toggle(); }
+                } else {
+                    let (rows, thumb) = (rows.clone(), thumb.clone());
+                    ui.scope_builder(UiBuilder::new().max_rect(stage.shrink(24.0)), |ui| summary(ui, &rows, thumb.as_ref(), None, &th));
+                }
+                // the bar: play or pause, where it is, the time
+                let bar = Rect::from_min_max(egui::pos2(full.left() + 12.0, stage.bottom() + 8.0), egui::pos2(full.right() - 12.0, full.bottom() - 10.0));
+                ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| ui.horizontal_centered(|ui| {
+                    let icon = if m.paused() { "\u{E768}" } else { "\u{E769}" };
+                    if ui.add(egui::Button::new(egui::RichText::new(icon).font(theme::icons(14.0)).color(th.fg)).frame(false).min_size(egui::vec2(32.0, 26.0))).clicked() { m.toggle(); }
+                    let (pos, dur) = (m.position(), m.duration());
+                    let clock = |s: f64| format!("{:02}:{:02}", (s / 60.0) as u64, s as u64 % 60);
+                    let time = format!("{} / {}", clock(pos), clock(dur));
+                    let tw = ui.fonts(|f| f.layout_no_wrap(time.clone(), theme::ui_font(12.0), th.fg).size().x) + 12.0;
+                    ui.spacing_mut().slider_width = (ui.available_width() - tw - 24.0).max(40.0);
+                    ui.add_space(12.0);
+                    let mut at = pos;
+                    if ui.add(egui::Slider::new(&mut at, 0.0..=dur.max(0.001)).show_value(false)).changed() { m.seek(at); }
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new(time).font(theme::ui_font(12.0)).color(Color32::from_white_alpha(0xB3)));
+                }));
+            }
+            Some(Shown::Handler(id, rows, thumb)) if qv.failed.is_none() => {
+                let ppp = ui.ctx().pixels_per_point();
+                let r = ui.max_rect();
+                let px = [(r.left() * ppp) as i32, (r.top() * ppp) as i32, (r.right() * ppp) as i32, (r.bottom() * ppp) as i32];
+                match &mut qv.handler {
+                    Some((h, at)) => if *at != px { h.place(px); *at = px; },
+                    None if hwnd != 0 => match shell::Handler::open(Path::new(&qv.win.path), *id, hwnd, px) { Ok(h) => qv.handler = Some((h, px)), Err(e) => qv.failed = Some(e) },
+                    None => {}
+                }
+                // under the handler's window, seen only while it starts
+                let (rows, thumb) = (rows.clone(), thumb.clone());
+                ui.scope_builder(UiBuilder::new().max_rect(r.shrink(24.0)), |ui| summary(ui, &rows, thumb.as_ref(), None, &th));
+            }
+            Some(Shown::Media(_, rows, thumb)) | Some(Shown::Handler(_, rows, thumb)) => {
+                let (rows, thumb) = (rows.clone(), thumb.clone());
+                let r = ui.max_rect().shrink(24.0);
+                ui.scope_builder(UiBuilder::new().max_rect(r), |ui| summary(ui, &rows, thumb.as_ref(), qv.failed.as_deref(), &th));
+            }
+            _ => show(ui, &qv.win.shown, &th),
+        }
     });
     app.qv.open = open && !close;
+    if !app.qv.open { app.qv.stop(); }
     if step != 0 { let p = &mut app.panes[app.active]; let to = p.cursor as isize + step; p.move_cursor(to, false, false); }
 }
 
@@ -199,4 +349,13 @@ pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         None => { ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Select a file to preview it", theme::ui_font(12.5), th.faint); }
     }
     let _ = Color32::WHITE;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_font_says_its_family() {
+        let b = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").unwrap();
+        assert_eq!(super::family_of(&b).as_deref(), Some("Segoe UI"));
+    }
 }
