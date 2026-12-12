@@ -1,6 +1,7 @@
 //! File Labs in Rust: a comparison build of the WPF app. One window, drawn with egui; everything slow on worker threads.
 #![windows_subsystem = "windows"]
 
+mod backups;
 mod bench;
 mod chrome;
 mod dialogs;
@@ -47,6 +48,9 @@ pub struct App {
     pub undoing: bool,
     pub dropbin: Vec<String>,
     pub bin_rect: egui::Rect,
+    pub started_shown: bool, // the first frame is drawn: a second pane there from the start doesn't fade in
+    pub made_up: Vec<egui::Event>, // input the app gives itself next frame (the right click after a right-button rectangle)
+    pub quick_rows: Vec<egui::Rect>, // where each pin of Quick access is drawn: a drop goes between them
     pub quick_rect: egui::Rect, // Quick access's card: folders dropped there are pinned // the Drop bin, or its button: files dropped there go in
     pub tree: chrome::Tree,
     pub side_icons: std::collections::HashMap<String, Option<egui::TextureHandle>>,
@@ -73,6 +77,7 @@ pub struct App {
     pub first_frame_ms: u128,
     pub start_logged: bool,
     pub transfers_done_at: Option<Instant>,
+    pub menu_ext: Option<shell::Extensions>, // Windows' extensions for the open right-click menu
     tray_start: bool, // started by --tray: hidden on the second frame; maximized again when first shown // everything finished cleanly with the window open: it closes a moment later
 }
 
@@ -143,9 +148,15 @@ impl App {
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
-            cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, tray_start, s,
+            cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, tray_start, s,
         };
+        // the first launch after an update: its release notes (a fresh install has none to show)
+        if app.s.last_seen != VERSION {
+            app.d.whats_new = !app.s.last_seen.is_empty();
+            app.s.last_seen = VERSION.into();
+            app.s.dirty = true;
+        }
         // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
         if !path.is_empty() { app.open_path(0, &path); }
         app
@@ -218,6 +229,7 @@ impl App {
         match e {
             shell::HostEvent::Show => {
                 if std::mem::take(&mut self.tray_start) && self.s.maximized { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
+                ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) }); // the keyboard to the list
                 ctx.request_repaint();
             }
             shell::HostEvent::Open(path) => { let side = self.active; self.open_path(side, &path); }
@@ -276,6 +288,7 @@ impl App {
                     if done || paused { self.passes.start(&self.panes[side], ctx); }
                 }
                 Msg::Status(text) => self.status = text,
+                Msg::Error(title, text) => self.inform(title, text),
                 Msg::TreeKids(dir, kids) => { self.tree.kids.insert(dir, kids); }
                 Msg::SideIcon(path, t) => { self.side_icons.insert(path, t); }
                 Msg::RefreshAll => { for i in 0..2 { self.panes[i].refresh(&mut self.s, &self.bg); } if let Some(du) = &mut self.d.dupes { du.prune(); } }
@@ -341,6 +354,10 @@ impl App {
                 Win::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Win::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             },
+            Act::PinAt(dirs, at) => if self.quick_rect.contains(at) { self.pin_at(dirs, at) },
+            Act::MenuAt(at) => self.made_up.extend([true, false].map(|pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() })),
+            Act::LoadExt(paths) => self.menu_ext = Some(shell::Extensions::load(self.hwnd, &paths)),
+            Act::RunExt(id) => if let Some(e) = &self.menu_ext { let (x, y) = ops::cursor_screen(); e.run(self.hwnd, id, x, y); },
             Act::ShowHistory(at) => { self.d.history = !self.d.history; self.d.history_at = at.right_bottom(); }
         }
     }
@@ -530,6 +547,7 @@ impl eframe::App for App {
         let mut acts: Vec<Act> = Vec::new();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.th.window)).show(ctx, |ui| chrome::layout(self, ui, &mut acts));
         for a in acts { self.act(a, ctx); }
+        if self.menu_ext.is_some() && !ctx.is_context_menu_open() { self.menu_ext = None; } // the menu closed: the extensions go
         dialogs::draw(self, ctx);
         quickview::draw(self, ctx);
         chrome::resize_edges(ctx, self.maximized);
@@ -543,6 +561,7 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        raw.events.append(&mut self.made_up);
         if let Some(mut t) = self.test.take() { t.feed(self, raw); self.test = Some(t); }
     }
 

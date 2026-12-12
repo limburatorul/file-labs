@@ -16,11 +16,15 @@ use crate::App;
 mod editor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Ask { NewList, RenameList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
+pub enum Ask { NewFolder, NewList, RenameList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo, Regex, Contains, Size, Dates }
 pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), Gather(Vec<PathBuf>, String), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>), DeleteList(usize) }
 
-struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool }
-struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: String, focus: bool }
+struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool, two: Option<Two> }
+/// PromptDialog.Fields: two labelled boxes (the first is `text`), each with unit buttons when it has them, and what's wrong
+/// with them under them while the window stays open.
+struct Two { label: &'static str, text: String, first: &'static str, units: Option<[usize; 2]>, error: String }
+struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: String, focus: bool,
+    plan: Option<(String, Vec<tools::rename::Plan>)>, typed: Option<(String, std::time::Instant)> } // the preview and what it was made for; what was typed last, and when
 struct NewFile { pick: usize, name: String, focus: bool, cancel: bool }
 pub struct Dupes {
     roots: Vec<PathBuf>, subfolders: bool, by: tools::dupes::Match,
@@ -93,11 +97,16 @@ impl Dialogs {
             self.newfile = Some(NewFile { pick: 0, name: first, focus: true, cancel: false });
             return;
         }
-        self.prompt = Some(Prompt { ask, title: title.into(), label: label.into(), text: initial.into(), focus: true });
+        self.prompt = Some(Prompt { ask, title: title.into(), label: label.into(), text: initial.into(), focus: true, two: None });
+    }
+    /// The Custom size and Custom dates windows: `hint` above, two boxes.
+    pub fn ask_two(&mut self, ask: Ask, title: &str, hint: &str, labels: [&'static str; 2], texts: [String; 2], units: Option<[usize; 2]>) {
+        let [a, b] = texts;
+        self.prompt = Some(Prompt { ask, title: title.into(), label: hint.into(), text: a, focus: true, two: Some(Two { label: labels[1], text: b, first: labels[0], units, error: String::new() }) });
     }
     pub fn confirm(&mut self, text: String, what: Confirmed) { self.confirm = Some((text, what)); }
     pub fn open_multi_rename(&mut self, dir: &str, items: Vec<tools::rename::Item>) {
-        self.rename = Some(MultiRename { dir: dir.into(), items, pattern: "[N]".into(), ext: "[E]".into(), find: String::new(), replace: String::new(), start: "1".into(), focus: true });
+        self.rename = Some(MultiRename { dir: dir.into(), items, pattern: "[N]".into(), ext: "[E]".into(), find: String::new(), replace: String::new(), start: "1".into(), focus: true, plan: None, typed: None });
     }
     pub fn open_dupes(&mut self, roots: Vec<PathBuf>, hidden: bool, bg: &Bg) {
         let mut roots = roots;
@@ -349,10 +358,47 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     // ---- a question with one line of text (PromptDialog.Ask): 440 wide, as tall as it needs ----
     let mut accept = None;
     if let Some(p) = &mut d.prompt {
-        let ok = match p.ask { Ask::NewList => "Create", Ask::RenameList => "Rename", Ask::SelectPattern(true) => "Select", Ask::SelectPattern(false) => "Deselect", Ask::Group => "Group",
-            Ask::CopyTo(true) => "Copy", Ask::CopyTo(false) => "Move", Ask::ExtractTo => "Extract", Ask::NewFile => "Create" };
+        let ok = match p.ask { Ask::NewList | Ask::NewFolder => "Create", Ask::RenameList => "Rename", Ask::SelectPattern(true) => "Select", Ask::SelectPattern(false) => "Deselect", Ask::Group => "Group",
+            Ask::CopyTo(true) => "Copy", Ask::CopyTo(false) => "Move", Ask::ExtractTo => "Extract", Ask::NewFile => "Create", Ask::Regex | Ask::Contains | Ask::Size | Ask::Dates => "Use" };
         let dests: Vec<String> = if let Ask::CopyTo(_) = p.ask { app.s.destinations.iter().chain(app.s.pins().iter()).take(10).cloned().collect() } else { Vec::new() };
+        let mut terms: Option<Vec<(&'static str, Option<String>)>> = None;
         let open = os_window(ctx, &mut wins, &look, "prompt", &p.title.clone(), [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
+            if let Some(two) = &mut p.two {
+                ui.add(egui::Label::new(RichText::new(p.label.clone()).color(theme::hex("#8A97AA"))).wrap());
+                ui.add_space(10.0);
+                let mut enter = false;
+                let before = (p.text.clone(), two.text.clone());
+                for row in 0..2 {
+                    ui.horizontal(|ui| {
+                        let (label, text) = if row == 0 { (two.first, &mut p.text) } else { (two.label, &mut two.text) };
+                        ui.add_sized([110.0, 28.0], egui::Label::new(RichText::new(label).color(th.fg)));
+                        let units_w = if two.units.is_some() { 170.0 } else { 0.0 };
+                        let id = egui::Id::new(("prompt-two", row));
+                        let out = ui.allocate_ui(egui::vec2(ui.available_width() - units_w, 30.0), |ui| field(ui, &th, text, id, egui::vec2(10.0, 6.0), 13.0)).inner;
+                        if row == 0 && std::mem::take(&mut p.focus) { out.response.request_focus(); }
+                        enter |= out.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if let Some(u) = &mut two.units {
+                            ui.add_space(6.0);
+                            for (k, name) in crate::pane::SIZE_UNITS.iter().enumerate() { if tab_with(ui, &th, None, name, u[row] == k, egui::vec2(8.0, 5.0)).clicked() { u[row] = k; } }
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+                if (p.text.clone(), two.text.clone()) != before { two.error.clear(); } // being corrected
+                if !two.error.is_empty() { ui.add(egui::Label::new(RichText::new(&two.error).color(theme::hex("#FF7A7A"))).wrap()); ui.add_space(4.0); }
+                ui.add_space(8.0);
+                let pressed = pushes(ui, &th, &[ok, "Cancel"], true);
+                if pressed == Some(1) { accept = Some((p.ask, String::new(), 0)); }
+                if pressed == Some(0) || pressed.is_none() && enter {
+                    let (a, b) = (p.text.trim().to_string(), two.text.trim().to_string());
+                    let got = match p.ask {
+                        Ask::Size => { let u = two.units.unwrap_or([2, 2]); crate::pane::size_term((&a, u[0]), (&b, u[1])).map(|t| vec![("size", t)]) }
+                        _ => crate::pane::date_terms(&a, &b).map(|(x, y)| vec![("within", None), ("after", x), ("before", y)]),
+                    };
+                    match got { Ok(t) => terms = Some(t), Err(e) => two.error = e }
+                }
+                return;
+            }
             ui.add(egui::Label::new(RichText::new(p.label.clone()).font(theme::semibold(13.0)).color(th.fg)).wrap());
             ui.add_space(10.0);
             let id = egui::Id::new("prompt-text");
@@ -370,6 +416,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             match pushes(ui, &th, &[ok, "Cancel"], true) { Some(0) => accept = Some((p.ask, p.text.clone(), 0)), Some(_) => accept = Some((p.ask, String::new(), 0)), None if enter => accept = Some((p.ask, p.text.clone(), 0)), None => {} }
         });
         if !open { d.prompt = None; }
+        if let Some(t) = terms { // the search options' terms, into the filter box
+            d.prompt = None; wins.remove("prompt");
+            for (kind, term) in t { app.panes[side].set_term(kind, term.as_deref()); }
+        }
     }
     if let Some((ask, text, extra)) = accept { d.prompt = None; wins.remove("prompt"); app.answered(ask, text, extra); }
 
@@ -494,9 +544,19 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 ui.add_space(12.0);
                 boxed(ui, "Replace with", &mut r.replace, "replace", half);
             });
-            let plan = tools::rename::plan(Path::new(&r.dir), &r.items, &r.pattern, &r.ext, &r.find, &r.replace, start, 1, digits);
+            // the preview follows the typing; with 500 names or more it waits until the typing stops for 150 ms
+            let key = format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", r.pattern, r.ext, r.find, r.replace, r.start);
+            if r.plan.as_ref().is_none_or(|(k, _)| *k != key) {
+                if r.typed.as_ref().is_none_or(|(k, _)| *k != key) { r.typed = Some((key.clone(), std::time::Instant::now())); }
+                let waited = r.typed.as_ref().map_or(0, |(_, at)| at.elapsed().as_millis());
+                if r.plan.is_none() || r.items.len() < 500 || waited >= 150 {
+                    r.plan = Some((key.clone(), tools::rename::plan(Path::new(&r.dir), &r.items, &r.pattern, &r.ext, &r.find, &r.replace, start, 1, digits)));
+                } else { ui.ctx().request_repaint_after(std::time::Duration::from_millis(150 - waited as u64)); }
+            }
+            let fresh = r.plan.as_ref().is_some_and(|(k, _)| *k == key);
+            let plan = &r.plan.as_ref().expect("made above").1;
             let problem = plan.iter().find_map(|p| p.problem.clone());
-            let changes: Vec<(String, String)> = r.items.iter().zip(&plan).filter(|(i, p)| i.name != p.new_name).map(|(i, p)| (i.name.clone(), p.new_name.clone())).collect();
+            let changes: Vec<(String, String)> = r.items.iter().zip(plan).filter(|(i, p)| i.name != p.new_name).map(|(i, p)| (i.name.clone(), p.new_name.clone())).collect();
             // before → after, live
             egui::Frame::new().fill(Color32::from_black_alpha(0x40)).corner_radius(rad(&th, 6.0)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -512,7 +572,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 });
             });
             ui.add_space(14.0);
-            let ok = problem.is_none() && !changes.is_empty();
+            let ok = fresh && problem.is_none() && !changes.is_empty();
             let note = problem.clone().unwrap_or_else(|| if changes.is_empty() { "Nothing changes yet".into() } else { format!("{} of {} will be renamed", changes.len(), r.items.len()) });
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1209,59 +1269,105 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool, undo: bool) -> bool { job_card(ui, job, th, card, undo, None) }
 
 pub fn job_card(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool, undo: bool, dismiss: Option<&ferry::Engine>) -> bool {
+    use ferry::Phase as P;
     let mut undone = false;
     let s = job.snapshot();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(&s.title).font(theme::semibold(12.5)));
-        // the × first, from the right, so the path is cut short before it rather than running under it
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(engine) = dismiss.filter(|_| job.finished()) { if ui.small_button("\u{2715}").on_hover_text("Dismiss").clicked() { engine.dismiss(job.id()); } }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| { ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate()).on_hover_text(s.dest.display().to_string()); });
+    let hue = theme::hex(JOB_HUES[((s.id.max(1) - 1) % 6) as usize]); // its band's colour in the chart
+    let finished = job.finished();
+    let asking = s.phase == P::Conflicts;
+    let copying = matches!(s.phase, P::Copying | P::Verifying);
+    // on the left a tile in the job's colour with a sign for what it is doing, read before any word of the card
+    let glyph = match s.phase { P::Queued => '\u{E823}', P::Scanning => '\u{E721}', P::Conflicts => '\u{E897}', P::Done => '\u{E73E}', P::Cancelled | P::Failed => '\u{E711}',
+        _ => if s.paused { '\u{E769}' } else if s.kind == ferry::Kind::Move { '\u{E8DE}' } else { '\u{E8C8}' } };
+    ui.horizontal_top(|ui| {
+        let (tile, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+        let tile = tile.translate(egui::vec2(0.0, 1.0));
+        ui.painter().rect_filled(tile, rad(th, 8.0), hue.gamma_multiply(0.2));
+        ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, theme::icons(15.0), hue);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            // what and where, with its buttons at the end of that line
+            ui.horizontal(|ui| {
+                ui.set_min_height(34.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let round = |ui: &mut egui::Ui, g: char, tip: &str| {
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                        let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let r2 = if resp.is_pointer_button_down_on() { r.shrink(1.0) } else { r };
+                        ui.painter().circle_filled(r2.center(), r2.width() / 2.0, th.veil(if resp.hovered() { 0x33 } else { 0x14 }));
+                        ui.painter().text(r2.center(), egui::Align2::CENTER_CENTER, g, theme::icons(10.0), th.fg);
+                        resp.clicked()
+                    };
+                    if finished { if let Some(engine) = dismiss { if round(ui, '\u{E711}', "Dismiss") { engine.dismiss(job.id()); } } }
+                    else { if round(ui, '\u{E711}', "Cancel") { job.cancel(); } }
+                    if copying && round(ui, if s.paused { '\u{E768}' } else { '\u{E769}' }, if s.paused { "Resume" } else { "Pause" }) { if s.paused { job.resume() } else { job.pause() } }
+                    if undo && finished { undone = ui.small_button("Undo").on_hover_text("Take back what this transfer did, also when it was cancelled or stopped halfway").clicked(); }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(egui::Label::new(RichText::new(&s.title).font(theme::semibold(13.0))).truncate());
+                        ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate()).on_hover_text(s.dest.display().to_string());
+                    });
+                });
+            });
+            // its bar, where there is progress to show: not on a job that waits, asks, or has ended
+            let part = if s.total_bytes > 0 { s.done_bytes as f32 / s.total_bytes as f32 } else if s.total_files > 0 { s.done_files as f32 / s.total_files as f32 } else { 0.0 };
+            if copying || s.phase == P::Scanning {
+                ui.add_space(6.0);
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar, egui::CornerRadius::same(3), th.veil(0x1A));
+                ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * part.clamp(0.0, 1.0), 6.0)), egui::CornerRadius::same(3), hue);
+            }
+            // the figures, how much on the left, how far and how long on the right
+            if !finished && !matches!(s.phase, P::Queued | P::Scanning) && !asking {
+                let files = |n: u64| format!("{} file{}", crate::pane_ui::group(n as usize), if n == 1 { "" } else { "s" });
+                let amount = format!("{} of {} · {} of {}", fmt_size(s.done_bytes as i64), fmt_size(s.total_bytes as i64), crate::pane_ui::group(s.done_files as usize), files(s.total_files));
+                let pct = format!("{:.0}%", part * 100.0);
+                let pace = if s.paused || s.speed <= 0.0 { pct } else { format!("{pct} · {}/s{}", fmt_size(s.speed as i64), s.eta_secs.map(|e| format!(" · {}", eta(e))).unwrap_or_default()) };
+                ui.add_space(2.0);
+                ui.horizontal(|ui| { ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(dim(pace, th)); ui.add(egui::Label::new(dim(amount, th)).truncate()); }); });
+            }
+            // the file being copied now
+            if copying && !s.current.is_empty() { ui.add(egui::Label::new(RichText::new(&s.current).size(11.0).color(muted(th).gamma_multiply(0.75))).truncate()); }
+            // the speed of the last minute and a half
+            if copying && s.samples.len() > 2 && !card {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
+                let top = s.samples.iter().cloned().fold(1.0f32, f32::max);
+                let pts: Vec<egui::Pos2> = s.samples.iter().enumerate().map(|(i, v)| egui::pos2(rect.left() + rect.width() * i as f32 / (s.samples.len() - 1) as f32, rect.bottom() - 2.0 - (rect.height() - 4.0) * v / top)).collect();
+                ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, hue)));
+            }
+            // the first error itself and how many more, then the notes; all errors (50 at most) on hover
+            let mut line: Vec<String> = Vec::new();
+            if let Some(first) = s.errors.first() { line.push(if s.errors.len() > 1 { format!("{first} (and {} more)", s.errors.len() - 1) } else { first.clone() }); }
+            line.extend(job.notes().iter().cloned());
+            if !line.is_empty() {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(line.join("  ·  ")).color(theme::hex("#F87171")).size(11.0)).truncate()).on_hover_text(s.errors.iter().take(50).cloned().collect::<Vec<_>>().join("\n"));
+            }
+            if asking {
+                ui.add_space(8.0);
+                ui.label(RichText::new(if s.conflicts == 1 { "1 file already exists in the destination".to_string() } else { format!("{} files already exist in the destination", crate::pane_ui::group(s.conflicts as usize)) }).color(theme::hex("#FFD23F")).font(theme::semibold(12.0)));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(96.0).id_salt(("conflicts", s.id)).show(ui, |ui| {
+                    for c in job.conflict_details().iter() {
+                        // the name on the left, cut short before the sizes and dates on the right
+                        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+                        let detail = format!("{} {}  →  {} {}", fmt_size(c.source_size as i64), date_text(filetime_of(c.source_modified)), fmt_size(c.target_size as i64), date_text(filetime_of(c.target_modified)));
+                        let g = ui.painter().layout_no_wrap(detail, theme::ui_font(11.0), muted(th));
+                        let dw = g.size().x;
+                        ui.painter().galley(egui::pos2(row.right() - dw, row.center().y - g.size().y / 2.0), g, muted(th));
+                        cell(ui, egui::Rect::from_min_max(row.min, egui::pos2(row.right() - dw - 12.0, row.bottom())), &c.name, 11.0, th.fg, false);
+                    }
+                });
+                ui.add_space(8.0);
+                // four equal buttons on one row, Keep both lit
+                ui.columns(4, |cols| for (i, (label, policy)) in [("Keep both", ferry::Policy::KeepBoth), ("Replace if newer", ferry::Policy::ReplaceIfNewer), ("Replace", ferry::Policy::Replace), ("Skip", ferry::Policy::Skip)].into_iter().enumerate() {
+                    let b = egui::Button::new(RichText::new(label).size(11.5)).fill(if i == 0 { th.veil(0x26) } else { th.veil(0x0F) }).min_size(egui::vec2(cols[i].available_width(), 26.0));
+                    if cols[i].add(b).clicked() { job.answer(policy); }
+                });
+            }
         });
     });
-    let asking = s.phase == ferry::Phase::Conflicts;
-    if !job.finished() && !(card && asking) {
-        let part = if s.total_bytes > 0 { s.done_bytes as f32 / s.total_bytes as f32 } else if s.total_files > 0 { s.done_files as f32 / s.total_files as f32 } else { 0.0 };
-        ui.add(egui::ProgressBar::new(part).show_percentage().desired_height(if card { 10.0 } else { 18.0 }));
-        // how much on the left; how far, how fast and how long on the right
-        if !matches!(s.phase, ferry::Phase::Queued | ferry::Phase::Scanning) {
-            let files = |n: u64| format!("{} file{}", crate::pane_ui::group(n as usize), if n == 1 { "" } else { "s" });
-            let amount = format!("{} of {} · {} of {}", fmt_size(s.done_bytes as i64), fmt_size(s.total_bytes as i64), crate::pane_ui::group(s.done_files as usize), files(s.total_files));
-            let pct = format!("{:.0}%", part * 100.0);
-            let pace = if s.paused || s.speed <= 0.0 { pct } else { format!("{pct} · {}/s{}", fmt_size(s.speed as i64), s.eta_secs.map(|e| format!(" · {}", eta(e))).unwrap_or_default()) };
-            ui.horizontal(|ui| { ui.label(dim(amount, th)); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(dim(pace, th))); });
-        }
-        if !s.current.is_empty() && !card { ui.label(dim(s.current.clone(), th)); }
-        // the speed of the last minute and a half
-        if s.samples.len() > 2 && !card {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
-            let top = s.samples.iter().cloned().fold(1.0f32, f32::max);
-            let pts: Vec<egui::Pos2> = s.samples.iter().enumerate().map(|(i, v)| egui::pos2(rect.left() + rect.width() * i as f32 / (s.samples.len() - 1) as f32, rect.bottom() - 2.0 - (rect.height() - 4.0) * v / top)).collect();
-            ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, th.accent)));
-        }
-    }
-    if !job.finished() {
-        if asking {
-            ui.label(format!("{} already there. What should happen to them?", if s.conflicts == 1 { "1 file is".to_string() } else { format!("{} files are", s.conflicts) }));
-            for c in job.conflict_details().iter().take(if card { 1 } else { 4 }) {
-                ui.label(dim(format!("{}: {} {}  →  {} {}", c.name, fmt_size(c.source_size as i64), date_text(filetime_of(c.source_modified)), fmt_size(c.target_size as i64), date_text(filetime_of(c.target_modified))), th));
-            }
-            ui.horizontal(|ui| for (label, policy) in [("Keep both", ferry::Policy::KeepBoth), ("Replace", ferry::Policy::Replace), ("Replace if newer", ferry::Policy::ReplaceIfNewer), ("Skip", ferry::Policy::Skip)] {
-                if ui.button(label).clicked() { job.answer(policy); }
-            });
-        }
-        ui.horizontal(|ui| {
-            if ui.button(if s.paused { "Resume" } else { "Pause" }).clicked() { if s.paused { job.resume() } else { job.pause() } }
-            if ui.button("Cancel").clicked() { job.cancel(); }
-        });
-    }
-    // the first error and how many more; all of them (50 at most) on hover
-    if let Some(first) = s.errors.first() {
-        let more = if s.errors.len() > 1 { format!(" (and {} more)", s.errors.len() - 1) } else { String::new() };
-        ui.add(egui::Label::new(RichText::new(format!("{first}{more}")).color(theme::hex("#F87171")).size(11.0)).truncate()).on_hover_text(s.errors.iter().take(50).cloned().collect::<Vec<_>>().join("\n"));
-    }
-    if !card { for n in job.notes().iter().take(3) { ui.label(dim(n.clone(), th)); } }
-    if undo && job.finished() { undone = ui.small_button("Undo").on_hover_text("Takes this transfer back").clicked(); }
     undone
 }
 

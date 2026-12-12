@@ -214,7 +214,7 @@ pub fn apply(ctx: &egui::Context, th: &Theme, s: &crate::settings::Settings) {
     v.widgets.active.weak_bg_fill = th.veil(44);
     v.widgets.active.bg_fill = th.veil(46);
     ctx.set_visuals(v);
-    let (tip_delay, animations) = (s.tip_delay as f32 / 1000.0, s.animations);
+    let (tip_delay, animations) = (s.tip_delay as f32 / 1000.0, s.animations && shell::client_animation());
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(8.0, 4.0);

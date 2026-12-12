@@ -13,9 +13,9 @@ use crate::App;
 type Rows = Vec<(String, String)>;
 pub enum Content {
     Text(String), Image(egui::ColorImage), Info(Rows, Option<egui::ColorImage>), Font(String, String, Vec<u8>),
-    Pdf(u32, Vec<egui::ColorImage>), Media(bool, Rows, Option<egui::ColorImage>, Option<(String, String, Option<egui::ColorImage>)>), Handler(u128, Rows, Option<egui::ColorImage>),
+    Pdf(u32, Vec<egui::ColorImage>), Backup(crate::backups::Info, String, String), Media(bool, Rows, Option<egui::ColorImage>, Option<(String, String, Option<egui::ColorImage>)>), Handler(u128, Rows, Option<egui::ColorImage>),
 }
-enum Shown { Text(String), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>, Option<(String, String, Option<TextureHandle>)>), Handler(u128, Rows, Option<TextureHandle>) }
+enum Shown { Backup(crate::backups::Info, String, String), Text(String), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>, Option<(String, String, Option<TextureHandle>)>), Handler(u128, Rows, Option<TextureHandle>) }
 
 #[derive(Default)]
 struct View {
@@ -68,6 +68,13 @@ fn read(path: &str) -> Content {
             Err(e) => { info.push(("Error".into(), e)); return Content::Info(info, thumb()); }
         }
     }
+    // a Stash or Backup Labs backup: what it is and holds (None for a zip that only has a backup's name: listed below)
+    if is_file && crate::backups::named(path) {
+        if let Some(b) = crate::backups::inspect(path, true) {
+            let made = b.made.map(|d| d.format("%A, %Y-%m-%d %H:%M:%S").to_string()).or_else(|| meta.as_ref().and_then(|m| m.modified().ok()).map(|t| full_date(filetime_of(t)))).unwrap_or_default();
+            return Content::Backup(b, made, path.to_string());
+        }
+    }
     let handler = if is_file { shell::handler_for(p) } else { None };
     // a folder: what it holds, a size before each file (FolderListing)
     if meta.as_ref().is_some_and(|m| m.is_dir()) {
@@ -103,6 +110,9 @@ fn read(path: &str) -> Content {
             let img = if img.width() > 1800 || img.height() > 1800 { img.thumbnail(1800, 1800) } else { img }.to_rgba8();
             return Content::Image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
         }
+    }
+    if is_file && ["tif", "tiff", "heic", "heif"].contains(&ext.as_str()) { // read by Windows' own codecs (HEIC needs its extension)
+        if let Some((w, h, px)) = shell::wic_decode(Path::new(p), 1800) { return Content::Image(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px)); }
     }
     if let Some(h) = handler.filter(|_| RENDERED.contains(&ext.as_str())) { return Content::Handler(h, info, thumb()); }
     if is_file {
@@ -185,6 +195,7 @@ impl QuickView {
                 Shown::Media(video, rows, i.map(tex), reel.map(|(n, s, p)| (n, s, p.map(|p| ctx.load_texture(format!("poster{id}"), p, egui::TextureOptions::LINEAR)))))
             }
             Content::Handler(h, rows, i) => Shown::Handler(h, rows, i.map(tex)),
+            Content::Backup(b, made, path) => Shown::Backup(b, made, path),
             Content::Font(family, key, bytes) => {
                 ctx.add_font(egui::epaint::text::FontInsert::new(&key, egui::FontData::from_owned(bytes),
                     vec![egui::epaint::text::InsertFontFamily { family: egui::FontFamily::Name(key.clone().into()), priority: egui::epaint::text::FontPriority::Highest }]));
@@ -217,6 +228,26 @@ fn show(ui: &mut Ui, shown: &Option<Shown>, th: &Theme) {
                     ui.add(egui::Label::new(egui::RichText::new("The quick brown fox jumps over the lazy dog 0123456789 \u{103}\u{e2}\u{ee}\u{219}\u{21b}").font(egui::FontId::new(size, egui::FontFamily::Name(key.as_str().into()))).color(th.fg)).wrap());
                     ui.add_space(10.0);
                 }
+            }));
+        }
+        Some(Shown::Backup(b, made, path)) => {
+            // File Labs' BackupView: the app, when it was made, its size, encrypted or not, a button to open it there, what it holds
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(20).show(ui, |ui| {
+                ui.label(egui::RichText::new(format!("{} backup", b.app)).font(theme::semibold(16.0)).color(th.fg));
+                ui.add_space(4.0);
+                let size = std::fs::metadata(path).map(|m| fmt_size(m.len() as i64)).unwrap_or_default();
+                let what = if b.unreadable { "" } else if b.encrypted { " \u{b7} encrypted" } else { " \u{b7} not encrypted" };
+                ui.add(egui::Label::new(egui::RichText::new(format!("{made} \u{b7} {size}{what}")).color(Color32::from_white_alpha(0x99))).wrap());
+                ui.add_space(12.0);
+                if b.unreadable { ui.add(egui::Label::new(egui::RichText::new("Could not read this backup").color(theme::hex("#F87171"))).wrap()); return; }
+                if b.encrypted { ui.add(egui::Label::new(format!("Encrypted \u{2014} open it in {} with its password", b.app)).wrap()); ui.add_space(12.0); }
+                if ui.add(egui::Button::new(egui::RichText::new(format!("Open in {}", b.app)).color(Color32::WHITE)).fill(th.accent).min_size(vec2(0.0, 30.0))).clicked() { crate::ops::open_backup(b.id, path); }
+                ui.add_space(14.0);
+                egui::Grid::new("backup").num_columns(2).spacing(vec2(16.0, 4.0)).show(ui, |ui| for (k, v) in &b.rows {
+                    ui.label(egui::RichText::new(k).color(Color32::from_white_alpha(0x99)));
+                    ui.add(egui::Label::new(v).wrap());
+                    ui.end_row();
+                });
             }));
         }
         Some(Shown::Image(t)) => { let max = ui.available_size() - vec2(32.0, 32.0); ui.add_space(16.0); fit(ui, t, max); }

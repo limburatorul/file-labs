@@ -215,6 +215,12 @@ fn key_down(vk: i32) -> bool { (unsafe { GetAsyncKeyState(vk) }) < 0 }
 pub fn cursor_screen() -> (i32, i32) { let mut p = [0i32; 2]; unsafe { GetCursorPos(&mut p) }; (p[0], p[1]) }
 
 /// A slow job off the UI thread: its message goes to the status line, then the panes re-read their folders.
+/// As work, but a failure is shown in a box titled `title`, not on the status line.
+fn work_boxed(bg: &Bg, title: &'static str, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    let bg2 = bg.clone();
+    work(bg, move || job().or_else(|e| { bg2.send(Msg::Error(title, e)); Ok(String::new()) }));
+}
+
 fn work(bg: &Bg, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
     let bg = bg.clone();
     std::thread::spawn(move || {
@@ -229,27 +235,74 @@ fn plural(n: usize, what: &str) -> String { if n == 1 { format!("1 {what}") } el
 /// The "exe" of a sister app's card (%APPDATA%\ProtagonistLabs\apps\<id>.json), when that exe is on disk.
 /// A backup a sister app made (a .stash from Stash 2.1, a .bkl from Backup Labs 1.3), told by its first bytes, and
 /// the app and switch that open it; None when it isn't one or the app is missing or too old (Windows opens it then).
-fn backup_app(path: &str) -> Option<(String, &'static str)> {
-    let ext = Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
-    let (id, switch, min, magic): (&str, &str, (u32, u32), &[u8]) = match ext.as_str() { "stash" => ("stash", "--browse", (2, 1), b"STASHENC"), "bkl" => ("backuplabs", "--open", (1, 3), b"BKLENC1\0"), _ => return None };
-    let mut head = [0u8; 8];
-    let n = std::io::Read::read(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
-    if !(head[..n].starts_with(b"PK\x03\x04") || head[..n] == *magic) { return None; } // a zip, or the app's own encrypted form
+/// Where entries dragged out of an archive are extracted to (%TEMP%\FileLabs\drag).
+fn drag_dir() -> PathBuf { std::env::temp_dir().join("FileLabs").join("drag") }
+
+/// Notepad++ from its installer's registry entries (App Paths, then its own key), or None when it isn't installed.
+pub fn notepad_pp() -> Option<String> {
+    static NPP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NPP.get_or_init(|| {
+        use shell::Hive::*;
+        [shell::reg_str(Machine64, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\notepad++.exe", ""),
+         shell::reg_str(Machine64, r"SOFTWARE\Notepad++", "").map(|d| format!(r"{d}\notepad++.exe")),
+         shell::reg_str(Machine32, r"SOFTWARE\Notepad++", "").map(|d| format!(r"{d}\notepad++.exe"))]
+            .into_iter().flatten().map(|p| p.trim_matches('"').to_string()).find(|p| Path::new(p).is_file())
+    }).clone()
+}
+
+pub fn backup_app(path: &str) -> Option<(String, &'static str)> {
+    let b = crate::backups::inspect(path, false).filter(|b| !b.unreadable)?;
+    backup_start(b.id)
+}
+
+/// The app and switch that open a backup of `id`, or None when it is missing or too old.
+fn backup_start(id: &str) -> Option<(String, &'static str)> {
+    let (switch, min) = if id == "stash" { ("--browse", (2, 1)) } else { ("--open", (1, 3)) };
     let exe = sister_exe(id)?;
     let v: Vec<u32> = shell::file_version(Path::new(&exe))?.split('.').filter_map(|x| x.parse().ok()).collect();
     ((v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0)) >= min).then_some((exe, switch))
 }
 
-fn sister_exe(id: &str) -> Option<String> {
-    let card = crate::reel::root().join("apps").join(format!("{id}.json"));
-    let text = std::fs::read_to_string(card).ok()?;
-    let rest = &text[text.find("\"exe\"")? + 5..];
-    let rest = &rest[rest.find('"')? + 1..];
-    let (mut out, mut chars) = (String::new(), rest.chars());
-    loop {
-        match chars.next()? { '"' => break, '\\' => out.push(match chars.next()? { 'n' => '\n', 't' => '\t', c => c }), c => out.push(c) }
+/// A backup opened in its app, or the app's page when it is missing or too old (OpenBackup).
+pub fn open_backup(id: &str, path: &str) {
+    match backup_start(id) {
+        Some((exe, switch)) => { let _ = std::process::Command::new(exe).arg(switch).arg(path).spawn(); }
+        None => { shell::open(Path::new(&format!("https://protagonistlabs.app/{id}/?utm_source=filelabs&utm_medium=app&utm_campaign=open-backup"))); }
     }
-    (crate::reel::local(&out) && Path::new(&out).is_file()).then_some(out)
+}
+
+/// A sister's exe: its card first (schema 1, a local exe that exists), else what older versions left in the registry.
+fn sister_exe(id: &str) -> Option<String> {
+    // asked while a menu is drawn, every frame: kept 5 seconds
+    type Seen = std::collections::HashMap<String, (std::time::Instant, Option<String>)>;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap();
+    let seen = seen.get_or_insert_with(Default::default);
+    if let Some((at, exe)) = seen.get(id) { if at.elapsed().as_secs() < 5 { return exe.clone(); } }
+    let exe = sister_exe_now(id);
+    seen.insert(id.to_string(), (std::time::Instant::now(), exe.clone()));
+    exe
+}
+
+fn sister_exe_now(id: &str) -> Option<String> {
+    let card = crate::reel::root().join("apps").join(format!("{id}.json"));
+    let from_card = std::fs::read(card).ok().filter(|b| b.len() < 1 << 20).and_then(|b| {
+        let b = b.strip_prefix(b"\xEF\xBB\xBF").map(<[u8]>::to_vec).unwrap_or(b);
+        let crate::reel::J::Obj(c) = crate::reel::Parser { b: &b, i: 0 }.value(0)? else { return None };
+        if !matches!(crate::reel::get(&c, "schema"), Some(crate::reel::J::Num(n)) if *n == 1.0) { return None; }
+        match crate::reel::get(&c, "exe") { Some(crate::reel::J::Str(e)) => Some(e.clone()), _ => None }
+    });
+    if let Some(e) = from_card.filter(|e| crate::reel::local(e) && Path::new(e).is_file()) { return Some(e); }
+    // the uninstall entries the installers write (DisplayIcon "C:\...\X.exe,0"), and SpaceScan's own ExePath
+    let key = match id {
+        "shelf" => "93869666-a03d-5775-ba3a-19dde48e73bc", "reel" => "95693626-e8c4-5132-9e4f-6f4a12169be6",
+        "backuplabs" => "{3B9E6A12-8C4D-4F7B-A1E5-6D2F0B8C9E34}_is1", "spacescan" => "{5B7F3C21-9D4A-4E86-B0C7-2A9E6F1D8B53}_is1",
+        _ => return None,
+    };
+    let exists = |e: String| { let e = e.split(',').next().unwrap_or("").trim_matches('"').to_string(); (crate::reel::local(&e) && Path::new(&e).is_file()).then_some(e) };
+    if id == "spacescan" { if let Some(e) = shell::reg_str(shell::Hive::User, r"Software\SpaceScan", "ExePath").and_then(exists) { return Some(e); } }
+    let entry = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
+    [shell::Hive::Machine64, shell::Hive::Machine32, shell::Hive::User].into_iter().find_map(|h| shell::reg_str(h, &entry, "DisplayIcon").and_then(exists))
 }
 
 impl App {
@@ -324,13 +377,8 @@ impl App {
                 }
             },
             Cmd::Delete | Cmd::DeleteForever => self.delete(side, cmd == Cmd::DeleteForever),
-            Cmd::NewFolder => if p.can_write() {
-                let name = tools::names::new_name(Path::new(&dir), "New folder", "");
-                match std::fs::create_dir(join(&dir, &name)) {
-                    Ok(()) => { let path = join(&dir, &name); self.remember(UndoEntry { what: format!("new folder {name}"), steps: vec![made(&path)], job: None }, None); let p = &mut self.panes[side]; p.pending_rename = Some(name); p.refresh(&mut self.s, &self.bg); }
-                    Err(e) => self.say(format!("Can't create a folder here: {e}")),
-                }
-            },
+            // the name first, as File Labs asks it; the folder is made and selected once it is given
+            Cmd::NewFolder => if p.can_write() { let name = tools::names::new_name(Path::new(&dir), "New folder", ""); self.d.ask(Ask::NewFolder, "New folder", "Folder name", &name); },
             Cmd::NewFile => if p.can_write() { self.d.ask(Ask::NewFile, "New file", "", "New file"); },
             Cmd::CopyOther | Cmd::MoveOther => {
                 if self.s.single_pane { self.d.ask(Ask::CopyTo(cmd == Cmd::CopyOther), if cmd == Cmd::CopyOther { "Copy to" } else { "Move to" }, "Folder", &self.s.destinations.first().cloned().unwrap_or_default()); }
@@ -459,9 +507,33 @@ impl App {
                 self.s.dirty = true;
                 if p.group_dates && p.sort.key != SortKey::Modified { self.set_sort(side, SortKey::Modified, true); }
             }
+            // the search options' dialogs: what the filter box says now is what they show
+            Cmd::SearchRegex => self.d.ask(Ask::Regex, "Regular expression", "The name matches (case doesn't matter)", &pane::term_value(&p.filter, "re")),
+            Cmd::SearchContent => self.d.ask(Ask::Contains, "Contains text", "Text inside the file", &pane::term_value(&p.filter, "content")),
+            Cmd::SearchSize => {
+                let (min, max) = find::query::Query::parse(&p.filter, chrono::Local::now()).size_range();
+                let (a, ua) = if min > 0 { pane::size_shown(min) } else { (String::new(), 2) };
+                let (b, ub) = if max != i64::MAX { pane::size_shown(max) } else { (String::new(), 2) };
+                self.d.ask_two(Ask::Size, "Custom size", "Files of this size, both ends included. Leave a box empty for no limit that way. 1 KB = 1,000 bytes, as everywhere in File Labs.",
+                    ["At least", "At most"], [a, b], Some([ua, ub]));
+            }
+            Cmd::SearchDates => self.d.ask_two(Ask::Dates, "Custom dates", "Modified on or after the first date, and before the second (that day not included). Fill one or both, as 2026-10-01.",
+                ["On or after", "Before"], [pane::term_value(&p.filter, "after"), pane::term_value(&p.filter, "before")], None),
+            Cmd::OpenBackup => if let Some(path) = first_path { if let Some(b) = crate::backups::inspect(&path, false) { open_backup(b.id, &path); } },
+            Cmd::NotepadPP => if let Some(npp) = notepad_pp() {
+                let files: Vec<PathBuf> = sel.iter().filter(|&&i| !p.entry(i).is_dir).map(|&i| PathBuf::from(p.path_at(i))).collect();
+                if let Err(e) = std::process::Command::new(npp).args(files).spawn() { self.say(format!("Can't start Notepad++: {e}")); }
+            },
+            Cmd::DupesWithOther => if p.can_write() { self.d.open_dupes(vec![PathBuf::from(&dir), PathBuf::from(&other)], self.s.show_hidden, &self.bg); },
+            Cmd::ShowArchive => if let Some((zip, _)) = p.archive.clone() {
+                if let Some(parent) = crate::entry::parent_of(&zip) { p.navigate(&parent, Some(name_of(&zip)), true, &mut self.s, &self.bg); }
+            },
             Cmd::SpaceScan | Cmd::AddShelf | Cmd::AddReel | Cmd::Backup => {
                 let (id, name) = match cmd { Cmd::SpaceScan => ("spacescan", "SpaceScan"), Cmd::AddShelf => ("shelf", "Shelf"), Cmd::AddReel => ("reel", "Reel"), _ => ("backuplabs", "Backup Labs") };
-                let args = if paths.is_empty() { vec![PathBuf::from(&dir)] } else { paths };
+                // SpaceScan scans a folder: a file's is its own
+                let args = if paths.is_empty() { vec![PathBuf::from(&dir)] }
+                    else if cmd == Cmd::SpaceScan { vec![if first.is_some_and(|i| p.entry(i).is_dir) { paths[0].clone() } else { PathBuf::from(&dir) }] }
+                    else { paths };
                 match sister_exe(id) {
                     Some(exe) => if let Err(e) = std::process::Command::new(exe).args(args).spawn() { self.say(format!("Can't start {name}: {e}")); },
                     None => { shell::open(Path::new(&sister_page(id))); } // not on this PC: its page
@@ -477,10 +549,11 @@ impl App {
         if let [idx] = sel[..] {
             let e = p.entry(idx);
             let path = p.path_at(idx);
+            // a backup opens in its app (an old-named one is a .zip: before going into it)
+            if !e.is_dir && p.archive.is_none() { if let Some((exe, switch)) = backup_app(&path) { let _ = std::process::Command::new(exe).arg(switch).arg(&path).spawn(); return; } }
             let to = if e.is_dir { Some(path.clone()) } else { pane::lnk_folder(&p.listing.dir, e).or_else(|| (p.archive.is_none() && find::archive::is_archive_name(&path)).then(|| path.clone())) };
             if let Some(to) = to { p.navigate(&to, None, true, &mut self.s, &self.bg); return; }
             if p.archive.is_none() && self.s.internal_editor && is_text(&e.name) { self.d.open_editor(&path, None); return; }
-            if p.archive.is_none() { if let Some((exe, switch)) = backup_app(&path) { let _ = std::process::Command::new(exe).arg(switch).arg(&path).spawn(); return; } }
             if let Some((zip, inner)) = p.archive.clone() {
                 // a file inside an archive is opened from a copy in the temp folder
                 let (name, bg) = (e.name.to_string(), self.bg.clone());
@@ -624,10 +697,10 @@ impl App {
         match what {
             Confirmed::Delete(paths) => {
                 let (n, sound) = (paths.len(), self.s.delete_sound);
-                work(&self.bg, move || shell::delete_forever(&paths).map(|_| { if sound { windows_sound("EmptyRecycleBin"); } format!("{} deleted", plural(n, "item")) }));
+                work_boxed(&self.bg, "Delete", move || shell::delete_forever(&paths).map(|_| { if sound { windows_sound("EmptyRecycleBin"); } format!("{} deleted", plural(n, "item")) }));
             }
             Confirmed::Gather(sources, dest) => { self.d.gather_ok = true; self.submit(ferry::Kind::Move, sources, dest); }
-            Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
+            Confirmed::FromArchive { zip, inner, names } => work_boxed(&self.bg, "Delete", move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
             Confirmed::DeleteList(at) => if at < self.s.quick_lists.len() && self.s.quick_lists.len() > 1 { self.s.quick_lists.remove(at); self.s.quick_list = 0; self.s.dirty = true; },
             Confirmed::Recycle(paths) => self.recycle_undoably(paths), // Duplicates: Ctrl+Z in the main window brings them back
             Confirmed::Reset(groups) => {
@@ -646,9 +719,23 @@ impl App {
         if text.is_empty() { return; }
         match ask {
             Ask::RenameList => { let at = self.s.quick_list; self.s.quick_lists[at].0 = text; self.s.dirty = true; }
+            Ask::NewFolder => {
+                let path = join(&dir, &text);
+                match std::fs::create_dir(&path) {
+                    Ok(()) => self.remember(UndoEntry { what: format!("new folder {text}"), steps: vec![made(&path)], job: None }, None),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && Path::new(&path).is_dir() => {} // it is there already: shown
+                    Err(e) => return self.inform("Error", e.to_string()),
+                }
+                let p = &mut self.panes[side]; p.pending_select = Some(vec![text]); p.refresh(&mut self.s, &self.bg);
+            }
             Ask::NewList => { self.s.quick_lists.push((text, Vec::new())); self.s.quick_list = self.s.quick_lists.len() - 1; self.s.dirty = true; }
             Ask::SelectPattern(on) => self.panes[side].select_pattern(&text, on),
             Ask::CopyTo(copy) => self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, text),
+            Ask::Regex | Ask::Contains => {
+                let (kind, v) = (if ask == Ask::Regex { "re" } else { "content" }, text.replace('"', ""));
+                self.panes[side].set_term(kind, Some(&format!("{kind}:\"{v}\"")));
+            }
+            Ask::Size | Ask::Dates => {}
             Ask::ExtractTo => {
                 let p = &self.panes[side];
                 if p.archive.is_some() { self.transfer(side, ferry::Kind::Copy, text); }
@@ -658,10 +745,14 @@ impl App {
                 }
             }
             Ask::NewFile | Ask::Group => {
-                if let Some(c) = tools::names::invalid_char(&text) { self.say(format!("A name can't contain {c}")); return; }
+                if let Some(c) = tools::names::invalid_char(&text) {
+                    if ask == Ask::Group { return self.inform("Group into new folder", format!("A folder name can't contain {c}")); }
+                    self.say(format!("A name can't contain {c}")); return;
+                }
                 if ask == Ask::Group {
                     let target = join(&dir, &text);
-                    if let Err(e) = std::fs::create_dir(&target) { self.say(format!("Can't create {text}: {e}")); return; }
+                    if Path::new(&target).exists() { return self.inform("Group into new folder", format!("\u{201c}{text}\u{201d} already exists here.")); }
+                    if let Err(e) = std::fs::create_dir(&target) { return self.inform("Group into new folder", e.to_string()); }
                     self.remember(UndoEntry { what: format!("new folder {text}"), steps: vec![step(StepKind::Rmdir, &target, "")], job: None }, None);
                     let sources = self.panes[side].selected_paths();
                     self.submit(ferry::Kind::Move, sources, target);
@@ -707,11 +798,11 @@ impl App {
                 self.remember(UndoEntry { what: format!("rename of {}", plural(pairs.len(), "item")), steps, job: None }, None);
                 self.say(format!("{} renamed", plural(pairs.len(), "item")));
             }
-            Err((e, lost)) if lost.is_empty() => self.say(format!("Nothing renamed: {e}")),
+            Err((e, lost)) if lost.is_empty() => self.inform("Rename", format!("{e}\n\nEvery name was put back as it was.")),
             Err((e, lost)) => {
                 let n = lost.len(); // some couldn't get their old name back: Ctrl+Z tries again
                 self.remember(UndoEntry { what: format!("rename of {}", plural(n, "item")), steps: lost.iter().map(|(now, want)| step(StepKind::Rename, now, want)).collect(), job: None }, None);
-                self.say(format!("Nothing renamed: {e}. {} couldn't get their old name back; Ctrl+Z tries again", plural(n, "item")));
+                self.inform("Rename", format!("{e}\n\n{} couldn't get their old name back, for example \u{201c}{}\u{201d}. Ctrl+Z tries again.", plural(n, "item"), name_of(&lost[0].0)));
             }
         }
         self.bg.send(Msg::RefreshAll);
@@ -742,7 +833,7 @@ impl App {
     fn recycle_undoably(&mut self, paths: Vec<PathBuf>) {
         let (bg, n) = (self.bg.clone(), paths.len());
         let when = std::time::SystemTime::now() - std::time::Duration::from_secs(2); // the bin's clock and ours may differ a little
-        work(&self.bg, move || {
+        work_boxed(&self.bg, "Delete", move || {
             let r = shell::recycle(&paths);
             let want: std::collections::HashSet<String> = paths.iter().filter(|p| !p.exists()).map(|p| p.to_string_lossy().to_lowercase()).collect();
             let mut seen = std::collections::HashSet::new();
@@ -799,10 +890,24 @@ impl App {
     /// The selection handed to Windows as a drag: to the other pane, to Explorer, to any app that takes files.
     pub fn drag_out(&mut self, side: usize) {
         let p = &self.panes[side];
-        if p.archive.is_some() { return; }
-        let paths = p.selected_paths();
+        // out of an archive: what is selected is extracted to a temporary folder first, and that is dragged, as a copy
+        let paths = match p.archive.clone() {
+            Some((zip, inner)) => {
+                let names = p.selected_names();
+                if names.is_empty() { return; }
+                let drags = drag_dir();
+                // the copies of earlier drags, once they're an hour old (a drop still copying from one is long done)
+                for old in std::fs::read_dir(&drags).into_iter().flatten().flatten() {
+                    if old.metadata().and_then(|m| m.created()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 3600)) { let _ = std::fs::remove_dir_all(old.path()); }
+                }
+                let temp = drags.join(format!("{:08x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(0)));
+                if let Err(e) = find::archive::extract(Path::new(&zip), &names, &inner, &temp) { self.say(format!("Can't extract: {e}")); return; }
+                names.iter().map(|n| temp.join(n)).filter(|p| p.exists()).collect()
+            }
+            None => p.selected_paths(),
+        };
         if paths.is_empty() { return; }
-        let effect = shell::drag_out(&paths);
+        let effect = shell::drag_out(&paths, self.panes[side].archive.is_some());
         // Ctrl / Shift as they were when the button was let go: by the time the drop reaches `dropped` they may be up
         self.drop_keys = Some((key_down(0x11), key_down(0x10), std::time::Instant::now()));
         // the drag ate the button's release: without this egui keeps the pointer held
@@ -828,18 +933,36 @@ impl App {
         egui::pos2(pt[0] as f32, pt[1] as f32) / ctx.pixels_per_point()
     }
 
+    /// An error in Windows' own box over the window (asked off the UI thread, which keeps drawing).
+    pub fn inform(&mut self, title: &'static str, text: String) {
+        let owner = self.hwnd;
+        std::thread::spawn(move || shell::inform(owner, &text, title));
+    }
+
+    /// Pins folders to the list in use, before the pin under `at` (after the last one below them all); one already
+    /// pinned moves there.
+    pub fn pin_at(&mut self, dirs: Vec<String>, at: egui::Pos2) {
+        let mut to = self.quick_rows.iter().position(|r| at.y < r.center().y).unwrap_or(self.quick_rows.len());
+        let pins = self.s.pins_mut();
+        let n = dirs.len();
+        for d in dirs.iter().rev() {
+            if let Some(i) = pins.iter().position(|p| p.eq_ignore_ascii_case(d)) { pins.remove(i); if i < to { to -= 1; } }
+        }
+        let to = to.min(pins.len());
+        for (k, d) in dirs.into_iter().enumerate() { pins.insert(to + k, d); }
+        self.s.dirty = true;
+        self.say(if n == 0 { "Only folders are pinned".to_string() } else { format!("Pinned {}", plural(n, "folder")) });
+    }
+
     pub fn dropped(&mut self, ctx: &egui::Context) {
         let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if files.is_empty() { return; }
         let at = self.client_cursor(ctx);
         if self.bin_rect.contains(at) { return self.to_drop_bin(files); }
-        if self.quick_rect.contains(at) { // folders dropped on Quick access are pinned to the list in use
-            let dirs: Vec<String> = files.iter().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).collect();
-            let pins = self.s.pins_mut();
-            let new: Vec<String> = dirs.into_iter().filter(|d| !pins.iter().any(|p| p.eq_ignore_ascii_case(d))).collect();
-            let n = new.len();
-            pins.extend(new);
-            return self.say(if n == 0 { "Only folders are pinned, each once".to_string() } else { format!("Pinned {}", plural(n, "folder")) });
+        if self.quick_rect.contains(at) { // folders (or shortcuts to them) dropped on Quick access are pinned where they are let go
+            let dirs: Vec<String> = files.iter().filter_map(|f| if f.is_dir() { Some(f.clone()) } else if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) { shell::shortcut_target(f).filter(|t| t.1).map(|t| t.0) } else { None })
+                .map(|f| f.to_string_lossy().into_owned()).collect();
+            return self.pin_at(dirs, at);
         }
         let side = (0..2).find(|&i| self.pane_rects[i].contains(at)).unwrap_or(self.active);
         let p = &self.panes[side];
@@ -851,7 +974,9 @@ impl App {
         // dropped back where they are: nothing, unless Ctrl asks for a copy beside them ("name - Copy")
         if !ctrl && files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }
         let same_drive = pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
-        let kind = if ctrl { ferry::Kind::Copy } else if shift || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
+        // out of an archive it is a copy, whatever the drive: the card says Copied, and the archive keeps its files
+        let from_archive = files[0].starts_with(drag_dir());
+        let kind = if ctrl || from_archive { ferry::Kind::Copy } else if shift || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
         self.active = side;
         self.submit(kind, files, dest);
     }

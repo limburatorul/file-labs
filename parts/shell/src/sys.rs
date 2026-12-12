@@ -296,6 +296,14 @@ pub fn favorites() -> Vec<Place> {
         .collect()
 }
 
+/// Windows' Settings → Accessibility → Animation effects: off means the app holds its own still too.
+pub fn client_animation() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut on = windows::core::BOOL(1);
+    unsafe { let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); }
+    on.as_bool()
+}
+
 /// The disk shares of `\\server` (no admin shares like C$), or None when it can't be reached.
 pub fn net_shares(server: &str) -> Option<Vec<String>> {
     let s = wide(server);
@@ -347,6 +355,13 @@ pub fn ask_warning(owner: isize, text: &str, title: &str, yes_default: bool) -> 
     let (t, c) = (wide(text), wide(title));
     let style = MB_YESNO | MB_ICONWARNING | if yes_default { MB_DEFBUTTON1 } else { MB_DEFBUTTON2 };
     unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), style) == IDYES }
+}
+
+/// Windows' own message with OK, over `owner`: an error File Labs shows in a box. Off the UI thread, as ask_warning.
+pub fn inform(owner: isize, text: &str, title: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let (t, c) = (wide(text), wide(title));
+    unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONWARNING); }
 }
 
 pub fn pick_folder(owner: isize, title: &str) -> Option<PathBuf> {

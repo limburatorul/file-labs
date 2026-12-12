@@ -10,13 +10,13 @@ pub struct ReelFile { pub title: String, pub year: Option<i64>, pub poster: Opti
     pub series: Option<String>, pub season: Option<i64>, pub episode: Option<i64> }
 
 // ---- a small JSON reader: enough for Reel's list, depth limited ----
-enum J { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>) }
+pub(crate) enum J { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>) }
 
-struct Parser<'a> { b: &'a [u8], i: usize }
+pub(crate) struct Parser<'a> { pub b: &'a [u8], pub i: usize }
 impl Parser<'_> {
     fn ws(&mut self) { while self.b.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) { self.i += 1; } }
     fn eat(&mut self, c: u8) -> Option<()> { self.ws(); (self.b.get(self.i) == Some(&c)).then(|| self.i += 1) }
-    fn value(&mut self, depth: u32) -> Option<J> {
+    pub fn value(&mut self, depth: u32) -> Option<J> {
         if depth > 8 { return None; }
         self.ws();
         match *self.b.get(self.i)? {
@@ -77,7 +77,7 @@ impl Parser<'_> {
     }
 }
 
-fn get<'a>(o: &'a [(String, J)], k: &str) -> Option<&'a J> { o.iter().find(|p| p.0 == k).map(|p| &p.1) }
+pub(crate) fn get<'a>(o: &'a [(String, J)], k: &str) -> Option<&'a J> { o.iter().find(|p| p.0 == k).map(|p| &p.1) }
 fn text(o: &[(String, J)], k: &str, max: usize) -> Option<String> {
     match get(o, k)? { J::Str(s) if !s.is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control) => Some(s.clone()), _ => None }
 }

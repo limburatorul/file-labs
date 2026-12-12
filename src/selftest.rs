@@ -26,11 +26,11 @@ pub struct Script {
     todo: Vec<String>, // steps that need the whole app: run at the end of the frame
 }
 
-const CMDS: [Cmd; 49] = [Cmd::Open, Cmd::OpenNewTab, Cmd::OpenWith, Cmd::Edit, Cmd::QuickView, Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteInto, Cmd::CopyPath, Cmd::CopyName,
+const CMDS: [Cmd; 53] = [Cmd::Open, Cmd::OpenNewTab, Cmd::OpenWith, Cmd::Edit, Cmd::QuickView, Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteInto, Cmd::CopyPath, Cmd::CopyName,
     Cmd::Rename, Cmd::Delete, Cmd::DeleteForever, Cmd::NewFolder, Cmd::NewFile, Cmd::CopyOther, Cmd::MoveOther, Cmd::CopyTo, Cmd::MoveTo, Cmd::Group, Cmd::Zip, Cmd::ExtractHere,
     Cmd::ExtractTo, Cmd::Mount, Cmd::Checksum, Cmd::Shortcut, Cmd::RunAdmin, Cmd::Duplicates, Cmd::CompareEditor, Cmd::Terminal, Cmd::ShowInExplorer, Cmd::NativeMenu, Cmd::Properties,
     Cmd::Refresh, Cmd::SelectAll, Cmd::Invert, Cmd::SelectPattern, Cmd::DeselectPattern, Cmd::Pin, Cmd::ToDropBin, Cmd::ComparePanes, Cmd::Undo, Cmd::ToggleHidden, Cmd::GroupDates,
-    Cmd::SpaceScan, Cmd::AddShelf, Cmd::AddReel, Cmd::Backup];
+    Cmd::SpaceScan, Cmd::AddShelf, Cmd::AddReel, Cmd::Backup, Cmd::SearchSize, Cmd::SearchDates, Cmd::SearchRegex, Cmd::SearchContent];
 // never from a test: they write the clipboard, start other programs or open Windows' own windows
 const BARRED: [Cmd; 16] = [Cmd::Cut, Cmd::Copy, Cmd::CopyPath, Cmd::CopyName, Cmd::OpenWith, Cmd::RunAdmin, Cmd::Terminal, Cmd::ShowInExplorer, Cmd::NativeMenu, Cmd::Properties,
     Cmd::SpaceScan, Cmd::AddShelf, Cmd::AddReel, Cmd::Backup, Cmd::Mount, Cmd::Paste];
@@ -88,12 +88,14 @@ impl Script {
                     "dclickrow" => self.click(row(1), PointerButton::Primary, 2, Modifiers::NONE),
                     "rclickrow" => self.click(row(1), PointerButton::Secondary, 1, Modifiers::NONE),
                     "clickcol" => self.click(crate::pane_ui::column_center(app.pane_rects[side(1)], &app.s, num(2) as usize), PointerButton::Primary, 1, Modifiers::NONE),
-                    "band" => { // a rectangle dragged from one row's place to another's; the first must be empty space, below the last row
+                    "band" => { // a rectangle dragged from one row's place to another's; the first must be empty space, below the last row.
+                        // After the rows: Ctrl and the rest held, "right" for the right button
                         let (from, to) = (row(1), crate::pane_ui::row_center(&app.panes[side(1)], app.pane_rects[side(1)], &app.s, num(3) as usize));
-                        self.frames.push_back(Frame { events: vec![Event::PointerMoved(from)], mods: Modifiers::NONE });
-                        self.frames.push_back(Frame { events: vec![Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], mods: Modifiers::NONE });
-                        for k in 1..=8 { self.frames.push_back(Frame { events: vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))], mods: Modifiers::NONE }); }
-                        self.frames.push_back(Frame { events: vec![Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], mods: Modifiers::NONE });
+                        let (m, button) = (mods_of(&w[4..]), if w[4..].contains(&"right") { PointerButton::Secondary } else { PointerButton::Primary });
+                        self.frames.push_back(Frame { events: vec![Event::PointerMoved(from)], mods: m });
+                        self.frames.push_back(Frame { events: vec![Event::PointerButton { pos: from, button, pressed: true, modifiers: m }], mods: m });
+                        for k in 1..=8 { self.frames.push_back(Frame { events: vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))], mods: m }); }
+                        self.frames.push_back(Frame { events: vec![Event::PointerButton { pos: to, button, pressed: false, modifiers: m }], mods: m });
                     }
                     "scroll" => {
                         let at = app.pane_rects[side(1)].center();

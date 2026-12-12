@@ -124,6 +124,29 @@ pub fn handler_for(path: &std::path::Path) -> Option<u128> {
     }
 }
 
+/// A picture Windows itself can read (TIFF, HEIC with its extension, and the rest), no bigger than `max` a side:
+/// width, height and its pixels as RGBA.
+pub fn wic_decode(path: &std::path::Path, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // a worker thread: WIC is free-threaded
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let p = HSTRING::from(path.to_string_lossy().replace('/', "\\"));
+        let frame = wic.CreateDecoderFromFilename(&p, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 { return None; }
+        let k = (max as f64 / w.max(h) as f64).min(1.0);
+        let (tw, th) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut px = vec![0u8; (tw * th * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+        Some((tw, th, px))
+    }
+}
+
 /// A preview handler drawing into a child window of `parent`; unloaded with it.
 pub struct Handler { h: IPreviewHandler, child: HWND }
 
@@ -144,9 +167,15 @@ impl Handler {
                 let style = GetWindowLongPtrW(hwnd(parent), GWL_STYLE);
                 if style & WS_CLIPCHILDREN.0 as isize == 0 { SetWindowLongPtrW(hwnd(parent), GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize); }
                 let child = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, r[0], r[1], r[2] - r[0], r[3] - r[1], Some(hwnd(parent)), None, None, None)?;
+                if let Ok(v) = h.cast::<IPreviewHandlerVisuals>() { // handlers that draw their own text follow the dark theme
+                    let _ = v.SetBackgroundColor(COLORREF(0x00130D0A));
+                    let _ = v.SetTextColor(COLORREF(0x00F6EEE8));
+                }
                 let rect = RECT { left: 0, top: 0, right: r[2] - r[0], bottom: r[3] - r[1] };
                 h.SetWindow(child, &rect)?;
                 if let Err(e) = h.DoPreview() { let _ = DestroyWindow(child); return Err(e); }
+                // handlers like to take the keyboard; Quick View needs it for Space, Esc and the arrows
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd(parent)));
                 Ok(Handler { h, child })
             };
             go().map_err(|e| e.message().to_string())

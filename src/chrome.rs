@@ -145,9 +145,19 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let drop_pt = ui.input(|i| !i.raw.hovered_files.is_empty()).then(|| app.client_cursor(ui.ctx()));
     for side in 0..if single { 1 } else { 2 } {
         let chrome = !app.s.preview && side == if single { 0 } else { 1 };
-        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt, cut: &app.cut, single, undo: app.undo.last().map(|e| e.what.as_str()) };
-        pane_ui::draw(ui, rects[side], &mut app.panes[side], &mut cx);
+        let [left, right] = &mut app.panes;
+        let (pane, other) = if side == 0 { (left, &*right) } else { (right, &*left) };
+        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt, cut: &app.cut, single,
+            undo: app.undo.last().map(|e| e.what.as_str()), other_dir: other.dir(), ext: app.menu_ext.as_ref() };
+        // the second pane fades in when it is turned on (rather than growing, which would relayout both every frame)
+        let k = if side == 1 { pane_ui::entering(ui, Id::new("pane2fade"), 0, 180.0, app.started_shown) } else { 1.0 };
+        let was = ui.opacity();
+        ui.multiply_opacity(k);
+        pane_ui::draw(ui, rects[side], pane, &mut cx);
+        ui.set_opacity(was);
     }
+    if single { ui.data_mut(|d| d.remove::<(u64, f64)>(Id::new("pane2fade"))); }
+    app.started_shown = true;
     drop(icons);
     if !single {
         let gap = Rect::from_min_max(pos2(rects[0].right(), panes.top() + 40.0), pos2(rects[1].left(), panes.bottom()));
@@ -160,10 +170,15 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let mut y = panes.bottom() + 8.0;
     for job in jobs.iter().rev().take(3) {
         let h = job_card_h(job);
-        let r = Rect::from_min_size(pos2(right.left(), y), vec2(right.width(), h));
+        // a new transfer slides up into place
+        let k = pane_ui::entering(ui, Id::new(("jobfade", job.id())), 0, 180.0, true);
+        let was = ui.opacity();
+        ui.multiply_opacity(k);
+        let r = Rect::from_min_size(pos2(right.left(), y + 10.0 * (1.0 - k)), vec2(right.width(), h));
         card(ui, r, &app.th, None);
         let at = app.undo.iter().position(|e| e.job == Some(job.id()));
         if ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))), |ui| crate::dialogs::job_ui(ui, job, &app.th, true, at.is_some())).inner { app.undo_at(at); }
+        ui.set_opacity(was);
         y += h + 8.0;
     }
     if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), y - 8.0 + if app.s.stats == 2 { 10.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
@@ -173,7 +188,15 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
 /// A transfer's card under the panes: taller while it asks what to do with files already there.
 fn job_card_h(job: &ferry::Job) -> f32 {
     let s = job.snapshot();
-    if s.phase == ferry::Phase::Conflicts { 140.0 } else if job.finished() { 76.0 + 18.0 * s.errors.len().min(3) as f32 } else { 92.0 }
+    // the card's lines as job_card lays them out: title and destination 34, bar 12, figures 20, file 16, errors 20, padding 16
+    let errors = if s.errors.is_empty() && job.notes().is_empty() { 0.0 } else { 20.0 };
+    match s.phase {
+        ferry::Phase::Conflicts => 16.0 + 34.0 + errors + 30.0 + (18.0 * s.conflicts.min(5) as f32) + 42.0,
+        ferry::Phase::Queued => 16.0 + 34.0 + errors,
+        ferry::Phase::Scanning => 16.0 + 34.0 + 12.0 + errors,
+        _ if job.finished() => 16.0 + 34.0 + errors,
+        _ => 16.0 + 34.0 + 12.0 + 20.0 + 16.0 + errors,
+    }
 }
 
 /// Settings → Background image: the picture cropped to fill the window, as much of it as Strength says, darkened or
@@ -365,7 +388,8 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     ui.painter().text(pos2(rect.left() + lx + 116.0, title.center().y + 4.0), Align2::LEFT_CENTER, format!("Rust {}", crate::VERSION), theme::ui_font(11.0), th.faint);
 
     let mut foot = 84.0;
-    if app.d.dropbin { foot += drop_bin(app, ui, &th, rect.x_range(), rect.bottom() - foot); }
+    let k = pane_ui::entering(ui, Id::new("binfade"), app.d.dropbin as u64, 180.0, false);
+    if app.d.dropbin { let was = ui.opacity(); ui.multiply_opacity(k); foot += drop_bin(app, ui, &th, rect.x_range(), rect.bottom() - foot); ui.set_opacity(was); }
     let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom()), pos2(rect.right() - 6.0, rect.bottom() - foot));
     let mut child = ui.new_child(UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical().id_salt("side").show(&mut child, |ui| {
@@ -384,6 +408,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 // the ⋯ on the header: the same menu, for those who don't right-click
                 let dots = ui.interact(Rect::from_center_size(pos2(head.rect.right() - 30.0, head.rect.center().y), vec2(22.0, 22.0)), Id::new("quick-dots"), Sense::click()).on_hover_text("Lists");
                 crate::pane_ui::popup_with(ui, &dots, false, egui::PopupCloseBehavior::CloseOnClick, |ui| lists_menu(app, ui));
+                app.quick_rows.clear();
                 if open {
                     let pins = app.s.pins().clone();
                     if pins.is_empty() { ui.horizontal(|ui| { ui.add_space(6.0); ui.label(egui::RichText::new("Ctrl+D pins a folder here, or drag one in").font(theme::ui_font(11.0)).color(th.faint)); }); }
@@ -416,6 +441,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                             if ui.button("Properties").clicked() { shell::properties(app.hwnd, &[std::path::PathBuf::from(pin)]); ui.close_menu(); }
                         });
                     }
+                    app.quick_rows = rows.clone();
                     // a pin dragged along the list goes where it was let go
                     if let (Some(i), Some(pt)) = (dropped_pin, ui.ctx().pointer_interact_pos()) {
                         if let Some(j) = rows.iter().position(|r| r.y_range().contains(pt.y)).or_else(|| (pt.y > rows.last().map_or(0.0, |r| r.bottom())).then(|| rows.len() - 1)) {

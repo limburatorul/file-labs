@@ -15,6 +15,7 @@ pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 /// What a worker thread hands back to the UI thread.
 pub enum Msg {
+    Error(&'static str, String), // a failure shown in a box with this title, as File Labs does
     DeleteForever(Vec<std::path::PathBuf>), // Windows' question said Yes
     Loaded { side: usize, version: u64, result: Result<Loaded, String>, select: Option<String> },
     Patched { side: usize, version: u64, remeasure: bool },
@@ -92,6 +93,7 @@ pub struct Pane {
     pub side: usize,
     pub tabs: Vec<String>,
     pub pinned: Vec<bool>,
+    pub tab_rows: usize, // the tab strip wraps into rows when its tabs don't fit at 120 px each (set while drawing)
     pub tab: usize,
     pub back: Vec<String>,
     pub fwd: Vec<String>,
@@ -174,7 +176,7 @@ impl Pane {
         let tab = s.active_tab[side].min(tabs.len() - 1);
         let pinned = (0..tabs.len()).map(|i| s.pins[side].contains(&i)).collect();
         Pane {
-            side, tabs, pinned, tab, back: Vec::new(), fwd: Vec::new(), listing: empty_listing(), order: Vec::new(), shown: None,
+            side, tabs, pinned, tab_rows: 1, tab, back: Vec::new(), fwd: Vec::new(), listing: empty_listing(), order: Vec::new(), shown: None,
             stats: Stats::default(), sort: Sort::default(), view: ViewMode::Details, filter: String::new(), sel: Vec::new(), sel_count: 0,
             sel_bytes: 0, cursor: 0, anchor: 0, version: 0, loading: false, listed: false, scroll_y: 0.0, scroll_to: None, edit_path: None,
             edit_focus: false, filter_focus: false, rename: None, search: None, archive: None, drive: DriveInfo::default(),
@@ -567,6 +569,16 @@ impl Pane {
     }
 
     /// The filter box: the same terms as the search (name words, size:, within:, after:, before:, re:), contents only on Enter.
+    /// Puts `term` in the filter box in place of any term of the same kind (None just removes it), as the search options do.
+    pub fn set_term(&mut self, kind: &str, term: Option<&str>) {
+        let k = format!("{kind}:");
+        let mut kept: Vec<String> = terms(&self.filter).into_iter().filter(|t| !t.to_lowercase().starts_with(&k)).collect();
+        if let Some(t) = term { kept.push(t.to_string()); }
+        self.filter = kept.join(" ");
+        self.filter_focus = true;
+        if self.search.is_none() { self.apply_filter(); }
+    }
+
     pub fn apply_filter(&mut self) {
         let text = if self.search.is_some() { "" } else { self.filter.trim() };
         if text.is_empty() { self.shown = None; }
@@ -622,7 +634,7 @@ impl Pane {
     }
     /// Num+ / Num−: `*.jpg;*.png` patterns added to or taken from the selection.
     pub fn select_pattern(&mut self, patterns: &str, on: bool) {
-        let pats: Vec<String> = patterns.split(';').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+        let pats: Vec<String> = patterns.split([';', ',']).map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
         for p in 0..self.rows().len() {
             let i = self.rows()[p] as usize;
             let name = self.listing.entries[i].name.to_lowercase();
@@ -794,4 +806,77 @@ pub fn drive_info(root: &str) -> Option<DriveInfo> {
     unsafe { GetVolumeInformationW(w.as_ptr(), name.as_mut_ptr(), 261, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), fs.as_mut_ptr(), 261) };
     let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
     Some(DriveInfo { root: root.to_string(), label: text(&name), fs: text(&fs), total, free: avail })
+}
+
+/// The filter box's terms, a quoted value (re:"a b") kept whole.
+pub fn terms(text: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    for c in text.chars() {
+        if c == '"' { quoted = !quoted; }
+        if c.is_whitespace() && !quoted { if !cur.is_empty() { out.push(std::mem::take(&mut cur)); } } else { cur.push(c); }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
+/// The value of the filter's `kind:` term, without its quotes ("" when there is none).
+pub fn term_value(text: &str, kind: &str) -> String {
+    let k = format!("{kind}:");
+    terms(text).iter().find(|t| t.to_lowercase().starts_with(&k)).map(|t| t[k.len()..].trim_matches('"').to_string()).unwrap_or_default()
+}
+
+pub const SIZE_UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+
+/// The size: term for an at-least and an at-most size (text and unit), None for no limit, or what's wrong with them.
+pub fn size_term(least: (&str, usize), most: (&str, usize)) -> Result<Option<String>, String> {
+    let side = |(t, u): (&str, usize)| if t.is_empty() { Ok(None) } else {
+        let v = format!("{}{}", t.replace(',', "."), SIZE_UNITS[u]);
+        find::query::bytes(&v).map(|b| Some((v, b))).ok_or(format!("\u{201c}{t}\u{201d} isn't a size"))
+    };
+    let (lo, hi) = (side(least)?, side(most)?);
+    if let (Some((_, l)), Some((_, h))) = (&lo, &hi) { if l > h { return Err("At least is more than at most".into()); } }
+    Ok(match (lo, hi) {
+        (None, None) => None,
+        (Some((l, _)), None) => Some(format!("size:>={l}")),
+        (None, Some((h, _))) => Some(format!("size:<={h}")),
+        (Some((l, _)), Some((h, _))) => Some(format!("size:{l}-{h}")),
+    })
+}
+
+/// A size as the Custom size dialog shows it: the number and its unit.
+pub fn size_shown(bytes: i64) -> (String, usize) {
+    let unit = if bytes >= 1_000_000_000 { 3 } else if bytes >= 1_000_000 { 2 } else if bytes >= 1_000 { 1 } else { 0 };
+    let n = format!("{:.3}", bytes as f64 / 1000f64.powi(unit as i32));
+    (n.trim_end_matches('0').trim_end_matches('.').to_string(), unit)
+}
+
+/// after: and before: terms for two dates as typed (empty = no limit that way), or what's wrong with them.
+pub fn date_terms(after: &str, before: &str) -> Result<(Option<String>, Option<String>), String> {
+    let read = |v: &str| -> Result<Option<chrono::NaiveDate>, String> {
+        if v.is_empty() { return Ok(None); }
+        ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%Y/%m/%d"].iter().find_map(|f| chrono::NaiveDate::parse_from_str(v, f).ok()).map(Some).ok_or(format!("\u{201c}{v}\u{201d} isn't a date"))
+    };
+    let (a, b) = (read(after)?, read(before)?);
+    if a.is_none() && b.is_none() { return Err("Fill at least one date".into()); }
+    if let (Some(x), Some(y)) = (a, b) { if x >= y { return Err("The first date has to come before the second".into()); } }
+    Ok((a.map(|x| format!("after:{}", x.format("%Y-%m-%d"))), b.map(|y| format!("before:{}", y.format("%Y-%m-%d")))))
+}
+
+#[cfg(test)]
+mod term_tests {
+    use super::*;
+    #[test]
+    fn search_terms_are_written_as_file_labs_writes_them() {
+        assert_eq!(terms(r#"a re:"x y" size:>1MB"#), vec!["a", r#"re:"x y""#, "size:>1MB"]);
+        assert_eq!(term_value(r#"a re:"x y""#, "re"), "x y");
+        assert_eq!(size_term(("1", 2), ("", 2)), Ok(Some("size:>=1MB".into())));
+        assert_eq!(size_term(("", 0), ("5", 3)), Ok(Some("size:<=5GB".into())));
+        assert_eq!(size_term(("2", 3), ("1", 3)), Err("At least is more than at most".into()));
+        assert_eq!(size_term(("x", 1), ("", 0)).unwrap_err(), "\u{201c}x\u{201d} isn't a size");
+        assert_eq!(size_term(("", 0), ("", 0)), Ok(None));
+        assert_eq!(size_shown(10_000_001), ("10".into(), 2));
+        assert_eq!(size_shown(1_500), ("1.5".into(), 1));
+        assert_eq!(date_terms("2026-10-01", ""), Ok((Some("after:2026-10-01".into()), None)));
+        assert!(date_terms("2026-10-02", "2026-10-01").is_err() && date_terms("", "").is_err());
+    }
 }

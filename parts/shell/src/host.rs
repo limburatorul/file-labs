@@ -24,6 +24,21 @@ fn get_str(key: &str, name: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..end]))
 }
 
+#[derive(Clone, Copy)]
+pub enum Hive { User, Machine64, Machine32 }
+
+/// A string value read-only from any hive (an uninstall entry's DisplayIcon, another app's ExePath).
+pub fn reg_str(hive: Hive, key: &str, name: &str) -> Option<String> {
+    let (k, n) = (wide(key), wide(name));
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let (root, view) = match hive { Hive::User => (HKEY_CURRENT_USER, RRF_RT_REG_SZ), Hive::Machine64 => (HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY), Hive::Machine32 => (HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY) };
+    let r = unsafe { RegGetValueW(root, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), view, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
+    if r != ERROR_SUCCESS { return None; }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
 fn set_str(key: &str, name: &str, value: &str) {
     let (k, n, v) = (wide(key), wide(name), wide(value));
     unsafe { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), REG_SZ.0, Some(v.as_ptr() as _), (v.len() * 2) as u32); }
@@ -203,6 +218,10 @@ pub fn show_window(hwnd: isize) {
     let h = HWND(hwnd as _);
     unsafe {
         let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
+        // on top and back: Windows lets a window come forward this way when SetForegroundWindow alone is refused
+        let flags = SWP_NOMOVE | SWP_NOSIZE;
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
         let _ = SetForegroundWindow(h);
     }
 }

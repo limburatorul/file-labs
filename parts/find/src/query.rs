@@ -60,6 +60,9 @@ impl Query {
     }
 
     /// Nothing typed: everything matches.
+    /// The size limits asked for: at least, at most (-1 and i64::MAX when there is none).
+    pub fn size_range(&self) -> (i64, i64) { (self.min_size, self.max_size) }
+
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.pattern.is_none() && self.content.is_none() && self.min_size < 0
             && self.max_size == i64::MAX && self.after.is_none() && self.before.is_none()

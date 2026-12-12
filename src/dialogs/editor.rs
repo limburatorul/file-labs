@@ -315,11 +315,12 @@ pub(super) fn draw(e: &mut Editor, ctx: &egui::Context, wins: &mut HashMap<&'sta
     true
 }
 
-/// Ctrl+S saves, Ctrl+W closes the tab, Ctrl+Tab and Ctrl+Shift+Tab step through them, Ctrl+wheel sizes the text.
+/// Ctrl+S saves, Ctrl+W closes the tab, Ctrl+Tab and Ctrl+Shift+Tab (or Ctrl+PageDown and Ctrl+PageUp) step through them, Ctrl+wheel sizes the text.
 fn keys(e: &mut Editor, ui: &mut egui::Ui) {
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::V)) { e.preview = !e.preview; }
     let (save, close, next, prev, zoom) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::CTRL, egui::Key::S), i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
-        i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab), i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab), i.zoom_delta()));
+        i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab) | i.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown),
+        i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab) | i.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp), i.zoom_delta()));
     if e.docs.is_empty() { return; }
     if save { let on = e.on; e.save(on); }
     if close { let on = e.on; e.ask_close(on); }
