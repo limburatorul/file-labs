@@ -13,18 +13,24 @@ use crate::App;
 type Rows = Vec<(String, String)>;
 pub enum Content {
     Text(String), Image(egui::ColorImage), Info(Rows, Option<egui::ColorImage>), Font(String, String, Vec<u8>),
-    Pdf(u32, Vec<egui::ColorImage>), Media(bool, Rows, Option<egui::ColorImage>), Handler(u128, Rows, Option<egui::ColorImage>),
+    Pdf(u32, Vec<egui::ColorImage>), Media(bool, Rows, Option<egui::ColorImage>, Option<(String, String, Option<egui::ColorImage>)>), Handler(u128, Rows, Option<egui::ColorImage>),
 }
-enum Shown { Text(String), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>), Handler(u128, Rows, Option<TextureHandle>) }
+enum Shown { Text(String), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>, Option<(String, String, Option<TextureHandle>)>), Handler(u128, Rows, Option<TextureHandle>) }
 
 #[derive(Default)]
-struct View { path: String, id: u64, shown: Option<Shown>, size: String }
+struct View {
+    path: String, id: u64, shown: Option<Shown>, size: String,
+    // its player and preview handler: COM objects of the UI thread, gone with the file
+    media: Option<shell::Media>, frame: Option<TextureHandle>, handler: Option<(shell::Handler, [i32; 4])>, failed: Option<String>,
+}
+impl View {
+    /// The player and the handler let go (a new file, the window closed).
+    fn stop(&mut self) { self.media = None; self.frame = None; self.handler = None; self.failed = None; }
+}
 
 #[derive(Default)]
 pub struct QuickView {
     pub open: bool, pub wide: bool, win: View, side: View, next: u64,
-    // the Quick View window's player and preview handler: COM objects of the UI thread, gone with the file
-    media: Option<shell::Media>, frame: Option<TextureHandle>, handler: Option<(shell::Handler, [i32; 4])>, failed: Option<String>,
 }
 
 const VIDEO: [&str; 11] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "mpg", "mpeg", "3gp", "ts"];
@@ -45,7 +51,17 @@ fn read(path: &str) -> Content {
     }
     let is_file = meta.as_ref().is_some_and(|m| m.is_file());
     let thumb = || { shell::com_init_sta(); shell::icon(p, 256, false).map(|i| egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba)) };
-    if is_file && (VIDEO.contains(&ext.as_str()) || AUDIO.contains(&ext.as_str())) { return Content::Media(VIDEO.contains(&ext.as_str()), info, thumb()); }
+    if is_file && AUDIO.contains(&ext.as_str()) { return Content::Media(false, info, thumb(), None); }
+    if is_file && VIDEO.contains(&ext.as_str()) {
+        // what Reel knows about it: its line, and its poster small (none when missing, empty, 10 MB or more, or not a picture)
+        let reel = crate::reel::lookup(path).and_then(|m| m.get(&path.to_lowercase()).map(|f| {
+            let (name, state) = crate::reel::line(f);
+            let poster = f.poster.as_ref().filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0 && m.len() < 10 << 20)).and_then(|p| image::open(p).ok())
+                .map(|i| { let i = i.thumbnail(200, 2000).to_rgba8(); egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()) });
+            (name, state, poster)
+        }));
+        return Content::Media(true, info, thumb(), reel);
+    }
     if is_file && ext == "pdf" {
         match shell::pdf_pages(p, 100) {
             Ok((count, pngs)) => return Content::Pdf(count, pngs.iter().filter_map(|b| image::load_from_memory(b).ok()).map(|i| { let i = i.to_rgba8(); egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()) }).collect()),
@@ -142,18 +158,16 @@ impl QuickView {
     fn load(view: &mut View, next: &mut u64, path: &str, bg: &Bg) {
         *next += 1;
         let size = std::fs::metadata(path).map(|m| if m.is_dir() { String::new() } else { fmt_size(m.len() as i64) }).unwrap_or_default();
-        *view = View { path: path.to_string(), id: *next, shown: None, size };
+        *view = View { path: path.to_string(), id: *next, size, ..Default::default() };
         let (id, path, bg) = (*next, path.to_string(), bg.clone());
         std::thread::spawn(move || bg.send(Msg::Preview(id, read(&path))));
     }
 
     pub fn toggle(&mut self, path: &str, bg: &Bg) {
         self.open = !self.open;
-        self.stop();
+        self.win.stop();
         if self.open { Self::load(&mut self.win, &mut self.next, path, bg); }
     }
-    /// The player and the handler let go (a new file, the window closed).
-    fn stop(&mut self) { self.media = None; self.frame = None; self.handler = None; self.failed = None; }
 
     pub fn loaded(&mut self, id: u64, content: Content, ctx: &egui::Context) {
         let tex = |img: egui::ColorImage| ctx.load_texture(format!("preview{id}"), img, egui::TextureOptions::LINEAR);
@@ -163,10 +177,12 @@ impl QuickView {
             // the font joins egui's own under its file name, for this session
             // registered under its path: Regular and Bold share a family name, not a file
             Content::Pdf(count, pages) => Shown::Pdf(count, pages.into_iter().enumerate().map(|(i, p)| ctx.load_texture(format!("pdf{id}-{i}"), p, egui::TextureOptions::LINEAR)).collect()),
-            Content::Media(video, rows, i) => {
-                // Quick View plays at once (the preview pane shows what it is, as WPF's waits for a click)
-                if self.win.id == id { match shell::Media::open(Path::new(&self.win.path)) { Ok(m) => self.media = Some(m), Err(e) => self.failed = Some(e) } }
-                Shown::Media(video, rows, i.map(tex))
+            Content::Media(video, rows, i, reel) => {
+                // Quick View plays at once; the preview pane waits for a click, or every video passed on the way would start
+                let play = self.win.id == id;
+                let v = if play { &mut self.win } else { &mut self.side };
+                if v.id == id { match shell::Media::open(Path::new(&v.path), play) { Ok(m) => v.media = Some(m), Err(e) => v.failed = Some(e) } }
+                Shown::Media(video, rows, i.map(tex), reel.map(|(n, s, p)| (n, s, p.map(|p| ctx.load_texture(format!("poster{id}"), p, egui::TextureOptions::LINEAR)))))
             }
             Content::Handler(h, rows, i) => Shown::Handler(h, rows, i.map(tex)),
             Content::Font(family, key, bytes) => {
@@ -213,10 +229,104 @@ fn show(ui: &mut Ui, shown: &Option<Shown>, th: &Theme) {
                 });
             }));
         }
-        Some(Shown::Info(rows, thumb)) | Some(Shown::Media(_, rows, thumb)) | Some(Shown::Handler(_, rows, thumb)) => {
+        Some(Shown::Info(rows, thumb)) | Some(Shown::Media(_, rows, thumb, _)) | Some(Shown::Handler(_, rows, thumb)) => {
             if let Some(t) = thumb { fit(ui, t, vec2(ui.available_width(), 256.0)); ui.add_space(8.0); }
             egui::Grid::new("info").num_columns(2).show(ui, |ui| for (k, v) in rows { ui.label(egui::RichText::new(k).color(th.dim)); ui.label(v); ui.end_row(); });
         }
+    }
+}
+
+/// A video or sound playing, or a preview handler's window, for the Quick View window (`window`: keys, plays at once) or the
+/// preview pane. False when the view holds something `show` draws.
+fn live(ui: &mut Ui, v: &mut View, hwnd: isize, th: &Theme, window: bool) -> bool {
+    match &v.shown {
+        Some(Shown::Media(video, rows, thumb, reel)) if v.failed.is_none() => {
+            let video = *video;
+            if let Some(e) = v.media.as_ref().and_then(|m| m.failed()) { v.failed = Some(format!("Can't play this file (missing codec?): {e}")); v.media = None; return true; }
+            let Some(m) = &mut v.media else { return true };
+            if let Some((w, h, px)) = m.frame() {
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                match &mut v.frame { Some(t) => t.set(img, egui::TextureOptions::LINEAR), None => v.frame = Some(ui.ctx().load_texture("qv-video", img, egui::TextureOptions::LINEAR)) }
+            }
+            if !m.paused() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(15)); }
+            if window {
+                ui.input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) { m.toggle(); }
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) { m.seek(m.position() - 5.0); }
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) { m.seek(m.position() + 5.0); }
+                });
+            }
+            let full = ui.max_rect();
+            // Reel's word on it above the picture: poster, title, watched, and a link that starts Reel
+            let mut top = full.top();
+            if let (true, Some((name, state, poster))) = (video, reel) {
+                let area = Rect::from_min_max(pos2(full.left() + 12.0, full.top() + 10.0), pos2(full.right() - 12.0, full.bottom()));
+                let used = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| ui.horizontal_top(|ui| {
+                    if let Some(p) = poster { ui.image((p.id(), vec2(56.0, 56.0 * p.size_vec2().y / p.size_vec2().x))).on_hover_text("Poster"); ui.add_space(12.0); }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(egui::RichText::new(name).font(theme::semibold(12.0)).color(Color32::from_white_alpha(0xE6)));
+                        ui.label(egui::RichText::new(format!(" \u{b7} {state} \u{b7} ")).font(theme::ui_font(12.0)).color(Color32::from_white_alpha(0x99)));
+                        let link = ui.add(egui::Label::new(egui::RichText::new("Reel").font(theme::ui_font(12.0)).color(theme::hex("#B4BFCE"))).sense(egui::Sense::click()))
+                            .on_hover_text("Open Reel").on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if link.hovered() { ui.painter().hline(link.rect.x_range(), link.rect.bottom() - 1.0, egui::Stroke::new(1.0_f32, theme::hex("#B4BFCE"))); }
+                        if link.clicked() { crate::ops::start_sister("reel"); }
+                    });
+                })).response.rect;
+                top = used.bottom() + 10.0;
+            }
+            let stage = Rect::from_min_max(pos2(full.left(), top), pos2(full.right(), full.bottom() - 44.0));
+            if video {
+                ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
+                if let Some(t) = &v.frame {
+                    let k = (stage.width() / t.size_vec2().x).min(stage.height() / t.size_vec2().y);
+                    ui.painter().image(t.id(), Rect::from_center_size(stage.center(), t.size_vec2() * k), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                if ui.interact(stage, ui.id().with("qv-stage"), egui::Sense::click()).clicked() { m.toggle(); }
+            } else {
+                let (rows, thumb) = (rows.clone(), thumb.clone());
+                ui.scope_builder(UiBuilder::new().max_rect(stage.shrink(24.0)), |ui| summary(ui, &rows, thumb.as_ref(), None, th));
+            }
+            // the bar: play or pause, where it is, the time
+            let bar = Rect::from_min_max(pos2(full.left() + 12.0, stage.bottom() + 8.0), pos2(full.right() - 12.0, full.bottom() - 10.0));
+            ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| ui.horizontal_centered(|ui| {
+                let icon = if m.paused() { "\u{E768}" } else { "\u{E769}" };
+                if ui.add(egui::Button::new(egui::RichText::new(icon).font(theme::icons(14.0)).color(th.fg)).frame(false).min_size(vec2(32.0, 26.0))).clicked() { m.toggle(); }
+                let (pos, dur) = (m.position(), m.duration());
+                let clock = |s: f64| format!("{:02}:{:02}", (s / 60.0) as u64, s as u64 % 60);
+                let time = format!("{} / {}", clock(pos), clock(dur));
+                let tw = ui.fonts(|f| f.layout_no_wrap(time.clone(), theme::ui_font(12.0), th.fg).size().x) + 12.0;
+                ui.spacing_mut().slider_width = (ui.available_width() - tw - 24.0).max(40.0);
+                ui.add_space(12.0);
+                let mut at = pos;
+                if ui.add(egui::Slider::new(&mut at, 0.0..=dur.max(0.001)).show_value(false)).changed() { m.seek(at); }
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new(time).font(theme::ui_font(12.0)).color(Color32::from_white_alpha(0xB3)));
+            }));
+            true
+        }
+        Some(Shown::Handler(id, rows, thumb)) if v.failed.is_none() && hwnd != 0 => {
+            let ppp = ui.ctx().pixels_per_point();
+            let r = ui.max_rect();
+            let px = [(r.left() * ppp) as i32, (r.top() * ppp) as i32, (r.right() * ppp) as i32, (r.bottom() * ppp) as i32];
+            match &mut v.handler {
+                Some((h, at)) => if *at != px { h.place(px); *at = px; },
+                None => match shell::Handler::open(Path::new(&v.path), *id, hwnd, px) { Ok(h) => v.handler = Some((h, px)), Err(e) => v.failed = Some(e) },
+            }
+            // under the handler's window, seen only while it starts
+            let (rows, thumb) = (rows.clone(), thumb.clone());
+            ui.scope_builder(UiBuilder::new().max_rect(r.shrink(24.0)), |ui| summary(ui, &rows, thumb.as_ref(), None, th));
+            true
+        }
+        Some(Shown::Media(_, rows, thumb, _)) | Some(Shown::Handler(_, rows, thumb)) => {
+            v.handler = None; // Quick View took the preview over
+            let (rows, thumb) = (rows.clone(), thumb.clone());
+            let r = ui.max_rect().shrink(24.0);
+            let failed = v.failed.clone();
+            ui.scope_builder(UiBuilder::new().max_rect(r), |ui| summary(ui, &rows, thumb.as_ref(), failed.as_deref(), th));
+            true
+        }
+        _ => false,
     }
 }
 
@@ -243,8 +353,10 @@ fn current(app: &App) -> Option<String> {
 /// The Quick View window (1000 × 720, the theme's glass): follows the keyboard; Space or Esc closes it, Up and Down step
 /// through the list, as File Labs' does.
 pub fn draw(app: &mut App, ctx: &egui::Context) {
+    // the pane hidden: its video stops and its handler's window goes with it
+    if !app.s.preview && (app.qv.side.media.is_some() || app.qv.side.handler.is_some()) { app.qv.side.stop(); }
     if !app.qv.open { return; }
-    if let Some(path) = current(app) { if path != app.qv.win.path { let qv = &mut app.qv; qv.stop(); QuickView::load(&mut qv.win, &mut qv.next, &path, &app.bg); } }
+    if let Some(path) = current(app) { if path != app.qv.win.path { let qv = &mut app.qv; qv.win.stop(); QuickView::load(&mut qv.win, &mut qv.next, &path, &app.bg); } }
     let v = &app.qv.win;
     let mut title = if v.size.is_empty() { name_of(&v.path) } else { format!("{}  \u{b7}  {}", name_of(&v.path), v.size) };
     if let Some(Shown::Pdf(count, _)) = &v.shown { title += &format!("  \u{b7}  {count} pages"); }
@@ -258,75 +370,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) { step = 1; }
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) { step = -1; }
         });
-        let qv = &mut app.qv;
-        match &qv.win.shown {
-            Some(Shown::Media(video, rows, thumb)) if qv.failed.is_none() => {
-                let video = *video;
-                if let Some(e) = qv.media.as_ref().and_then(|m| m.failed()) { qv.failed = Some(format!("Can't play this file (missing codec?): {e}")); qv.media = None; return; }
-                let Some(m) = &mut qv.media else { return };
-                if let Some((w, h, px)) = m.frame() {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
-                    match &mut qv.frame { Some(t) => t.set(img, egui::TextureOptions::LINEAR), None => qv.frame = Some(ui.ctx().load_texture("qv-video", img, egui::TextureOptions::LINEAR)) }
-                }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(15));
-                ui.input_mut(|i| {
-                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) { m.toggle(); }
-                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) { m.seek(m.position() - 5.0); }
-                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) { m.seek(m.position() + 5.0); }
-                });
-                let full = ui.max_rect();
-                let stage = Rect::from_min_max(full.min, egui::pos2(full.right(), full.bottom() - 44.0));
-                if video {
-                    ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
-                    if let Some(t) = &qv.frame {
-                        let k = (stage.width() / t.size_vec2().x).min(stage.height() / t.size_vec2().y);
-                        ui.painter().image(t.id(), Rect::from_center_size(stage.center(), t.size_vec2() * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    if ui.interact(stage, ui.id().with("qv-stage"), egui::Sense::click()).clicked() { m.toggle(); }
-                } else {
-                    let (rows, thumb) = (rows.clone(), thumb.clone());
-                    ui.scope_builder(UiBuilder::new().max_rect(stage.shrink(24.0)), |ui| summary(ui, &rows, thumb.as_ref(), None, &th));
-                }
-                // the bar: play or pause, where it is, the time
-                let bar = Rect::from_min_max(egui::pos2(full.left() + 12.0, stage.bottom() + 8.0), egui::pos2(full.right() - 12.0, full.bottom() - 10.0));
-                ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| ui.horizontal_centered(|ui| {
-                    let icon = if m.paused() { "\u{E768}" } else { "\u{E769}" };
-                    if ui.add(egui::Button::new(egui::RichText::new(icon).font(theme::icons(14.0)).color(th.fg)).frame(false).min_size(egui::vec2(32.0, 26.0))).clicked() { m.toggle(); }
-                    let (pos, dur) = (m.position(), m.duration());
-                    let clock = |s: f64| format!("{:02}:{:02}", (s / 60.0) as u64, s as u64 % 60);
-                    let time = format!("{} / {}", clock(pos), clock(dur));
-                    let tw = ui.fonts(|f| f.layout_no_wrap(time.clone(), theme::ui_font(12.0), th.fg).size().x) + 12.0;
-                    ui.spacing_mut().slider_width = (ui.available_width() - tw - 24.0).max(40.0);
-                    ui.add_space(12.0);
-                    let mut at = pos;
-                    if ui.add(egui::Slider::new(&mut at, 0.0..=dur.max(0.001)).show_value(false)).changed() { m.seek(at); }
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new(time).font(theme::ui_font(12.0)).color(Color32::from_white_alpha(0xB3)));
-                }));
-            }
-            Some(Shown::Handler(id, rows, thumb)) if qv.failed.is_none() => {
-                let ppp = ui.ctx().pixels_per_point();
-                let r = ui.max_rect();
-                let px = [(r.left() * ppp) as i32, (r.top() * ppp) as i32, (r.right() * ppp) as i32, (r.bottom() * ppp) as i32];
-                match &mut qv.handler {
-                    Some((h, at)) => if *at != px { h.place(px); *at = px; },
-                    None if hwnd != 0 => match shell::Handler::open(Path::new(&qv.win.path), *id, hwnd, px) { Ok(h) => qv.handler = Some((h, px)), Err(e) => qv.failed = Some(e) },
-                    None => {}
-                }
-                // under the handler's window, seen only while it starts
-                let (rows, thumb) = (rows.clone(), thumb.clone());
-                ui.scope_builder(UiBuilder::new().max_rect(r.shrink(24.0)), |ui| summary(ui, &rows, thumb.as_ref(), None, &th));
-            }
-            Some(Shown::Media(_, rows, thumb)) | Some(Shown::Handler(_, rows, thumb)) => {
-                let (rows, thumb) = (rows.clone(), thumb.clone());
-                let r = ui.max_rect().shrink(24.0);
-                ui.scope_builder(UiBuilder::new().max_rect(r), |ui| summary(ui, &rows, thumb.as_ref(), qv.failed.as_deref(), &th));
-            }
-            _ => show(ui, &qv.win.shown, &th),
-        }
+        if !live(ui, &mut app.qv.win, hwnd, &th, true) { show(ui, &app.qv.win.shown, &th); }
     });
     app.qv.open = open && !close;
-    if !app.qv.open { app.qv.stop(); }
+    if !app.qv.open { app.qv.win.stop(); }
     if step != 0 { let p = &mut app.panes[app.active]; let to = p.cursor as isize + step; p.move_cursor(to, false, false); }
 }
 
@@ -339,12 +386,14 @@ pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     crate::chrome::window_buttons(ui, rect.right() - 4.0, rect.top() + 4.0, 30.0, &th, app.maximized, acts);
     match current(app) {
         Some(path) => {
-            if path != app.qv.side.path { let qv = &mut app.qv; QuickView::load(&mut qv.side, &mut qv.next, &path, &app.bg); }
+            if path != app.qv.side.path { let qv = &mut app.qv; qv.side.stop(); QuickView::load(&mut qv.side, &mut qv.next, &path, &app.bg); }
             text_in(ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 4.0), pos2(rect.right() - 196.0, rect.top() + 34.0)), Align2::LEFT_CENTER, &name_of(&path), theme::semibold(12.5), th.fg);
             let body = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 42.0), rect.max - vec2(12.0, 12.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(body));
             child.set_clip_rect(body);
-            show(&mut child, &app.qv.side.shown, &th);
+            // a handler hosts here only while Quick View is closed: a preview goes to the window while it is open
+            let host = if app.qv.open { 0 } else { app.hwnd };
+            if !live(&mut child, &mut app.qv.side, host, &th, false) { show(&mut child, &app.qv.side.shown, &th); }
         }
         None => { ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Select a file to preview it", theme::ui_font(12.5), th.faint); }
     }

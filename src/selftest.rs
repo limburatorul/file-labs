@@ -140,6 +140,7 @@ impl Script {
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done
                     let go = self.out.join(format!("go-{}", w[1]));
+                    let _ = std::fs::write(self.out.join(format!("at-{}", w[1])), ""); // here: a capture from outside may start
                     if go.exists() { let _ = std::fs::remove_file(go); } else { self.lines.push_front(line.clone()); self.wait = Instant::now() + Duration::from_millis(60); }
                 }
                 "where" => { // screen pixels of a pane's rows and edges, for clicks sent from outside

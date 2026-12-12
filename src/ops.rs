@@ -76,7 +76,7 @@ fn plural(n: usize, what: &str) -> String { if n == 1 { format!("1 {what}") } el
 
 /// The "exe" of a sister app's card (%APPDATA%\ProtagonistLabs\apps\<id>.json), when that exe is on disk.
 fn sister_exe(id: &str) -> Option<String> {
-    let card = PathBuf::from(std::env::var("APPDATA").ok()?).join("ProtagonistLabs").join("apps").join(format!("{id}.json"));
+    let card = crate::reel::root().join("apps").join(format!("{id}.json"));
     let text = std::fs::read_to_string(card).ok()?;
     let rest = &text[text.find("\"exe\"")? + 5..];
     let rest = &rest[rest.find('"')? + 1..];
@@ -84,7 +84,7 @@ fn sister_exe(id: &str) -> Option<String> {
     loop {
         match chars.next()? { '"' => break, '\\' => out.push(match chars.next()? { 'n' => '\n', 't' => '\t', c => c }), c => out.push(c) }
     }
-    Path::new(&out).is_file().then_some(out)
+    (crate::reel::local(&out) && Path::new(&out).is_file()).then_some(out)
 }
 
 impl App {

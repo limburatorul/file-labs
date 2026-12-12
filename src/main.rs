@@ -10,6 +10,7 @@ mod pane;
 mod pane_ui;
 mod passes;
 mod quickview;
+mod reel;
 mod selftest;
 mod settings;
 mod theme;

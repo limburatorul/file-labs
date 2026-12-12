@@ -55,7 +55,7 @@ impl IMFMediaEngineNotify_Impl for Quiet_Impl {
 pub struct Media { engine: IMFMediaEngine, wic: IWICImagingFactory, bitmap: Option<(u32, u32, IWICBitmap)>, last: i64 }
 
 impl Media {
-    pub fn open(path: &std::path::Path) -> std::result::Result<Media, String> {
+    pub fn open(path: &std::path::Path, play: bool) -> std::result::Result<Media, String> {
         unsafe {
             let go = || -> Result<Media> {
                 MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
@@ -68,7 +68,7 @@ impl Media {
                 attrs.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
                 let engine = factory.CreateInstance(0, &attrs)?;
                 engine.SetSource(&BSTR::from(path.to_string_lossy().as_ref()))?;
-                engine.Play()?;
+                if play { engine.Play()?; }
                 let wic = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
                 Ok(Media { engine, wic, bitmap: None, last: -1 })
             };
