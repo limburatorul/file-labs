@@ -259,6 +259,14 @@ impl App {
         match cmd {
             Cmd::Open => self.open(side),
             Cmd::OpenNewTab => if let Some(path) = first_path { p.new_tab(&path, false, &mut self.s, &self.bg); },
+            Cmd::OpenOther => if let Some(path) = first_path.clone().filter(|_| first.is_some_and(|i| p.entry(i).is_dir)) {
+                if self.s.single_pane { self.s.single_pane = false; self.s.dirty = true; }
+                let o = 1 - side;
+                self.panes[o].navigate(&path, None, true, &mut self.s, &self.bg);
+                self.active = o;
+            },
+            Cmd::OpenLocation => if let Some(path) = first_path { self.open_path(side, &path); },
+            Cmd::MapDrive | Cmd::DisconnectDrive => { shell::map_network_drive(self.hwnd, cmd == Cmd::DisconnectDrive); self.drives_at = std::time::Instant::now() - std::time::Duration::from_secs(60); },
             Cmd::OpenWith => if let Some(path) = first_path { shell::open_with(self.hwnd, Path::new(&path)); },
             Cmd::Edit => if p.archive.is_none() { // F4: always the built-in editor, up to ten files at once
                 for path in sel.iter().filter(|&&i| !p.entry(i).is_dir).take(10).map(|&i| p.path_at(i)).collect::<Vec<_>>() { self.d.open_editor(&path, None); }
@@ -268,6 +276,19 @@ impl App {
                 if self.s.quicklook && !self.qv.open && shell::quicklook("Toggle", &shortcut_or(&path)) { self.ql_used = true; self.ql_last = path; }
                 else { self.qv.toggle(&path, &self.bg); }
             },
+            // out of an archive: what is selected is extracted to a temporary folder first, and that is what is copied
+            Cmd::Copy if !paths.is_empty() && p.archive.is_some() => {
+                let (zip, inner) = p.archive.clone().unwrap();
+                let names = p.selected_names();
+                let tmp = std::env::temp_dir().join("FileLabs").join(format!("copy-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+                self.say("Extracting…");
+                work(&self.bg, move || {
+                    find::archive::extract(Path::new(&zip), &names, &inner, &tmp).map_err(|e| format!("Can't extract: {e}"))?;
+                    let out: Vec<PathBuf> = names.iter().map(|n| tmp.join(n)).filter(|p| p.exists()).collect();
+                    if shell::clipboard_set_files(&out, false) { Ok(format!("{} copied", plural(out.len(), "item"))) } else { Err("Can't reach the clipboard".into()) }
+                });
+            }
+            Cmd::Cut | Cmd::Copy | Cmd::Delete | Cmd::DeleteForever | Cmd::Rename if dir == crate::pane::THIS_PC => self.say("Drives can't be copied, moved or deleted from here"),
             Cmd::Cut | Cmd::Copy => if !paths.is_empty() && p.archive.is_none() {
                 let cut = cmd == Cmd::Cut;
                 if shell::clipboard_set_files(&paths, cut) { self.cut = if cut { paths.iter().map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() }; self.say(format!("{} {}", plural(paths.len(), "item"), if cut { "cut" } else { "copied" })); }

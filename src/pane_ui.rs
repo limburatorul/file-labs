@@ -15,6 +15,7 @@ pub enum Cmd {
     NewFolder, NewFile, CopyOther, MoveOther, CopyTo, MoveTo, Group, Zip, ExtractHere, ExtractTo, ExtractToFolder, Mount, Checksum, Shortcut,
     RunAdmin, Duplicates, CompareEditor, Terminal, ShowInExplorer, NativeMenu, Properties, Refresh, SelectAll, Invert,
     SelectPattern, DeselectPattern, Pin, ToDropBin, ComparePanes, Undo, ToggleHidden, GroupDates, SpaceScan, AddShelf, AddReel, Backup,
+    OpenOther, OpenLocation, MapDrive, DisconnectDrive,
 }
 
 pub enum Act {
@@ -33,6 +34,7 @@ pub enum Act {
     Recent(usize, String),
     Window(Win),
     ShowHistory(egui::Rect), // the button it hangs from
+    OpenWithProgram(usize, usize), // the selected file, with the nth program Windows recommends for it
 }
 #[derive(Clone, Copy)]
 pub enum Win { Drag, Maximize, Minimize, Close, Menu }
@@ -50,6 +52,7 @@ pub struct Cx<'a> {
     pub drop_pt: Option<Pos2>, // files from another app are being dragged over the window, here
     pub cut: &'a [String],     // cut and not yet pasted: drawn faded, as in Explorer
     pub single: bool,          // one pane on screen
+    pub undo: Option<&'a str>, // what Ctrl+Z would take back, for the menu
 }
 
 /// The folder a drop at `pt` goes into: a folder's row (or a shortcut to a folder) under it, else none.
@@ -754,7 +757,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
                 // near the top or bottom edge the list scrolls under the rectangle
                 if b.y > rect.bottom() - 18.0 { p.scroll_y += 12.0; ui.ctx().request_repaint(); } else if b.y < rect.top() + 18.0 { p.scroll_y -= 12.0; ui.ctx().request_repaint(); }
             }
-            (None, _) if resp.drag_started() && p.sel_count > 0 && ui.input(|i| i.pointer.primary_down()) => cx.acts.push(Act::DragOut(p.side)),
+            (None, _) if resp.drag_started() && p.sel_count > 0 && p.dir() != THIS_PC && ui.input(|i| i.pointer.primary_down()) => cx.acts.push(Act::DragOut(p.side)),
             _ => {}
         }
     }
@@ -776,7 +779,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let row_id = Id::new(("menurow", side));
     if resp.secondary_clicked() { ui.data_mut(|d| d.insert_temp(row_id, hover.is_some())); }
     if cx.s.native_menu { if resp.secondary_clicked() { cx.acts.push(Act::Cmd(side, Cmd::NativeMenu)); } }
-    else { resp.context_menu(|ui| { let on_row = ui.data(|d| d.get_temp(row_id)).unwrap_or(false); menu(ui, side, &MenuState::of(p, on_row, cx.s), cx.acts) }); }
+    else { resp.context_menu(|ui| { let on_row = ui.data(|d| d.get_temp(row_id)).unwrap_or(false); menu(ui, side, &MenuState::of(p, on_row, cx.s, cx.undo), cx.acts) }); }
 }
 
 /// Settings → Middle-click autoscroll: a middle click on the list's empty space puts a round marker there, as in a
@@ -949,9 +952,10 @@ pub fn view_menu(ui: &mut Ui, side: usize, view: ViewMode, acts: &mut Vec<Act>) 
 // ---- the right-click menu (the compact one; "Windows menu…" opens Windows' own) ----
 
 pub struct MenuState { on_row: bool, count: usize, one: bool, dir: bool, archive: bool, image: bool, lnk: bool, exe: bool, writable: bool, in_search: bool, in_archive: bool,
-    destinations: Vec<String>, view: ViewMode, sort: Sort, grouped: bool, text_file: bool, missing_apps: bool, stem: String }
+    destinations: Vec<String>, view: ViewMode, sort: Sort, grouped: bool, text_file: bool, missing_apps: bool, stem: String,
+    drives: bool, network: bool, path: String, undo: Option<String>, hidden: bool }
 impl MenuState {
-    fn of(p: &Pane, on_row: bool, s: &Settings) -> MenuState {
+    fn of(p: &Pane, on_row: bool, s: &Settings, undo: Option<&str>) -> MenuState {
         let sel = p.selected();
         let first = sel.first().map(|&i| p.entry(i));
         let ext = first.map(|e| e.ext()).unwrap_or_default();
@@ -962,6 +966,8 @@ impl MenuState {
             in_archive: p.archive.is_some(), destinations: s.destinations.clone(), view: p.view, sort: p.sort, grouped: p.group_dates,
             text_file: first.is_some_and(|e| !e.is_dir), missing_apps: s.missing_apps,
             stem: first.map(|e| e.name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_else(|| e.name.to_string())).unwrap_or_default(),
+            drives: p.dir() == THIS_PC, network: sel.first().is_some_and(|&i| shell::is_remote(std::path::Path::new(&p.path_at(i)))),
+            path: sel.first().map(|&i| p.path_at(i)).unwrap_or_default(), undo: undo.map(str::to_string), hidden: s.show_hidden,
         }
     }
 }
@@ -972,21 +978,47 @@ fn mi(ui: &mut Ui, acts: &mut Vec<Act>, side: usize, label: &str, key: &str, cmd
 
 fn menu(ui: &mut Ui, side: usize, m: &MenuState, acts: &mut Vec<Act>) {
     ui.set_min_width(230.0);
+    if m.on_row && m.drives { // a drive in This PC: no copying, cutting or deleting a whole drive from here
+        mi(ui, acts, side, "Open", "Enter", Cmd::Open, true);
+        mi(ui, acts, side, "Open in new tab", "", Cmd::OpenNewTab, m.one);
+        mi(ui, acts, side, "Open in the other pane", "", Cmd::OpenOther, m.one);
+        mi(ui, acts, side, "Copy path", "Ctrl+Shift+C", Cmd::CopyPath, true);
+        ui.separator();
+        mi(ui, acts, side, "Map network drive…", "", Cmd::MapDrive, true);
+        if m.network { mi(ui, acts, side, "Disconnect network drive…", "", Cmd::DisconnectDrive, true); }
+        ui.separator();
+        mi(ui, acts, side, "Windows menu…", "", Cmd::NativeMenu, true);
+        mi(ui, acts, side, "Properties", "Alt+Enter", Cmd::Properties, true);
+        return;
+    }
     if m.on_row {
         mi(ui, acts, side, "Open", "Enter", Cmd::Open, true);
-        if m.dir && m.one { mi(ui, acts, side, "Open in new tab", "", Cmd::OpenNewTab, true); }
-        if !m.dir && m.one { mi(ui, acts, side, "Open with…", "", Cmd::OpenWith, !m.in_archive); mi(ui, acts, side, "Edit", "F4", Cmd::Edit, m.text_file && !m.in_archive); }
+        if m.dir && m.one { mi(ui, acts, side, "Open in new tab", "", Cmd::OpenNewTab, true); mi(ui, acts, side, "Open in the other pane", "", Cmd::OpenOther, true); }
+        if m.in_search && m.one { mi(ui, acts, side, "Open file location", "", Cmd::OpenLocation, true); }
+        if !m.dir && m.one && !m.in_archive {
+            // the programs Windows recommends for this type, then its own chooser (read once per file: each asks the shell)
+            ui.menu_button("Open with", |ui| {
+                let key = Id::new(("openwith", &m.path));
+                let names: Vec<String> = ui.data(|d| d.get_temp(key)).unwrap_or_else(|| { let n = shell::open_with_names(std::path::Path::new(&m.path)); ui.data_mut(|d| d.insert_temp(key, n.clone())); n });
+                for (i, n) in names.iter().enumerate() { if ui.button(n).clicked() { acts.push(Act::OpenWithProgram(side, i)); ui.close_menu(); } }
+                if !names.is_empty() { ui.separator(); }
+                if ui.button("Choose another app…").clicked() { acts.push(Act::Cmd(side, Cmd::OpenWith)); ui.close_menu(); }
+            });
+        }
+        if !m.dir && m.one { mi(ui, acts, side, "Edit", "F4", Cmd::Edit, m.text_file && !m.in_archive); }
         if m.one { mi(ui, acts, side, "Quick View", "Space", Cmd::QuickView, !m.in_archive); }
         if m.exe && m.one { mi(ui, acts, side, "Run as administrator", "", Cmd::RunAdmin, true); }
         ui.separator();
         mi(ui, acts, side, "Cut", "Ctrl+X", Cmd::Cut, m.writable);
         mi(ui, acts, side, "Copy", "Ctrl+C", Cmd::Copy, true);
         if m.one && (m.dir || m.lnk) { mi(ui, acts, side, "Paste into folder", "", Cmd::PasteInto, true); }
+        else { mi(ui, acts, side, "Paste", "Ctrl+V", Cmd::Paste, m.writable || m.in_archive); }
         mi(ui, acts, side, "Copy path", "Ctrl+Shift+C", Cmd::CopyPath, true);
-        if m.one { mi(ui, acts, side, "Copy name", "", Cmd::CopyName, true); }
+        mi(ui, acts, side, if m.one { "Copy name" } else { "Copy names" }, "", Cmd::CopyName, true);
         ui.separator();
         mi(ui, acts, side, "Rename", "F2", Cmd::Rename, m.writable);
         mi(ui, acts, side, "Delete", "Del", Cmd::Delete, m.writable || m.in_archive);
+        mi(ui, acts, side, "Delete permanently", "Shift+Del", Cmd::DeleteForever, m.writable);
         ui.separator();
         mi(ui, acts, side, "Copy to the other pane", "Ctrl+F5", Cmd::CopyOther, true);
         mi(ui, acts, side, "Move to the other pane", "F6", Cmd::MoveOther, m.writable);
@@ -1026,7 +1058,9 @@ fn menu(ui: &mut Ui, side: usize, m: &MenuState, acts: &mut Vec<Act>) {
         ui.menu_button("View", |ui| view_menu(ui, side, m.view, acts));
         ui.menu_button("Sort by", |ui| sort_menu(ui, side, m.sort, m.grouped, acts));
         mi(ui, acts, side, "Refresh", "F5", Cmd::Refresh, true);
+        mi(ui, acts, side, if m.hidden { "Hide hidden files" } else { "Show hidden files" }, "Ctrl+H", Cmd::ToggleHidden, true);
         ui.separator();
+        if let Some(what) = &m.undo { mi(ui, acts, side, &format!("Undo {what}"), "Ctrl+Z", Cmd::Undo, true); }
         mi(ui, acts, side, "Paste", "Ctrl+V", Cmd::Paste, m.writable || m.in_archive);
         mi(ui, acts, side, "New folder", "F7", Cmd::NewFolder, m.writable);
         mi(ui, acts, side, "New file…", "Ctrl+N", Cmd::NewFile, m.writable);
@@ -1040,8 +1074,9 @@ fn menu(ui: &mut Ui, side: usize, m: &MenuState, acts: &mut Vec<Act>) {
         mi(ui, acts, side, "Find duplicates…", "", Cmd::Duplicates, m.writable);
         mi(ui, acts, side, "Compare the two panes", "Shift+F2", Cmd::ComparePanes, !m.in_search);
         ui.separator();
+        if m.drives { mi(ui, acts, side, "Map network drive…", "", Cmd::MapDrive, true); }
         mi(ui, acts, side, "Show in File Explorer", "", Cmd::ShowInExplorer, m.writable);
-        mi(ui, acts, side, "Windows menu…", "", Cmd::NativeMenu, m.writable);
+        mi(ui, acts, side, "Windows menu…", "", Cmd::NativeMenu, m.writable || m.drives);
         mi(ui, acts, side, "Properties", "Alt+Enter", Cmd::Properties, m.writable);
     }
 }

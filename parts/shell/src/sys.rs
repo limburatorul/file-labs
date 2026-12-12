@@ -61,10 +61,54 @@ fn launched(h: HINSTANCE) -> bool {
     h.0 as isize > 32
 }
 
-/// As a double-click: the default program, or the folder in Explorer.
+/// As a double-click: the default program, or the folder in Explorer. A program starts in the file's own folder,
+/// as Explorer starts it (a tool that reads files beside itself finds them).
 pub fn open(path: &Path) -> bool {
     let p = wide(path);
-    launched(unsafe { ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) })
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).map(wide);
+    let dir = dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
+    launched(unsafe { ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR::null(), dir, SW_SHOWNORMAL) })
+}
+
+fn handler_list(path: &Path) -> Vec<IAssocHandler> {
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    if ext.is_empty() { return vec![]; }
+    let w = wide(Path::new(&ext));
+    let mut out = vec![];
+    unsafe {
+        let Ok(list) = SHAssocEnumHandlers(PCWSTR(w.as_ptr()), ASSOC_FILTER_RECOMMENDED) else { return out };
+        loop {
+            let mut one = [None];
+            let mut got = 0;
+            if list.Next(&mut one, Some(&mut got)).is_err() || got == 0 { break; }
+            if let Some(h) = one[0].take() { out.push(h); }
+        }
+    }
+    out
+}
+
+/// The programs Windows recommends for this file's type, by name, for "Open with" (the default first).
+pub fn open_with_names(path: &Path) -> Vec<String> {
+    handler_list(path).iter().filter_map(|h| unsafe { h.GetUIName().ok().map(|n| { let s = n.to_string().unwrap_or_default(); CoTaskMemFree(Some(n.0 as _)); s }) }).collect()
+}
+
+/// Opens the file with the `n`th program of `open_with_names`.
+pub fn open_with_program(path: &Path, n: usize) -> bool {
+    let Some(h) = handler_list(path).into_iter().nth(n) else { return false };
+    let w = wide(path);
+    unsafe {
+        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None) else { return false };
+        let Ok(data) = item.BindToHandler::<_, windows::Win32::System::Com::IDataObject>(None, &BHID_DataObject) else { return false };
+        h.Invoke(&data).is_ok()
+    }
+}
+
+/// Windows' own Map network drive and Disconnect network drive dialogs.
+pub fn map_network_drive(h: isize, disconnect: bool) {
+    use windows::Win32::NetworkManagement::WNet::{WNetConnectionDialog, WNetDisconnectDialog};
+    unsafe {
+        let _ = if disconnect { WNetDisconnectDialog(Some(crate::hwnd(h)), 1) } else { WNetConnectionDialog(crate::hwnd(h), 1) };
+    }
 }
 
 /// Windows' "Open with" chooser.

@@ -327,6 +327,10 @@ impl App {
             Act::RenameTo(side, idx, name) => self.rename_to(side, idx, &name),
             // Windows' drag runs its own loop on the real mouse: never from the self-test's made-up clicks
             Act::DragOut(side) => if self.test.as_ref().map_or(true, |t| t.real) { self.drag_out(side) },
+            Act::OpenWithProgram(side, n) => if let Some(&i) = self.panes[side].selected().first() {
+                let path = self.panes[side].path_at(i);
+                if !shell::open_with_program(std::path::Path::new(&path), n) { self.say(format!("Can't open {}", entry::name_of(&path))); }
+            },
             Act::Recent(side, what) => { let (copy, dest) = (what.starts_with('c'), what[1..].to_string()); self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, dest); }
             Act::Window(w) => match w {
                 Win::Drag => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
