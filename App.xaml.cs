@@ -312,8 +312,18 @@ public partial class App : Application
             Check(order == "(old),_drafts,A,b,file2,file10", "Explorer name order, got " + order);
             // a pane's rows the same way: they compare sort keys made once per name (ExplorerOrder.Key)
             var keyed = new[] { "b", "file10", "_drafts", "file2", "A", "(old)" }.Select(n => new Entry { Name = n, Path = n }).ToList();
-            keyed.Sort((x, y) => new EntrySort("Name", false).Compare(x, y));
+            new EntrySort("Name", false).Sort(keyed);
             Check(string.Join(",", keyed.Select(r => r.Name)) == order, "rows by sort key in the same order, got " + string.Join(",", keyed.Select(r => r.Name)));
+            // by size, biggest first: the folder stays on top, and files of one size come by name, whatever order they were in
+            // (each row is read once before the sort, so it can run off the UI thread while sizes still arrive)
+            string BySize(params string[] names)
+            {
+                var rows = names.Select(n => new Entry { Name = n, Path = n, IsDir = n == "dir", Size = n is "big" ? 9 : 5 }).ToList();
+                new EntrySort("Size", true).Sort(rows);
+                return string.Join(",", rows.Select(r => r.Name));
+            }
+            Check(BySize("b", "big", "a", "dir", "c") == "dir,big,c,b,a" && BySize("c", "a", "dir", "b", "big") == "dir,big,c,b,a", "equal sizes by name, got " + BySize("b", "big", "a", "dir", "c"));
+            Check(new EntrySort("Size", true) == new EntrySort("Size", true) && new EntrySort("Size", true) != new EntrySort("Size", false), "the same order is recognised");
 
             // copy with verification on
             Settings.Verify = true;
@@ -368,7 +378,7 @@ public partial class App : Application
                 Settings.ShortcutsWithFolders = shortcutsWithFolders;
                 var rows = new List<Entry> { new() { Name = "record.lnk", Path = lnk }, new() { Name = "a.txt", Path = info }, new() { Name = "dst.lnk", Path = folderLnk },
                                              new() { Name = "zz", Path = dst, IsDir = true }, new() { Name = "..", Path = root, IsDir = true } };
-                rows.Sort((x, y) => new EntrySort("Name", false).Compare(x, y));
+                new EntrySort("Name", false).Sort(rows);
                 return string.Join(",", rows.Select(r => r.Name));
             }
             Check(Sorted(false) == "..,zz,a.txt,dst.lnk,record.lnk" && Sorted(true) == "..,dst.lnk,zz,a.txt,record.lnk", "shortcuts to folders sorted with the folders, or not");

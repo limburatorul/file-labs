@@ -195,26 +195,40 @@ public sealed class ExplorerOrder : IComparer<string>
 
 // Folders first, ".." always on top, then by the chosen column. With Settings → Files → "Sort shortcuts to folders
 // with the folders", a shortcut that opens a folder counts as one (its target is read once per row, then kept).
-class EntrySort(string key, bool desc) : IComparer
+// A record: two of them are equal when they give the same order (column, direction, the shortcuts setting).
+record EntrySort(string By, bool Desc) : IComparer, IComparer<EntrySort.Key>
 {
     readonly bool shortcuts = Settings.ShortcutsWithFolders;
-    bool Folder(Entry e) => e.IsDir || shortcuts && e.FolderTarget != null;
-    static int ByName(Entry x, Entry y) => x.NameKey.AsSpan().SequenceCompareTo(y.NameKey);
 
-    public int Compare(object a, object b)
+    /// What a row is ordered by, read once. A folder is sorted off the UI thread, where a row can't be read at every
+    /// comparison: a size or a version arriving halfway changes an answer already given, and Array.Sort throws on that.
+    public readonly record struct Key(int Rank, long Number, string Text, byte[] Name);
+
+    Key Of(Entry e) => new(
+        e.IsUp ? 0 : e.IsDir || shortcuts && e.FolderTarget != null ? 1 : 2,
+        By == "Size" ? e.Size : By == "Modified" ? e.Modified.Ticks : 0,
+        By == "Type" ? e.Ext : By == "Version" ? e.Version : null,
+        e.NameKey);
+
+    public int Compare(Key x, Key y)
     {
-        var x = (Entry)a; var y = (Entry)b;
-        if (x.IsUp != y.IsUp) return x.IsUp ? -1 : 1;
-        if (Folder(x) != Folder(y)) return Folder(x) ? -1 : 1;
-        int r = key switch
-        {
-            "Size" => x.Size.CompareTo(y.Size),
-            "Type" => ExplorerOrder.Instance.Compare(x.Ext, y.Ext) is var t && t != 0 ? t : ByName(x, y),
-            "Modified" => x.Modified.CompareTo(y.Modified),
-            "Version" => ExplorerOrder.Instance.Compare(x.Version, y.Version) is var v && v != 0 ? v : ByName(x, y),
-            _ => ByName(x, y),
-        };
-        return desc ? -r : r;
+        if (x.Rank != y.Rank) return x.Rank - y.Rank;
+        int r = x.Number.CompareTo(y.Number);
+        if (r == 0 && x.Text != null) r = ExplorerOrder.Instance.Compare(x.Text, y.Text);
+        // the name settles every tie, equal sizes and dates too: a sort starts from the order the rows are in, and
+        // without this the files of one size changed places at every click on the column
+        if (r == 0) r = x.Name.AsSpan().SequenceCompareTo(y.Name);
+        return Desc ? -r : r;
+    }
+
+    public int Compare(object a, object b) => Compare(Of((Entry)a), Of((Entry)b));
+
+    /// Puts the rows in this order, in place. On any thread, for a list nothing else is reading.
+    public void Sort(List<Entry> rows)
+    {
+        var keys = new Key[rows.Count];
+        for (int i = 0; i < keys.Length; i++) keys[i] = Of(rows[i]);
+        keys.AsSpan().Sort(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(rows), this);
     }
 }
 
@@ -610,6 +624,7 @@ public partial class PaneView : UserControl
     IList<Entry> items = new List<Entry>(); // an ObservableCollection while search results stream in
     ListCollectionView view;
     string sortKey = "Name"; bool sortDesc;
+    EntrySort order; // the order `items` is in, which the view shows as it is; null while the view sorts for itself (search results)
     CancellationTokenSource sizing;
     FileSystemWatcher watcher;
     readonly DispatcherTimer debounce = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -863,7 +878,8 @@ public partial class PaneView : UserControl
         // A refresh of the folder on screen: its rows are the cached ones, and showing them again would
         // rebuild the list, drop the selection and jump the scroll — every 400 ms in a busy folder.
         bool onScreen = cached != null && cached.Items == items;
-        if (cached != null && !onScreen) { ShowItems(cached.Items, select, animate: false); StartPasses(); }
+        if (cached != null && !onScreen) { ShowItems(cached.Items, select, animate: false, sorted: cached.Order); cached.Order = order; StartPasses(); }
+        var sort = new EntrySort(sortKey, sortDesc);
 
         // Reading the folder and asking the drive for free space both block — on a network share for
         // the best part of a second — so they happen off the UI thread and the list is handed over
@@ -889,12 +905,14 @@ public partial class PaneView : UserControl
             // when a file inside is rewritten — a growing download or log kept its old size forever.
             long stamp = Stamp(di.FullName);
             var list = ReadFolder(di, ShowHidden, out var error);
-            // The names' sort keys, made here so the sort that shows the rows only compares bytes on the UI thread. Not
-            // for a refresh with as many rows as before: those are almost always the same files, patched and dropped
-            // (55 ms and 6 MB of keys thrown away at each refresh of 100,000 files).
-            if (cached == null || cached.Items.Count != list.Count) foreach (var e in list) _ = e.NameKey;
+            // In the folder's order here, with the names' sort keys, so the UI thread is handed rows it only has to show
+            // (100,000 names: 200 ms of it, then 85-130 ms once the keys were made here). Not for a refresh with as many
+            // rows as before: those are almost always the same files, patched and dropped (55 ms and 6 MB of keys thrown
+            // away at each refresh of 100,000 files).
+            bool sorted = cached == null || cached.Items.Count != list.Count;
+            if (sorted) sort.Sort(list);
 
-            Dispatcher.BeginInvoke(() =>
+            void Land()
             {
                 if (v != navVersion) return; // the user has already moved on
                 if (error != null)
@@ -906,9 +924,16 @@ public partial class PaneView : UserControl
                 // Same files as the rows on screen: only sizes and dates are brought up to date, so the
                 // scroll position, the selection and the icons stay. Otherwise the list is replaced.
                 bool shown = cached != null && cached.Items == items;
-                if (shown && Patch(list))
+                if (!sorted && !(shown && Patch(list)))
                 {
-                    Remember(di.FullName, cached.Items, stamp);
+                    // as many rows, but not the same files (a rename): they need their order after all, and get it off this thread too
+                    sorted = true;
+                    Task.Run(() => sort.Sort(list)).ContinueWith(_ => Dispatcher.BeginInvoke(Land));
+                    return;
+                }
+                if (!sorted)
+                {
+                    Remember(di.FullName, cached.Items, stamp, order);
                     if (select != null && items.FirstOrDefault(e => e.Name.Equals(select, StringComparison.OrdinalIgnoreCase)) is { } row)
                     {
                         List.SelectedItem = row;
@@ -919,8 +944,8 @@ public partial class PaneView : UserControl
                 }
                 else
                 {
-                    Remember(di.FullName, list, stamp);
-                    ShowItems(list, select, animate: cached == null, keep: shown, stats: false); // both follow below, with the folder listed
+                    ShowItems(list, select, animate: cached == null, keep: shown, stats: false, sorted: sort); // footer and stats follow below, with the folder listed
+                    Remember(di.FullName, list, stamp, order);
                     StartPasses();
                 }
                 if (pendingSelect != null) ApplyPendingSelect();
@@ -934,8 +959,9 @@ public partial class PaneView : UserControl
                 UpdateFooter();
                 StatsChanged?.Invoke();
                 StartPrefetch();
-                // at startup: after the window's first frame
-            }, WindowShown ? DispatcherPriority.Normal : DispatcherPriority.Background);
+            }
+            // at startup: after the window's first frame
+            Dispatcher.BeginInvoke(Land, WindowShown ? DispatcherPriority.Normal : DispatcherPriority.Background);
         });
     }
 
@@ -961,7 +987,7 @@ public partial class PaneView : UserControl
     }
 
     // ---- the folder cache: what makes tab switching and re-opening a folder instant ----
-    sealed class Listing { public List<Entry> Items; public long Stamp; public long UsedAt; }
+    sealed class Listing { public List<Entry> Items; public EntrySort Order; public long Stamp; public long UsedAt; } // Order: the one Items is in
 
     // Per pane, so a rename in one pane can't dim rows in the other. 200 folders is a few MB.
     readonly Dictionary<string, Listing> listCache = new(StringComparer.OrdinalIgnoreCase);
@@ -983,11 +1009,11 @@ public partial class PaneView : UserControl
         }
     }
 
-    void Remember(string path, List<Entry> list, long stamp)
+    void Remember(string path, List<Entry> list, long stamp, EntrySort order)
     {
         lock (listCache)
         {
-            listCache[path] = new Listing { Items = list, Stamp = stamp, UsedAt = DateTime.UtcNow.Ticks };
+            listCache[path] = new Listing { Items = list, Order = order, Stamp = stamp, UsedAt = DateTime.UtcNow.Ticks };
             while (listCache.Count > MaxFolders || listCache.Values.Sum(l => l.Items.Count) > MaxEntries)
             {
                 var oldest = listCache.OrderBy(kv => kv.Value.UsedAt).First().Key;
@@ -1033,21 +1059,25 @@ public partial class PaneView : UserControl
         var todo = (extra ?? Enumerable.Empty<string>()).Where(p => !IsRemote(p))
             .Concat(tabs.Where(t => t != "" && t != ThisPC && !t.Equals(Dir, StringComparison.OrdinalIgnoreCase)))
             .Concat(here ? items.Where(e => e.IsDir && !e.IsUp).Select(e => e.Path).Take(40) : Enumerable.Empty<string>())
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            .Distinct(StringComparer.OrdinalIgnoreCase).Select(p => (Path: p, Sort: SortOf(p))).ToList(); // each folder's own order, read here: the settings belong to the UI thread
         bool hidden = ShowHidden;
         Task.Run(() =>
         {
-            foreach (var path in todo)
+            foreach (var (path, sort) in todo)
             {
                 if (cts.IsCancellationRequested) return;
                 long stamp = Stamp(path);
                 if (stamp == 0 || Cached(path) is { } hit && hit.Stamp == stamp) continue; // already fresh
                 var list = ReadFolder(new DirectoryInfo(path), hidden, out var error);
-                foreach (var e in list) _ = e.NameKey; // ready for the sort when the folder is opened from the cache
-                if (error == null && !cts.IsCancellationRequested) Dispatcher.BeginInvoke(() => Remember(path, list, stamp));
+                if (error != null || cts.IsCancellationRequested) continue;
+                sort.Sort(list); // in its order already when the folder is opened from the cache
+                Dispatcher.BeginInvoke(() => Remember(path, list, stamp, sort));
             }
         }, cts.Token);
     }
+
+    /// The order a folder was last sorted in; the rest are by name.
+    static EntrySort SortOf(string path) => Settings.FolderSorts.TryGetValue(path, out var s) ? new(s.Key, s.Desc) : new("Name", false);
 
     /// The sidebar's folders are one click away too; MainWindow hands them over once at startup.
     public void PrefetchPaths(IEnumerable<string> paths) => StartPrefetch(paths);
@@ -1063,8 +1093,8 @@ public partial class PaneView : UserControl
         ArchiveRoot = null; // NavigateArchive sets it again right after
         Visited?.Invoke(path);
         // each folder keeps the order it was last sorted in; the rest are by name. Set before its rows are shown.
-        var (key, desc) = Settings.FolderSorts.TryGetValue(path, out var sort) ? sort : ("Name", false);
-        if (key != sortKey || desc != sortDesc) ShowSort(key, desc);
+        var sort = SortOf(path);
+        if (sort.By != sortKey || sort.Desc != sortDesc) ShowSort(sort.By, sort.Desc);
         // and the view it was last seen in (a photo folder's big icons stay there); the rest open in Details
         if (IsLoaded && FolderView(path) is var fv && fv != Mode) SetView(fv);
         if (searchQuery != null) { searchQuery = null; searchMore = null; FilterBox.Text = ""; } // the query would hide most of the new folder
@@ -1080,7 +1110,8 @@ public partial class PaneView : UserControl
     /// `keep`: the same folder, read again — the selection (by name) and the scroll position survive,
     /// unless `select` names a row to show instead (a rename, a new folder).
     /// `stats: false`: the caller updates the footer and raises StatsChanged itself, once, when the rest is in place.
-    void ShowItems(IList<Entry> list, string select, bool animate = true, bool keep = false, bool stats = true)
+    /// `sorted`: the order `list` is already in, put there where the folder was read; any other list is sorted here.
+    void ShowItems(IList<Entry> list, string select, bool animate = true, bool keep = false, bool stats = true, EntrySort sorted = null)
     {
         bool focused = List.IsKeyboardFocusWithin;
         var scroller = keep ? FindScroller(List) : null;
@@ -1090,7 +1121,13 @@ public partial class PaneView : UserControl
         int firstSelected = keep && view != null && List.SelectedItems.Count > 0 ? List.SelectedItems.Cast<object>().Min(view.IndexOf) : -1;
         var left = items;
         items = list;
-        view = new ListCollectionView((IList)items) { CustomSort = new EntrySort(sortKey, sortDesc) };
+        var want = new EntrySort(sortKey, sortDesc);
+        // The view shows a folder's rows as they are: sorting them was the longest thing the UI thread did for a big
+        // folder, so they come in order (Navigate, StartPrefetch). Sorted here: the short lists (drives, shares, an
+        // archive) and a folder cached in another order. Search results arrive a few at a time; the view places each.
+        if (list is List<Entry> rows) { if (sorted != want) want.Sort(rows); view = new ListCollectionView(rows); }
+        else view = new ListCollectionView((IList)items) { CustomSort = want };
+        order = view.CustomSort == null ? want : null;
         ApplyGrouping();
         ApplyFilter();
         List.ItemsSource = view;
@@ -2570,14 +2607,32 @@ public partial class PaneView : UserControl
             else Settings.FolderSorts[Dir] = (key, desc);
         }
         ShowSort(key, desc);
-        if (view != null) view.CustomSort = new EntrySort(key, desc);
+        var sort = new EntrySort(key, desc);
         // the selected file stays in sight and keeps the keyboard, wherever the new order put it
-        if (List.SelectedItem is { } sel)
-            Dispatcher.BeginInvoke(() =>
+        void Follow()
+        {
+            if (List.SelectedItem is { } sel)
+                Dispatcher.BeginInvoke(() =>
+                {
+                    List.ScrollIntoView(sel);
+                    if (List.IsKeyboardFocusWithin) FocusSelectedRow();
+                }, DispatcherPriority.Loaded);
+        }
+        if (view?.CustomSort != null) { view.CustomSort = sort; Follow(); } // search results
+        else if (view != null && items is List<Entry> rows)
+        {
+            // A folder: sorted off the UI thread, on a copy (the view is reading the list), then put back in one go.
+            var copy = new List<Entry>(rows);
+            Task.Run(() => sort.Sort(copy)).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
             {
-                List.ScrollIntoView(sel);
-                if (List.IsKeyboardFocusWithin) FocusSelectedRow();
-            }, DispatcherPriority.Loaded);
+                if (items != rows || sort != new EntrySort(sortKey, sortDesc)) return; // another folder by now, or another order
+                for (int i = 0; i < copy.Count; i++) rows[i] = copy[i];
+                order = sort;
+                if (Cached(Dir) is { } hit && hit.Items == rows) hit.Order = sort;
+                view.Refresh(); // the selection survives it, as it did the view's own sort
+                Follow();
+            }));
+        }
     }
 
     void ShowSort(string key, bool desc)
