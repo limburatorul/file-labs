@@ -162,7 +162,13 @@ impl Dialogs {
 }
 
 fn dim(text: impl Into<String>, th: &theme::Theme) -> RichText { RichText::new(text).color(th.dim).font(theme::ui_font(11.5)) }
-fn eta(secs: f64) -> String { if secs < 90.0 { format!("{secs:.0} s left") } else if secs < 5400.0 { format!("{:.0} min left", secs / 60.0) } else { format!("{:.1} h left", secs / 3600.0) } }
+/// Time to go, as File Labs says it: "under a minute left", "8 min left", "1 h 8 min left".
+fn eta(secs: f64) -> String {
+    if !(secs >= 60.0) { return "under a minute left".into(); }
+    if secs > 360000.0 { return "more than 100 h left".into(); } // a transfer that has all but stopped
+    let m = (secs / 60.0).ceil() as u64;
+    if m < 60 { format!("{m} min left") } else if m % 60 == 0 { format!("{} h left", m / 60) } else { format!("{} h {} min left", m / 60, m % 60) }
+}
 
 // ---- File Labs' windows are Windows windows of their own, each over the main one, not panels inside it ----
 
@@ -780,8 +786,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 8 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                    for (job, &at) in jobs.iter().zip(&undo_of).rev() {
-                        card(ui, &th, |ui| if job_ui(ui, job, &th, false, at.is_some()) { undo_job = at; });
+                    // in sections, as File Labs groups them: what needs you, what runs, what waits, what is done
+                    let state = |j: &ferry::Job| { let p = j.snapshot().phase; if p == ferry::Phase::Conflicts { 0 } else if j.finished() { 3 } else if p == ferry::Phase::Queued { 2 } else { 1 } };
+                    for (k, title) in ["Needs you", "Running", "Waiting", "Done"].into_iter().enumerate() {
+                        let these: Vec<(&ferry::Job, Option<usize>)> = jobs.iter().zip(undo_of.iter().copied()).rev().filter(|(j, _)| state(j) == k).collect();
+                        if these.is_empty() { continue; }
+                        ui.label(RichText::new(title).font(theme::semibold(11.5)).color(muted(&th)));
+                        for (job, at) in these { card(ui, &th, |ui| if job_card(ui, job, &th, false, at.is_some(), Some(&app.engine)) { undo_job = at; }); }
                     }
                     if jobs.iter().any(|j| j.finished()) && tab_with(ui, &th, None, "Clear finished", false, egui::vec2(9.0, 3.0)).clicked() { app.engine.remove_finished(); }
                 });
@@ -1194,19 +1205,31 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 /// A copy or move: its title, where it goes, progress, its questions and buttons. In the Transfers window, and on its
 /// card under the panes (`card`: no speed chart, fewer lines).
 /// A transfer's card; true when its Undo button was clicked (`undo`: there is still something of it to undo).
-pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool, undo: bool) -> bool {
+/// `dismiss`: a finished card can be taken off the list (the Transfers window).
+pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool, undo: bool) -> bool { job_card(ui, job, th, card, undo, None) }
+
+pub fn job_card(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool, undo: bool, dismiss: Option<&ferry::Engine>) -> bool {
     let mut undone = false;
     let s = job.snapshot();
     ui.horizontal(|ui| {
         ui.label(RichText::new(&s.title).font(theme::semibold(12.5)));
-        ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate());
+        ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate()).on_hover_text(s.dest.display().to_string());
+        if let Some(engine) = dismiss.filter(|_| job.finished()) {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| if ui.small_button("\u{2715}").on_hover_text("Dismiss").clicked() { engine.dismiss(job.id()); });
+        }
     });
     let asking = s.phase == ferry::Phase::Conflicts;
     if !job.finished() && !(card && asking) {
         let part = if s.total_bytes > 0 { s.done_bytes as f32 / s.total_bytes as f32 } else if s.total_files > 0 { s.done_files as f32 / s.total_files as f32 } else { 0.0 };
         ui.add(egui::ProgressBar::new(part).show_percentage().desired_height(if card { 10.0 } else { 18.0 }));
-        ui.label(dim(format!("{} of {}  ·  {} of {} files  ·  {}/s{}{}", fmt_size(s.done_bytes as i64), fmt_size(s.total_bytes as i64), s.done_files, s.total_files, fmt_size(s.speed as i64),
-            s.eta_secs.map(|e| format!("  ·  {}", eta(e))).unwrap_or_default(), if s.paused { "  ·  paused" } else { "" }), th));
+        // how much on the left; how far, how fast and how long on the right
+        if !matches!(s.phase, ferry::Phase::Queued | ferry::Phase::Scanning) {
+            let files = |n: u64| format!("{} file{}", crate::pane_ui::group(n as usize), if n == 1 { "" } else { "s" });
+            let amount = format!("{} of {} · {} of {}", fmt_size(s.done_bytes as i64), fmt_size(s.total_bytes as i64), crate::pane_ui::group(s.done_files as usize), files(s.total_files));
+            let pct = format!("{:.0}%", part * 100.0);
+            let pace = if s.paused || s.speed <= 0.0 { pct } else { format!("{pct} · {}/s{}", fmt_size(s.speed as i64), s.eta_secs.map(|e| format!(" · {}", eta(e))).unwrap_or_default()) };
+            ui.horizontal(|ui| { ui.label(dim(amount, th)); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(dim(pace, th))); });
+        }
         if !s.current.is_empty() && !card { ui.label(dim(s.current.clone(), th)); }
         // the speed of the last minute and a half
         if s.samples.len() > 2 && !card {
@@ -1231,7 +1254,11 @@ pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool
             if ui.button("Cancel").clicked() { job.cancel(); }
         });
     }
-    for e in s.errors.iter().take(if card { 3 } else { 6 }) { ui.colored_label(theme::hex("#F87171"), e); }
+    // the first error and how many more; all of them (50 at most) on hover
+    if let Some(first) = s.errors.first() {
+        let more = if s.errors.len() > 1 { format!(" (and {} more)", s.errors.len() - 1) } else { String::new() };
+        ui.add(egui::Label::new(RichText::new(format!("{first}{more}")).color(theme::hex("#F87171")).size(11.0)).truncate()).on_hover_text(s.errors.iter().take(50).cloned().collect::<Vec<_>>().join("\n"));
+    }
     if !card { for n in job.notes().iter().take(3) { ui.label(dim(n.clone(), th)); } }
     if undo && job.finished() { undone = ui.small_button("Undo").on_hover_text("Takes this transfer back").clicked(); }
     undone

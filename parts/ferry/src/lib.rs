@@ -313,6 +313,8 @@ impl Engine {
 
     pub fn jobs(&self) -> Vec<Job> { self.shared.jobs.lock().unwrap().clone() }
     pub fn remove_finished(&self) { self.shared.jobs.lock().unwrap().retain(|j| !j.finished()) }
+    /// One finished job off the list (its card's Dismiss).
+    pub fn dismiss(&self, id: u64) { self.shared.jobs.lock().unwrap().retain(|j| j.id() != id || !j.finished()) }
 }
 
 // ---------------------------------------------------------------- run
