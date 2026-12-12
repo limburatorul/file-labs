@@ -255,6 +255,7 @@ impl App {
                 Msg::Host(e) => self.host_event(e, ctx),
                 Msg::DupFolder(add, path) => dialogs::dup_folder(self, add, path),
                 Msg::BinStatus(text) => self.d.bin_status(text),
+                Msg::DeleteForever(paths) => self.confirmed(crate::dialogs::Confirmed::Delete(paths)),
                 Msg::Picked(path) => { self.s.bg_image = path; self.s.dirty = true; }
             }
         }
@@ -297,7 +298,7 @@ impl App {
                 Win::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Win::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             },
-            Act::ShowHistory => self.d.history = !self.d.history,
+            Act::ShowHistory(at) => { self.d.history = !self.d.history; self.d.history_at = at.right_bottom(); }
         }
     }
 

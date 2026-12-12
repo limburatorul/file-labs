@@ -75,6 +75,7 @@ struct Doc {
     enc: Enc, enc_saved: Enc, legacy: bool, crlf: bool, crlf_saved: bool, spaces: bool, tab: usize, lang: usize,
     stamp: Option<SystemTime>, disk: Option<bool>, // Some(true) deleted, Some(false) changed by another program
     diff: Option<(String, String)>, // a comparison: the other file's path and text; read-only
+    rows: Vec<(Option<usize>, Option<usize>)>, // the comparison's lines, lined up
     hl: Option<(String, usize, f32, LayoutJob)>, line: usize, col: usize, chosen: usize,
 }
 impl Doc {
@@ -87,7 +88,8 @@ enum Asking { Tab(usize), Window }
 
 pub struct Editor {
     docs: Vec<Doc>, on: usize, note: String,
-    font: f32, wrap: bool, spaces: bool, tab: usize, // the settings under the gear
+    font: f32, wrap: bool, spaces: bool, tab: usize, minimap: bool, whitespace: bool, // the settings under the gear
+    preview: bool, scroll_to: Option<f32>, // the Markdown preview beside the text; where the minimap sends the view
     gear: bool, menu: Option<u8>, asking: Option<Asking>, checked: f64,
     answer: Option<usize>, // the self-test's answer to the question
 }
@@ -103,8 +105,7 @@ fn decode(b: &[u8]) -> Result<(String, Enc), String> {
     if b.contains(&0) { return Err("Not a text file".into()); }
     match String::from_utf8(b.to_vec()) {
         Ok(t) => Ok((t, Enc::Utf8)),
-        // ponytail: legacy bytes shown as Latin-1, so every byte comes back as it was; Windows' code page for the shapes if it matters
-        Err(_) => Ok((b.iter().map(|&c| c as char).collect(), Enc::Legacy)),
+        Err(_) => Ok((ansi_decode(b), Enc::Legacy)),
     }
 }
 fn encode(t: &str, e: Enc) -> Vec<u8> {
@@ -113,15 +114,41 @@ fn encode(t: &str, e: Enc) -> Vec<u8> {
         Enc::Utf8Bom => [b"\xEF\xBB\xBF".as_slice(), t.as_bytes()].concat(),
         Enc::Utf16Le => [0xFF, 0xFE].into_iter().chain(t.encode_utf16().flat_map(|u| u.to_le_bytes())).collect(),
         Enc::Utf16Be => [0xFE, 0xFF].into_iter().chain(t.encode_utf16().flat_map(|u| u.to_be_bytes())).collect(),
-        Enc::Legacy => t.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect(),
+        Enc::Legacy => ansi_encode(t),
+    }
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn MultiByteToWideChar(cp: u32, flags: u32, s: *const u8, n: i32, w: *mut u16, wn: i32) -> i32;
+    fn WideCharToMultiByte(cp: u32, flags: u32, w: *const u16, wn: i32, s: *mut u8, n: i32, def: *const u8, used: *mut i32) -> i32;
+}
+/// Bytes in Windows' own code page (ANSI: 1252 in the west, 1250 here), read as Windows reads them.
+fn ansi_decode(b: &[u8]) -> String {
+    if b.is_empty() { return String::new(); }
+    unsafe {
+        let n = MultiByteToWideChar(0, 0, b.as_ptr(), b.len() as i32, std::ptr::null_mut(), 0);
+        let mut w = vec![0u16; n.max(0) as usize];
+        MultiByteToWideChar(0, 0, b.as_ptr(), b.len() as i32, w.as_mut_ptr(), n);
+        String::from_utf16_lossy(&w)
+    }
+}
+/// Text back into those bytes: what came in unchanged goes out as the same bytes.
+fn ansi_encode(t: &str) -> Vec<u8> {
+    let w: Vec<u16> = t.encode_utf16().collect();
+    if w.is_empty() { return Vec::new(); }
+    unsafe {
+        let n = WideCharToMultiByte(0, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut());
+        let mut b = vec![0u8; n.max(0) as usize];
+        WideCharToMultiByte(0, 0, w.as_ptr(), w.len() as i32, b.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut());
+        b
     }
 }
 fn stamp(path: &str) -> Option<SystemTime> { std::fs::metadata(path).and_then(|m| m.modified()).ok() }
 
 fn read(path: &str) -> Result<Doc, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    // ponytail: egui lays the whole text out every change; 4 MB keeps typing smooth, WPF's Monaco goes to 20
-    if meta.len() > 4 << 20 { return Err(format!("{} is bigger than 4 MB: open it in another editor", name_of(path))); }
+    // past this it's a log, not something to edit (Monaco copes, as File Labs says)
+    if meta.len() > 20 << 20 { return Err(format!("{} is bigger than 20 MB: open it in another editor", name_of(path))); }
     let (raw, enc) = decode(&std::fs::read(path).map_err(|e| e.to_string())?)?;
     let crlf = raw.contains("\r\n");
     let text = if crlf { raw.replace("\r\n", "\n") } else { raw };
@@ -129,24 +156,27 @@ fn read(path: &str) -> Result<Doc, String> {
     let tabs = text.lines().any(|l| l.starts_with('\t'));
     let two = text.lines().filter_map(|l| { let n = l.len() - l.trim_start_matches(' ').len(); (n > 0 && !l.trim().is_empty()).then_some(n) }).min() == Some(2);
     Ok(Doc { path: path.into(), saved: text.clone(), text, enc, enc_saved: enc, legacy: enc == Enc::Legacy, crlf, crlf_saved: crlf, spaces: !tabs, tab: if two { 2 } else { 4 },
-             lang: lang_of(&name_of(path)), stamp: stamp(path), disk: None, diff: None, hl: None, line: 1, col: 1, chosen: 0 })
+             lang: lang_of(&name_of(path)), stamp: stamp(path), disk: None, diff: None, rows: Vec::new(), hl: None, line: 1, col: 1, chosen: 0 })
 }
 
 impl Editor {
     /// The editor as it was left: its settings and the files it had open, `except` the one being opened now.
     pub fn new(except: &str) -> Editor {
-        let mut e = Editor { docs: Vec::new(), on: 0, note: String::new(), font: 13.0, wrap: false, spaces: true, tab: 4, gear: false, menu: None, asking: None, checked: 0.0, answer: None };
+        let mut e = Editor { docs: Vec::new(), on: 0, note: String::new(), font: 13.0, wrap: false, spaces: true, tab: 4, minimap: true, whitespace: false, preview: false, scroll_to: None, gear: false, menu: None, asking: None, checked: 0.0, answer: None };
         let saved = std::fs::read_to_string(state_file()).unwrap_or_default();
         let mut lines = saved.lines();
         if let Some(s) = lines.next() {
             let v: Vec<&str> = s.split(' ').collect();
-            if let [f, w, sp, t] = v[..] { e.font = f.parse().unwrap_or(13.0); e.wrap = w == "1"; e.spaces = sp == "1"; e.tab = t.parse().unwrap_or(4); }
+            if let [f, w, sp, t, rest @ ..] = &v[..] {
+                e.font = f.parse().unwrap_or(13.0); e.wrap = *w == "1"; e.spaces = *sp == "1"; e.tab = t.parse().unwrap_or(4);
+                if let [m, ws] = rest { e.minimap = *m == "1"; e.whitespace = *ws == "1"; }
+            }
         }
         for p in lines.filter(|p| !p.eq_ignore_ascii_case(except) && Path::new(p).is_file()) { if let Ok(d) = read(p) { e.docs.push(d); } }
         e
     }
     pub fn remember(&self) {
-        let mut s = format!("{} {} {} {}\n", self.font, self.wrap as u8, self.spaces as u8, self.tab);
+        let mut s = format!("{} {} {} {} {} {}\n", self.font, self.wrap as u8, self.spaces as u8, self.tab, self.minimap as u8, self.whitespace as u8);
         for d in self.docs.iter().filter(|d| d.diff.is_none()) { s += &d.path; s.push('\n'); }
         let _ = std::fs::create_dir_all(crate::settings::data_dir());
         let _ = std::fs::write(state_file(), s);
@@ -159,7 +189,12 @@ impl Editor {
     /// Two files side by side, the lines that differ marked, in a read-only tab.
     pub fn compare(&mut self, left: &str, right: &str) {
         match (read(left), read(right)) {
-            (Ok(mut a), Ok(b)) => { a.diff = Some((right.into(), b.text)); self.docs.push(a); self.on = self.docs.len() - 1; }
+            (Ok(mut a), Ok(b)) => {
+                a.rows = align(&a.text.lines().collect::<Vec<_>>(), &b.text.lines().collect::<Vec<_>>());
+                a.diff = Some((right.into(), b.text));
+                self.docs.push(a);
+                self.on = self.docs.len() - 1;
+            }
             (Err(e), _) | (_, Err(e)) => self.note = e,
         }
     }
@@ -173,6 +208,8 @@ impl Editor {
             "answer" => self.answer = arg.parse().ok(),
             "gear" => self.gear = true,
             "menu" => self.menu = arg.parse().ok(),
+            "preview" => self.preview = true,
+            "ws" => self.whitespace = true,
             _ => {}
         }
     }
@@ -219,7 +256,13 @@ pub(super) fn draw(e: &mut Editor, ctx: &egui::Context, wins: &mut HashMap<&'sta
         let on = e.on;
         ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| {
             ui.set_clip_rect(main);
-            if e.docs[on].diff.is_some() { compare(&e.docs[on], ui, e.font); } else { code(e, on, ui, th); }
+            if e.docs[on].diff.is_some() { compare(&e.docs[on], ui, e.font); }
+            else if e.preview && LANGS[e.docs[on].lang].name == "Markdown" {
+                let half = egui::Rect::from_min_max(main.min, egui::pos2(main.center().x, main.bottom()));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(half), |ui| { ui.set_clip_rect(half); code(e, on, ui, th); });
+                let right = egui::Rect::from_min_max(egui::pos2(main.center().x, main.top()), main.max);
+                markdown(ui, &e.docs[on].text, right);
+            } else { code(e, on, ui, th); }
         });
         status_bar(e, ui, th, status);
         if e.gear { settings(e, ui, th, status); }
@@ -232,6 +275,7 @@ pub(super) fn draw(e: &mut Editor, ctx: &egui::Context, wins: &mut HashMap<&'sta
 
 /// Ctrl+S saves, Ctrl+W closes the tab, Ctrl+Tab and Ctrl+Shift+Tab step through them, Ctrl+wheel sizes the text.
 fn keys(e: &mut Editor, ui: &mut egui::Ui) {
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::V)) { e.preview = !e.preview; }
     let (save, close, next, prev, zoom) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::CTRL, egui::Key::S), i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
         i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab), i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab), i.zoom_delta()));
     if e.docs.is_empty() { return; }
@@ -310,7 +354,7 @@ fn disk_bar(e: &mut Editor, ui: &mut egui::Ui, th: &theme::Theme, r: egui::Rect)
 
 /// The code: line numbers in the gutter (the cursor's in the accent), coloured as VS Code's dark theme colours it.
 fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
-    let (font, wrap) = (FontId::monospace(e.font), e.wrap);
+    let (font, wrap, minimap, whitespace, scroll_to) = (FontId::monospace(e.font), e.wrap, e.minimap, e.whitespace, e.scroll_to.take());
     let d = &mut e.docs[on];
     let lines = d.text.matches('\n').count() + 1;
     let digit = ui.fonts(|f| f.glyph_width(&font, '0'));
@@ -339,8 +383,11 @@ fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
         job.wrap.max_width = w;
         ui.fonts(|f| f.layout_job(job))
     };
-    let area = ui.max_rect();
-    let out = egui::ScrollArea::both().id_salt(("editor-scroll", &d.path)).auto_shrink([false, false]).show(ui, |ui| {
+    let full = ui.max_rect();
+    let area = if minimap { egui::Rect::from_min_max(full.min, egui::pos2(full.right() - 100.0, full.bottom())) } else { full };
+    let mut scroll = egui::ScrollArea::both().id_salt(("editor-scroll", &d.path)).auto_shrink([false, false]);
+    if let Some(y) = scroll_to { scroll = scroll.vertical_scroll_offset(y); }
+    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| scroll.show(ui, |ui| {
         ui.horizontal_top(|ui| {
             let (g, _) = ui.allocate_exact_size(egui::vec2(gutter, 1.0), egui::Sense::hover());
             let rows = ((area.height() - 8.0) / ui.fonts(|f| f.row_height(&font))).floor().max(1.0) as usize;
@@ -349,9 +396,10 @@ fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
                 .layouter(&mut layouter).show(ui);
             (g, out)
         }).inner
-    }).inner;
+    })).inner;
     d.hl = hl;
-    let (g, out) = out;
+    let offset = shown.state.offset.y;
+    let (g, out) = shown.inner;
     if let Some(r) = out.cursor_range {
         let (a, b) = (r.primary.ccursor.index, r.secondary.ccursor.index);
         let before: String = d.text.chars().take(a).collect();
@@ -373,6 +421,136 @@ fn code(e: &mut Editor, on: usize, ui: &mut egui::Ui, th: &theme::Theme) {
         }
         starts = row.ends_with_newline;
     }
+    // the spaces as dots and the tabs as arrows, when asked for (Settings: Show whitespace)
+    if whitespace {
+        let p = ui.painter_at(area);
+        let ink = Color32::from_rgb(0x3b, 0x42, 0x4e);
+        for row in out.galley.rows.iter().filter(|r| { let y = out.galley_pos.y + r.rect.center().y; y > area.top() && y < area.bottom() }) {
+            let y = out.galley_pos.y + row.rect.center().y;
+            for gl in row.glyphs.iter().filter(|gl| gl.chr == ' ' || gl.chr == '\t') {
+                let x = out.galley_pos.x + gl.pos.x;
+                if gl.chr == ' ' { p.circle_filled(egui::pos2(x + gl.advance_width / 2.0, y), 1.2, ink); }
+                else { p.text(egui::pos2(x + 2.0, y), egui::Align2::LEFT_CENTER, "\u{2192}", FontId::monospace(font.size * 0.8), ink); }
+            }
+        }
+    }
+    // the minimap: every line a stroke as long as it is, the part on screen lit; a click or a drag goes there
+    if minimap {
+        let mm = egui::Rect::from_min_max(egui::pos2(area.right(), full.top()), full.max);
+        let p = ui.painter_at(mm);
+        let row_h = ui.fonts(|f| f.row_height(&font));
+        let text_lines: Vec<&str> = d.text.split('\n').collect();
+        let total = text_lines.len() as f32 * 2.0;
+        let seen = (area.height() / row_h).max(1.0);
+        let top_line = offset / row_h;
+        // longer than the strip: the strip slides with the view, as Monaco's does
+        let slide = if total > mm.height() { (top_line / (text_lines.len() as f32 - seen).max(1.0)).clamp(0.0, 1.0) * (total - mm.height()) } else { 0.0 };
+        let first = (slide / 2.0) as usize;
+        for (i, l) in text_lines.iter().enumerate().skip(first).take((mm.height() / 2.0) as usize + 1) {
+            let indent = l.len() - l.trim_start().len();
+            let len = l.trim_end().len();
+            if len <= indent { continue; }
+            let y = mm.top() + i as f32 * 2.0 - slide;
+            let x0 = mm.left() + 8.0 + indent.min(60) as f32;
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2((x0 + (len - indent) as f32).min(mm.right() - 6.0), y + 1.5)), 0.0, Color32::from_rgba_unmultiplied(0xe6, 0xe9, 0xef, 0x50));
+        }
+        let view = egui::Rect::from_min_size(egui::pos2(mm.left(), mm.top() + top_line * 2.0 - slide), egui::vec2(mm.width(), seen * 2.0));
+        let resp = ui.interact(mm, ui.id().with(("minimap", &d.path)), egui::Sense::click_and_drag());
+        // the part on screen shows while the mouse is over the map (Monaco's showSlider: mouseover)
+        if resp.hovered() || resp.dragged() { p.rect_filled(view, 0.0, Color32::from_white_alpha(if resp.dragged() { 30 } else { 18 })); }
+        p.vline(mm.left(), mm.y_range(), egui::Stroke::new(1.0_f32, line()));
+        if let Some(at) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+            let line_at = (at.y - mm.top() + slide) / 2.0 - seen / 2.0;
+            e.scroll_to = Some((line_at.max(0.0) * row_h).max(0.0));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// The Markdown preview, as File Labs' (marked, on a white page): headings, paragraphs, lists, quotes, code, bold and links.
+fn markdown(ui: &mut egui::Ui, text: &str, rect: egui::Rect) {
+    ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+    ui.painter().vline(rect.left(), rect.y_range(), egui::Stroke::new(1.0_f32, line()));
+    let ink = theme::hex("#1f2328");
+    let inline = |t: &str, size: f32, color: Color32| -> LayoutJob {
+        let mut job = LayoutJob::default();
+        let mut rest = t;
+        let add = |job: &mut LayoutJob, s: &str, font: FontId, c: Color32, bg: Color32| if !s.is_empty() { job.append(s, 0.0, TextFormat { font_id: font, color: c, background: bg, ..Default::default() }); };
+        while !rest.is_empty() {
+            let next = [rest.find("**"), rest.find('`'), rest.find('[')].into_iter().flatten().min().unwrap_or(rest.len());
+            add(&mut job, &rest[..next], theme::ui_font(size), color, Color32::TRANSPARENT);
+            rest = &rest[next..];
+            if let Some(r) = rest.strip_prefix("**") {
+                let end = r.find("**").unwrap_or(r.len());
+                add(&mut job, &r[..end], theme::semibold(size), color, Color32::TRANSPARENT);
+                rest = r.get(end + 2..).unwrap_or("");
+            } else if let Some(r) = rest.strip_prefix('`') {
+                let end = r.find('`').unwrap_or(r.len());
+                add(&mut job, &r[..end], FontId::monospace(size * 0.85), color, theme::hex("#eff1f3"));
+                rest = r.get(end + 1..).unwrap_or("");
+            } else if let Some(r) = rest.strip_prefix('[') {
+                match (r.find("]("), r.find(')')) {
+                    (Some(a), Some(b)) if a < b => { add(&mut job, &r[..a], theme::ui_font(size), theme::hex("#0969da"), Color32::TRANSPARENT); rest = &r[b + 1..]; }
+                    _ => { add(&mut job, "[", theme::ui_font(size), color, Color32::TRANSPARENT); rest = r; }
+                }
+            }
+        }
+        job
+    };
+    let inner = rect.shrink2(egui::vec2(24.0, 0.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.set_clip_rect(rect);
+        egui::ScrollArea::vertical().id_salt("md-preview").auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(inner.width().min(820.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(24.0);
+            let lines: Vec<&str> = text.lines().collect();
+            let mut i = 0;
+            while i < lines.len() {
+                let l = lines[i].trim_end();
+                let t = l.trim_start();
+                if t.starts_with("```") {
+                    let mut code = String::new();
+                    i += 1;
+                    while i < lines.len() && !lines[i].trim_start().starts_with("```") { code += lines[i]; code.push('\n'); i += 1; }
+                    egui::Frame::new().fill(theme::hex("#f3f4f6")).corner_radius(6.0).inner_margin(12).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(code.trim_end()).font(FontId::monospace(13.0)).color(ink));
+                    });
+                    ui.add_space(14.0);
+                } else if let Some(level) = t.split_once(' ').filter(|(h, _)| !h.is_empty() && h.len() <= 6 && h.chars().all(|c| c == '#')).map(|(h, _)| h.len()) {
+                    let size = [30.0, 22.5, 18.75, 15.0, 13.0, 12.75][level - 1];
+                    ui.add_space(if ui.min_rect().height() > 30.0 { 10.0 } else { 0.0 });
+                    ui.add(egui::Label::new(inline(t[level + 1..].trim(), size, ink)).wrap());
+                    if level <= 2 { ui.add_space(5.0); let r = ui.available_rect_before_wrap(); ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(1.0_f32, theme::hex("#d8dee4"))); }
+                    ui.add_space(12.0);
+                } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+                    let (mark, body) = if let Some((n, b)) = t.split_once(". ").filter(|(n, _)| n.chars().all(|c| c.is_ascii_digit())) { (format!("{n}."), b) } else { ("\u{2022}".to_string(), &t[2..]) };
+                    let indent = (l.len() - t.len()) as f32 * 8.0;
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(8.0 + indent);
+                        ui.add_sized([18.0, 20.0], egui::Label::new(RichText::new(mark).font(theme::ui_font(15.0)).color(ink)));
+                        ui.add(egui::Label::new(inline(body, 15.0, ink)).wrap());
+                    });
+                    ui.add_space(4.0);
+                    if lines.get(i + 1).is_none_or(|n| n.trim().is_empty()) { ui.add_space(10.0); }
+                } else if let Some(q) = t.strip_prefix('>') {
+                    let r = ui.horizontal_top(|ui| { ui.add_space(18.0); ui.add(egui::Label::new(inline(q.trim(), 15.0, theme::hex("#59636e"))).wrap()); }).response.rect;
+                    ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(4.0, r.height())), 0.0, theme::hex("#d0d7de"));
+                    ui.add_space(14.0);
+                } else if t.is_empty() {
+                } else {
+                    // a paragraph: its lines joined until a blank line or another block
+                    let mut para = t.to_string();
+                    while let Some(n) = lines.get(i + 1).map(|n| n.trim()).filter(|n| !n.is_empty() && !n.starts_with('#') && !n.starts_with("```") && !n.starts_with("- ") && !n.starts_with("* ") && !n.starts_with('>')) { para.push(' '); para += n; i += 1; }
+                    ui.add(egui::Label::new(inline(&para, 15.0, ink)).wrap());
+                    ui.add_space(16.0);
+                }
+                i += 1;
+            }
+            ui.add_space(24.0);
+        });
+    });
 }
 
 /// VS Code's dark colours: keywords, strings, comments, numbers, calls; tags and attributes in markup.
@@ -437,25 +615,50 @@ fn highlight(text: &str, lang: &Lang, font: &FontId) -> LayoutJob {
     job
 }
 
-/// Two files side by side, line by line, the lines that differ on a red and a green ground.
+/// Lines lined up as a diff shows them: equal lines side by side, a run of changes paired off, a gap where one side has more.
+fn align(a: &[&str], b: &[&str]) -> Vec<(Option<usize>, Option<usize>)> {
+    let (n, m) = (a.len(), b.len());
+    // ponytail: an LCS table of n·m cells; past 4 million the lines go by position, Myers' diff if big files get compared
+    if n * m > 4_000_000 { return (0..n.max(m)).map(|i| ((i < n).then_some(i), (i < m).then_some(i))).collect(); }
+    let w = m + 1;
+    let mut t = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() { for j in (0..m).rev() { t[i * w + j] = if a[i] == b[j] { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) }; } }
+    let (mut i, mut j, mut out, mut gone, mut new) = (0, 0, Vec::new(), Vec::new(), Vec::new());
+    let flush = |out: &mut Vec<_>, gone: &mut Vec<usize>, new: &mut Vec<usize>| {
+        for k in 0..gone.len().max(new.len()) { out.push((gone.get(k).copied(), new.get(k).copied())); }
+        gone.clear(); new.clear();
+    };
+    while i < n || j < m {
+        if i < n && j < m && a[i] == b[j] { flush(&mut out, &mut gone, &mut new); out.push((Some(i), Some(j))); i += 1; j += 1; }
+        else if j < m && (i == n || t[i * w + j + 1] >= t[(i + 1) * w + j]) { new.push(j); j += 1; }
+        else { gone.push(i); i += 1; }
+    }
+    flush(&mut out, &mut gone, &mut new);
+    out
+}
+
+/// Two files side by side, lined up, the lines that differ on a red and a green ground.
 fn compare(d: &Doc, ui: &mut egui::Ui, size: f32) {
     let Some((_, other)) = &d.diff else { return };
-    // ponytail: lines are compared by position, not aligned; a real diff (Monaco's) when compared files shift lines
     let (a, b): (Vec<&str>, Vec<&str>) = (d.text.lines().collect(), other.lines().collect());
-    let n = a.len().max(b.len()).min(50_000);
+    let n = d.rows.len();
     let font = FontId::monospace(size);
     let row = ui.fonts(|f| f.row_height(&font)) + 2.0;
     let area = ui.max_rect();
     let half = area.width() / 2.0;
     egui::ScrollArea::vertical().id_salt(("cmp", &d.path)).auto_shrink([false, false]).show_rows(ui, row, n, |ui, range| {
         for i in range {
-            let (l, r) = (a.get(i).copied().unwrap_or(""), b.get(i).copied().unwrap_or(""));
+            let (li, ri) = d.rows[i];
             let (rect, _) = ui.allocate_exact_size(egui::vec2(area.width(), row), egui::Sense::hover());
             let p = ui.painter();
-            for (side, s) in [(0.0, l), (half, r)] {
+            let same = li.is_some() && ri.is_some() && a[li.unwrap()] == b[ri.unwrap()];
+            for (side, at, lines) in [(0.0, li, &a), (half, ri, &b)] {
                 let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + side, rect.top()), egui::vec2(half, row));
-                if l != r { p.rect_filled(cell, 0.0, if side == 0.0 { Color32::from_rgb(0x3d, 0x1f, 0x24) } else { Color32::from_rgb(0x23, 0x36, 0x24) }); } // Monaco's removed and inserted, over the editor's ground
-                p.text(egui::pos2(cell.left() + 44.0, cell.center().y), egui::Align2::RIGHT_CENTER, (i + 1).to_string(), font.clone(), Color32::from_rgb(0x6e, 0x76, 0x81));
+                // Monaco's removed and inserted over the editor's ground; the side with nothing there, faintly hatched dark
+                if !same { p.rect_filled(cell, 0.0, match at { None => Color32::from_rgb(0x0b, 0x0e, 0x14), Some(_) if side == 0.0 => Color32::from_rgb(0x3d, 0x1f, 0x24), _ => Color32::from_rgb(0x23, 0x36, 0x24) }); }
+                let Some(k) = at else { continue };
+                let s = lines[k];
+                p.text(egui::pos2(cell.left() + 44.0, cell.center().y), egui::Align2::RIGHT_CENTER, (k + 1).to_string(), font.clone(), Color32::from_rgb(0x6e, 0x76, 0x81));
                 let g = ui.fonts(|f| f.layout_job(highlight(s, &LANGS[d.lang], &font)));
                 p.with_clip_rect(cell).galley(egui::pos2(cell.left() + 58.0, cell.center().y - g.size().y / 2.0), g, TEXT);
             }
@@ -474,7 +677,7 @@ fn status_bar(e: &mut Editor, ui: &mut egui::Ui, th: &theme::Theme, r: egui::Rec
         else { format!("Ln {}, Col {}{}", d.line, d.col, if d.chosen > 0 { format!(" ({} selected)", d.chosen) } else { String::new() }) };
     p.text(egui::pos2(r.left() + 14.0, r.center().y), egui::Align2::LEFT_CENTER, pos, theme::ui_font(12.0), MUTE);
     let mut x = r.right() - 6.0;
-    let (gear_on, menu_on) = (e.gear, e.menu);
+    let (gear_on, menu_on, preview_on) = (e.gear, e.menu, e.preview);
     let mut item = |text: &str, icon: bool, key: u8, tip: &str| -> (bool, egui::Rect) {
         let font = if icon { theme::icons(12.0) } else { theme::ui_font(12.0) };
         let g = p.layout_no_wrap(text.into(), font, Color32::PLACEHOLDER);
@@ -482,12 +685,13 @@ fn status_bar(e: &mut Editor, ui: &mut egui::Ui, th: &theme::Theme, r: egui::Rec
         x = ir.left();
         let resp = ui.interact(ir, ui.id().with(("status", key)), egui::Sense::click()).on_hover_text(tip);
         if resp.hovered() { p.rect_filled(ir, 0.0, Color32::from_white_alpha(15)); }
-        let lit = (key == 9 && gear_on) || menu_on == Some(key);
+        let lit = (key == 9 && gear_on) || (key == 5 && preview_on) || menu_on == Some(key);
         p.galley(ir.center() - g.size() / 2.0, g, if lit { th.accent } else if resp.hovered() { TEXT } else { MUTE });
         (resp.clicked(), ir)
     };
     if item("\u{E713}", true, 9, "Editor settings").0 { e.gear = !e.gear; e.menu = None; }
     if d.diff.is_some() { return; }
+    if LANGS[d.lang].name == "Markdown" && item("\u{E8A1}  Preview", true, 5, "Markdown preview (Ctrl+Shift+V)").0 { e.preview = !e.preview; }
     let picks: [(u8, String, &str); 4] = [(4, LANGS[d.lang].name.into(), "Language"), (3, if d.crlf { "CRLF" } else { "LF" }.into(), "Line endings"),
         (2, enc_name(d.enc).into(), "Encoding the file is saved in"), (1, format!("{}: {}", if d.spaces { "Spaces" } else { "Tabs" }, d.tab), "Indentation")];
     let mut at = None;
@@ -539,6 +743,8 @@ fn settings(e: &mut Editor, ui: &mut egui::Ui, th: &theme::Theme, status: egui::
         });
         row(ui, "Font size", &mut |ui| { ui.add(egui::DragValue::new(&mut e.font).range(8.0..=40.0).speed(0.2).fixed_decimals(0)); });
         row(ui, "Wrap long lines", &mut |ui| { super::check(ui, th, &mut e.wrap, "", true); });
+        row(ui, "Minimap", &mut |ui| { super::check(ui, th, &mut e.minimap, "", true); });
+        row(ui, "Show whitespace", &mut |ui| { super::check(ui, th, &mut e.whitespace, "", true); });
         row(ui, "Indent new files with", &mut |ui| {
             egui::ComboBox::from_id_salt("ed-indent").width(70.0).selected_text(if e.spaces { "spaces" } else { "tabs" }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut e.spaces, true, "spaces");
@@ -600,5 +806,11 @@ mod tests {
         assert!(decode(b"a\0b").is_err());
         assert_eq!(LANGS[lang_of("Dockerfile")].name, "Dockerfile");
         assert_eq!(LANGS[lang_of("x.PS1")].name, "PowerShell");
+    }
+    #[test]
+    fn a_comparison_lines_up_what_stayed() {
+        // b loses "x", changes "c" to "C" and gains "e": the equal lines sit side by side
+        let rows = align(&["a", "x", "b", "c", "d"], &["a", "b", "C", "d", "e"]);
+        assert_eq!(rows, vec![(Some(0), Some(0)), (Some(1), None), (Some(2), Some(1)), (Some(3), Some(2)), (Some(4), Some(3)), (None, Some(4))]);
     }
 }

@@ -32,7 +32,7 @@ pub enum Act {
     DragOut(usize),
     Recent(usize, String),
     Window(Win),
-    ShowHistory,
+    ShowHistory(egui::Rect), // the button it hangs from
 }
 #[derive(Clone, Copy)]
 pub enum Win { Drag, Maximize, Minimize, Close }

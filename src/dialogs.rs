@@ -17,7 +17,7 @@ mod editor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask { NewList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
-pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), FromArchive { zip: String, inner: String, names: Vec<String> }, BinDelete(Vec<String>), Reset(Vec<Group>) }
+pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>) }
 
 struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool }
 struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: String, focus: bool }
@@ -25,10 +25,11 @@ struct NewFile { pick: usize, name: String, focus: bool, cancel: bool }
 struct Dupes {
     roots: Vec<PathBuf>, subfolders: bool, by: tools::dupes::Match,
     progress: Arc<tools::dupes::Progress>, groups: Option<Vec<Vec<tools::dupes::DupFile>>>, stopped: bool,
-    checked: HashSet<PathBuf>, anchor: Option<usize>, status: String,
+    checked: HashSet<PathBuf>, anchor: Option<usize>, status: String, notice: Option<String>, // Keep at least one copy of each
 }
 struct Checksum { path: String, result: Option<Result<String, String>>, shown: bool, cancel: Arc<AtomicBool>, percent: Arc<AtomicU64> }
-struct Bin { items: Option<Vec<shell::BinItem>>, checked: HashSet<String>, anchor: Option<usize>, status: String }
+struct Bin { items: Option<Vec<shell::BinItem>>, checked: HashSet<String>, anchor: Option<usize>, status: String,
+    band: Option<(egui::Pos2, HashSet<String>, bool)> } // a rectangle being dragged: where from, what Ctrl kept, past the drag distance yet
 
 impl Dupes {
     /// A search from the start, on a thread of its own: the one running stops.
@@ -48,7 +49,7 @@ impl Dupes {
     fn chosen(&mut self) -> Option<Vec<PathBuf>> {
         if self.checked.is_empty() { self.status = "Select the copies to remove first, or use Select extra copies.".into(); return None; }
         let whole = self.groups.iter().flatten().filter(|g| g.iter().all(|f| self.checked.contains(&f.path))).count();
-        if whole > 0 { self.status = format!("Keep at least one copy of each: every copy is selected in {whole} group{}. Leave one of them out of the selection, or use Select extra copies.", if whole == 1 { "" } else { "s" }); return None; }
+        if whole > 0 { self.notice = Some(format!("Every copy is selected in {whole} group{}. Leave one of them out of the selection, or use Select extra copies.", if whole == 1 { "" } else { "s" })); return None; }
         Some(self.checked.iter().cloned().collect())
     }
     /// Where a file is, under the place it was found in; with several places, that place's name first.
@@ -66,10 +67,10 @@ impl Dupes {
 #[derive(Default)]
 pub struct Dialogs {
     pub settings_win: SettingsWin,
-    pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub transfers: bool, pub dropbin: bool,
+    pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub history_at: egui::Pos2, pub transfers: bool, pub dropbin: bool,
     prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, dupes: Option<Dupes>,
     checksum: Option<Checksum>, pub editor: Option<editor::Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
-    wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, banner: Option<egui::TextureHandle>,
+    pub(crate) wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, chart: Vec<(f64, Vec<(u64, f64)>)>, chart_peak: f64, banner: Option<egui::TextureHandle>,
 }
 
 impl Dialogs {
@@ -89,10 +90,12 @@ impl Dialogs {
     pub fn open_dupes(&mut self, roots: Vec<PathBuf>, hidden: bool, bg: &Bg) {
         let mut roots = roots;
         roots.dedup_by(|a, b| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()));
-        let mut du = Dupes { roots, subfolders: false, by: Default::default(), progress: Default::default(), groups: None, stopped: false, checked: HashSet::new(), anchor: None, status: String::new() };
+        let mut du = Dupes { roots, subfolders: false, by: Default::default(), progress: Default::default(), groups: None, stopped: false, checked: HashSet::new(), anchor: None, status: String::new(), notice: None };
         du.search(hidden, bg);
         self.dupes = Some(du);
     }
+    /// The self-test's hand: every copy of every group ticked, then Delete pressed.
+    pub fn dupes_all(&mut self) { if let Some(d) = &mut self.dupes { d.checked = d.groups.iter().flatten().flatten().map(|f| f.path.clone()).collect(); let _ = d.chosen(); } }
     pub fn dupes_done(&mut self, groups: Vec<Vec<tools::dupes::DupFile>>) { if let Some(d) = &mut self.dupes { d.checked.retain(|p| groups.iter().flatten().any(|f| &f.path == p)); d.groups = Some(groups); } }
     pub fn open_checksum(&mut self, path: &str, bg: &Bg) {
         let (cancel, percent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
@@ -111,7 +114,7 @@ impl Dialogs {
         match other { Some(o) => e.compare(path, o), None => e.open(path) }
     }
     pub fn open_bin(&mut self, bg: &Bg) {
-        self.bin = Some(Bin { items: None, checked: HashSet::new(), anchor: None, status: String::new() });
+        self.bin = Some(Bin { items: None, checked: HashSet::new(), anchor: None, status: String::new(), band: None });
         let bg = bg.clone();
         std::thread::spawn(move || bg.send(Msg::Bin(shell::bin_list())));
     }
@@ -156,14 +159,14 @@ fn eta(secs: f64) -> String { if secs < 90.0 { format!("{secs:.0} s left") } els
 pub struct Win { hwnd: isize, center: Option<egui::Pos2>, h: f32, look: Option<(String, i32, String)> }
 
 /// What every one of them takes from the app: the theme, and the backdrop behind it.
-struct Look { th: theme::Theme, kind: u32, key: (String, i32, String), main: isize }
-impl Look { fn of(app: &App) -> Look { Look { th: app.th.clone(), kind: theme::backdrop_kind(&app.th, &app.s), key: (app.s.theme.clone(), app.s.backdrop, app.s.accent.clone()), main: app.hwnd } } }
+pub(crate) struct Look { th: theme::Theme, kind: u32, key: (String, i32, String), main: isize }
+impl Look { pub(crate) fn of(app: &App) -> Look { Look { th: app.th.clone(), kind: theme::backdrop_kind(&app.th, &app.s), key: (app.s.theme.clone(), app.s.backdrop, app.s.accent.clone()), main: app.hwnd } } }
 
 /// One of File Labs' windows, drawn by `body`: centred on the main window where it opens, the theme's backdrop behind it
 /// and its tint over that, `pad` inside. A height of 0 makes it as tall as what it holds (WPF's SizeToContent); `min`
 /// makes it resizable. False once it was closed, by its close box or Esc.
 #[allow(clippy::too_many_arguments)]
-fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Win>, look: &Look, key: &'static str, title: &str,
+pub(crate) fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Win>, look: &Look, key: &'static str, title: &str,
              size: [f32; 2], min: Option<[f32; 2]>, pad: egui::Margin, body: impl FnOnce(&mut egui::Ui)) -> bool {
     let win = wins.entry(key).or_default();
     let center = *win.center.get_or_insert_with(|| ctx.input(|i| i.viewport().outer_rect).map(|r| r.center()).unwrap_or(egui::pos2(800.0, 500.0)));
@@ -175,7 +178,7 @@ fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Win>, look: &
     if std::env::var("FLR_NOACTIVATE").is_ok() { b = b.with_active(false); }
     let (mut open, mut body) = (true, Some(body));
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ctx, _| {
-        if ctx.input(|i| i.viewport().close_requested() || key != "editor" && i.key_pressed(egui::Key::Escape)) { open = false; }
+        if ctx.input(|i| i.viewport().close_requested() || !["editor", "dupes"].contains(&key) && i.key_pressed(egui::Key::Escape)) { open = false; }
         if win.hwnd == 0 { win.hwnd = crate::chrome::own_window(title, look.main); }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(look.th.window).inner_margin(pad)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -509,9 +512,12 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
 
     // ---- Duplicates (DuplicatesWindow) ----
     let mut dup_act: Option<DupAct> = None;
+    let mut esc_close = false;
     if let Some(du) = &mut d.dupes {
         let open = os_window(ctx, &mut wins, &look, "dupes", "Find duplicates \u{2014} File Labs", [980.0, 640.0], Some([620.0, 380.0]), egui::Margin { left: 14, right: 14, top: 12, bottom: 12 }, |ui| {
             let running = du.groups.is_none();
+            // Esc stops a search; with none running, it closes
+            if du.notice.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) { if running { dup_act = Some(DupAct::Stop); } else { esc_close = true; } }
             // the places searched, then how they are compared
             ui.horizontal(|ui| {
                 let names = if du.roots.len() == 1 { du.roots[0].to_string_lossy().into_owned() } else { du.roots.iter().map(|r| name_of(&r.to_string_lossy())).collect::<Vec<_>>().join("  \u{b7}  ") };
@@ -626,7 +632,19 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| { ui.add_space(2.0); ui.label(RichText::new(status).font(theme::ui_font(11.0)).color(muted(&th))); });
             if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !running { dup_act = Some(DupAct::Delete); }
         });
-        if !open { du.progress.stop.store(true, Relaxed); d.dupes = None; wins.remove("dupes"); }
+        // Keep at least one copy of each (PromptDialog.Choose): its own small window, OK
+        if let Some(text) = du.notice.clone() {
+            let mut ok = false;
+            let shown = os_window(ctx, &mut wins, &look, "dupes-notice", "File Labs", [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
+                ui.add(egui::Label::new(RichText::new("Keep at least one copy of each").font(theme::semibold(14.0)).color(th.fg)).wrap());
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(text).font(theme::ui_font(12.0)).color(muted(&th))).wrap());
+                ui.add_space(18.0);
+                ok = pushes(ui, &th, &["OK"], true).is_some() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            if ok || !shown { du.notice = None; wins.remove("dupes-notice"); }
+        }
+        if !open || esc_close { du.progress.stop.store(true, Relaxed); d.dupes = None; wins.remove("dupes"); }
     }
     if let Some(act) = dup_act { dupes_act(app, &mut d, &wins, act); }
 
@@ -658,9 +676,11 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 let cols = [("Name", 260.0), ("Deleted from", 380.0), ("Deleted", 140.0), ("Size", 90.0)];
                 headers(ui, &th, &cols);
                 let Some(items) = &b.items else { return };
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 24.0, items.len(), |ui, range| for i in range {
+                let mut rows: Vec<(egui::Rect, String)> = Vec::new();
+                let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 24.0, items.len(), |ui, range| for i in range {
                     let it = &items[i];
                     let (resp, rect) = list_row(ui, &th, egui::Id::new(("bin", i)), 24.0, b.checked.contains(&it.id));
+                    rows.push((rect, it.id.clone()));
                     let mut x = rect.left() + 6.0;
                     ui.painter().text(egui::pos2(x, rect.center().y + 1.0), Align2::LEFT_CENTER, if it.is_dir { '\u{E8B7}' } else { '\u{E7C3}' }, theme::icons(12.0), theme::hex(if it.is_dir { "#60A5FA" } else { "#9CA3AF" }));
                     let folder = it.original.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -676,6 +696,21 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                     if resp.double_clicked() { bin_act = Some((0, vec![it.id.clone()])); }
                     else if resp.clicked() { let m = ui.input(|i| i.modifiers); pick_rows(&mut b.checked, &mut b.anchor, &keys, i, m); }
                 });
+                // drag to select, with either button, from a row or from empty space: every row the rectangle touches, as in
+                // Explorer's Recycle Bin; Ctrl adds to the selection. Only the rows on screen count; the others keep their state.
+                let area = out.inner_rect;
+                let (press, down, at, ctrl) = ui.input(|i| (i.pointer.any_pressed().then(|| i.pointer.press_origin()).flatten(), i.pointer.primary_down() || i.pointer.secondary_down(), i.pointer.interact_pos(), i.modifiers.ctrl));
+                if let Some(p) = press.filter(|p| area.contains(*p)) { b.band = Some((p, if ctrl { b.checked.clone() } else { HashSet::new() }, false)); }
+                if let (Some((from, base, started)), Some(at), true) = (&mut b.band, at, down) {
+                    if !*started && from.distance(at) > 4.0 { *started = true; }
+                    if *started {
+                        let r = egui::Rect::from_two_pos(*from, at).intersect(area);
+                        let mut want = base.clone();
+                        want.extend(rows.iter().filter(|(row, _)| row.intersects(r)).map(|(_, id)| id.clone()));
+                        b.checked = want;
+                        ui.painter().rect(r, rad(&th, 2.0), th.accent_a(0x33), egui::Stroke::new(1.0_f32, th.accent_a(0x99)), egui::StrokeKind::Inside);
+                    }
+                } else if !down { b.band = None; }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| { ui.add_space(2.0); ui.label(RichText::new(&b.status).font(theme::ui_font(11.0)).color(muted(&th))); });
@@ -685,9 +720,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     }
     match bin_act {
         Some((0, ids)) => { let bg = app.bg.clone(); let n = ids.len(); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_restore(&ids) { Ok(()) => format!("Restored {n} item(s)"), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); bg.send(Msg::RefreshAll); }); }
-        Some((1, ids)) => {
+        Some((1, ids)) => { // Windows' own question, No the default, as File Labs' Recycle Bin asks
             let what = if let [one] = &ids[..] { format!("\u{201c}{}\u{201d}", d.bin.as_ref().and_then(|b| b.items.as_ref()).and_then(|i| i.iter().find(|x| &x.id == one)).map(|x| x.name.clone()).unwrap_or_default()) } else { format!("these {} items", ids.len()) };
-            d.confirm(format!("Permanently delete {what}?"), Confirmed::BinDelete(ids));
+            let (bg, owner) = (app.bg.clone(), hwnd_of(&wins, "bin"));
+            std::thread::spawn(move || if shell::ask_warning(owner, &format!("Permanently delete {what}?"), "Recycle Bin", false) {
+                bg.send(Msg::BinStatus(match shell::bin_delete(&ids) { Ok(()) => format!("Deleted {} item(s)", ids.len()), Err(e) => e }));
+                bg.send(Msg::Bin(shell::bin_list()));
+            });
         }
         Some(_) => { let (bg, owner) = (app.bg.clone(), hwnd_of(&wins, "bin")); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_empty(owner) { Ok(()) => String::new(), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); }); }
         None => {}
@@ -708,6 +747,21 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new(speed).font(theme::semibold(28.0)).color(th.fg));
                 if left > 0.0 { ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| { ui.add_space(5.0); ui.label(RichText::new(eta(left)).font(theme::ui_font(13.0)).color(th.fg)) }); }
             }));
+            // the total's chart (TotalChart): the last 90 s, a band per job stacked in the order they started
+            let now = ui.input(|i| i.time);
+            if !running.is_empty() && d.chart.last().is_none_or(|(t, _)| now - t >= 0.1) {
+                let rates: Vec<(u64, f64)> = running.iter().map(|s| (s.id, s.speed)).collect();
+                d.chart_peak = d.chart_peak.max(rates.iter().map(|r| r.1).sum());
+                d.chart.push((now, rates));
+                let cut = d.chart.iter().position(|(t, _)| *t >= now - 90.0).unwrap_or(0).max(d.chart.len().saturating_sub(900));
+                d.chart.drain(..cut);
+            }
+            if jobs.is_empty() { d.chart.clear(); d.chart_peak = 0.0; }
+            let busy = snaps.iter().any(|(f, _)| !f);
+            if busy && d.chart.len() >= 2 {
+                ui.add_space(10.0);
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 0)).show(ui, |ui| total_chart(ui, &th, &d.chart, d.chart_peak));
+            }
             let max = ui.ctx().input(|i| i.viewport().monitor_size).map(|m| m.y * 0.8).unwrap_or(900.0) - 80.0;
             egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 8 }).show(ui, |ui| {
@@ -721,22 +775,54 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         if !open { d.transfers = false; wins.remove("transfers"); }
     }
 
-    // ---- History: the closed tabs, then the folders visited ----
+    // ---- History (History_Click): a menu hanging from the button's right edge, the closed tabs, then the folders visited ----
     if d.history {
+        enum Go { Reopen, Closed(String), Folder(String), Clear }
         let mut go = None;
-        let open = os_window(ctx, &mut wins, &look, "history", "History \u{2014} File Labs", [420.0, 0.0], None, egui::Margin::symmetric(10, 10), |ui| {
-            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if !app.s.closed_tabs.is_empty() { ui.label(RichText::new("Recently closed tabs").font(theme::ui_font(11.0)).color(muted(&th))); ui.add_space(4.0); }
-                for r in &app.s.closed_tabs { if tab_with(ui, &th, Some('\u{E737}'), &name_of(r), false, egui::vec2(9.0, 5.0)).on_hover_text(r).clicked() { go = Some((r.clone(), true)); } }
-                if !app.s.closed_tabs.is_empty() { ui.add_space(8.0); }
-                ui.label(RichText::new("Folders").font(theme::ui_font(11.0)).color(muted(&th)));
+        let at = egui::Rect::from_min_max(d.history_at - egui::vec2(44.0, 0.0), d.history_at);
+        let recent: Vec<String> = app.s.recent.iter().filter(|p| !p.eq_ignore_ascii_case(app.panes[side].dir())).take(25).cloned().collect();
+        let closed = app.s.closed_tabs.clone();
+        let mut folder_item = |ui: &mut egui::Ui, path: &str| -> bool {
+            let name = Path::new(path.trim_end_matches('\\')).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
+            let b = match crate::chrome::side_icon(&mut app.side_icons, &app.bg, path) {
+                Some(t) => egui::Button::image_and_text(egui::Image::new(&t).fit_to_exact_size(egui::vec2(16.0, 16.0)), name),
+                None => egui::Button::new(name),
+            };
+            ui.add(b.shortcut_text(menu_parent(path)).min_size(egui::vec2(ui.available_width(), 0.0))).on_hover_text(path).clicked()
+        };
+        let shown = egui::Area::new(egui::Id::new("history-menu")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(egui::pos2(at.right(), at.bottom()))
+            .show(ctx, |ui| egui::Frame::menu(ui.style()).show(ui, |ui| {
+                // as wide as its longest line, flat rows lit only under the mouse, headers as quiet text: a Windows menu
+                let longest = recent.iter().chain(&closed).map(|p| p.chars().count().min(70)).max().unwrap_or(0) as f32;
+                ui.set_width((longest * 6.5 + 90.0).clamp(220.0, 520.0));
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+                ui.style_mut().spacing.item_spacing.y = 1.0;
+                if !closed.is_empty() {
+                    if ui.add(egui::Button::new("Reopen closed tab").shortcut_text("Ctrl+Shift+T").min_size(egui::vec2(ui.available_width(), 0.0))).clicked() { go = Some(Go::Reopen); }
+                    ui.horizontal(|ui| { ui.add_space(10.0); ui.label(egui::RichText::new("Recently closed tabs").color(th.dim).size(11.5)); });
+                    for p in &closed { if folder_item(ui, p) { go = Some(Go::Closed(p.clone())); } }
+                    ui.separator();
+                }
                 ui.add_space(4.0);
-                for r in app.s.recent.iter().take(25) { if tab_with(ui, &th, Some('\u{E8B7}'), &name_of(r), false, egui::vec2(9.0, 5.0)).on_hover_text(r).clicked() { go = Some((r.clone(), false)); } }
-            });
-        });
-        if let Some((path, tab)) = &go { if *tab { app.panes[side].new_tab(path, true, &mut app.s, &app.bg); } else { app.panes[side].navigate(path, None, true, &mut app.s, &app.bg); } }
-        if !open || go.is_some() { d.history = false; wins.remove("history"); }
+                ui.horizontal(|ui| { ui.add_space(10.0); ui.label(egui::RichText::new(if recent.is_empty() { "No recent folders yet" } else { "Recent folders" }).color(th.dim).size(11.5)); });
+                ui.add_space(2.0);
+                for p in &recent { if folder_item(ui, p) { go = Some(Go::Folder(p.clone())); } }
+                if !recent.is_empty() {
+                    ui.separator();
+                    if ui.add(egui::Button::new("Clear history").min_size(egui::vec2(ui.available_width(), 0.0))).clicked() { go = Some(Go::Clear); }
+                }
+            }));
+        let away = ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) && !shown.response.contains_pointer() && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| at.contains(p)));
+        let chose = go.is_some();
+        match go {
+            Some(Go::Reopen) => { let p = app.s.closed_tabs.remove(0); app.panes[side].new_tab(&p, true, &mut app.s, &app.bg); }
+            Some(Go::Closed(p)) => { app.s.closed_tabs.retain(|c| c != &p); app.panes[side].new_tab(&p, true, &mut app.s, &app.bg); }
+            Some(Go::Folder(p)) => app.panes[side].navigate(&p, None, true, &mut app.s, &app.bg),
+            Some(Go::Clear) => { app.s.recent.clear(); app.s.closed_tabs.clear(); app.s.save(); }
+            None => {}
+        }
+        if chose || away { d.history = false; }
     }
 
     if d.settings { settings(app, &mut d, ctx); }
@@ -887,7 +973,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
 
     // a window closed some other way (Esc in the main window, its job done) forgets where it was
     let open = [("prompt", d.prompt.is_some()), ("confirm", d.confirm.is_some()), ("checksum", d.checksum.is_some()), ("newfile", d.newfile.is_some()), ("multirename", d.rename.is_some()),
-        ("dupes", d.dupes.is_some()), ("bin", d.bin.is_some()), ("transfers", d.transfers), ("history", d.history), ("help", d.help), ("whatsnew", d.whats_new), ("editor", d.editor.is_some()), ("editor-ask", d.editor.is_some())];
+        ("dupes", d.dupes.is_some()), ("dupes-notice", d.dupes.as_ref().is_some_and(|x| x.notice.is_some())), ("bin", d.bin.is_some()), ("transfers", d.transfers), ("help", d.help), ("whatsnew", d.whats_new), ("editor", d.editor.is_some()), ("editor-ask", d.editor.is_some()), ("quick", app.qv.open)];
     wins.retain(|k, _| open.iter().any(|(n, o)| n == k && *o));
     d.wins = wins;
     app.d = d;
@@ -1084,7 +1170,7 @@ pub fn job_ui(ui: &mut egui::Ui, job: &ferry::Job, th: &theme::Theme, card: bool
     let s = job.snapshot();
     ui.horizontal(|ui| {
         ui.label(RichText::new(&s.title).font(theme::semibold(12.5)));
-        ui.label(dim(format!("to {}", s.dest.display()), th));
+        ui.add(egui::Label::new(dim(format!("to {}", s.dest.display()), th)).truncate());
     });
     let asking = s.phase == ferry::Phase::Conflicts;
     if !job.finished() && !(card && asking) {
@@ -1163,6 +1249,70 @@ fn selection(th: &theme::Theme) -> (Color32, Color32) {
     let mix = |x: u8, g: u8| (x as f32 * a + g as f32 * (1.0 - a)).round() as u8;
     let fill = Color32::from_rgb(mix(th.accent.r(), 0x18), mix(th.accent.g(), 0x1A), mix(th.accent.b(), 0x20));
     (fill, text(fill))
+}
+
+/// The folder a path is in, short enough for a menu: past 40 characters, "C:\\…\\Projects\\Site".
+fn menu_parent(path: &str) -> String {
+    let dir = Path::new(path.trim_end_matches('\\')).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let parts: Vec<&str> = dir.split('\\').collect();
+    if dir.chars().count() <= 40 || parts.len() <= 3 { dir } else { format!("{}\\\u{2026}\\{}\\{}", parts[0], parts[parts.len() - 2], parts[parts.len() - 1]) }
+}
+
+/// Each copy's colour, by the order it started: its band in the chart.
+const JOB_HUES: [&str; 6] = ["#4C8DFF", "#5DCAA5", "#F0997B", "#ED93B1", "#AFA9EC", "#FAC775"];
+
+/// A round number at or above the fastest seen, never below 50 MB/s.
+fn nice_ceiling(bps: f64) -> f64 {
+    let mb = bps.max(50e6) / 1e6;
+    let mag = 10f64.powf(mb.log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().find(|x| mb <= x * mag).unwrap_or(10.0) * mag * 1e6
+}
+fn axis_speed(bps: f64) -> String { if bps >= 1e6 { format!("{} MB/s", (bps / 1e6).round()) } else { format!("{} KB/s", (bps / 1e3).round()) } }
+
+/// File Labs' TotalChart, 104 high: three hairlines with their speeds, a band per job (its line, its fill thinning
+/// downwards, a dot where it is now), "90 s ago … now" under it.
+fn total_chart(ui: &mut egui::Ui, th: &theme::Theme, samples: &[(f64, Vec<(u64, f64)>)], peak: f64) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 104.0), egui::Sense::hover());
+    let (pad_t, floor) = (rect.top() + 14.0, rect.bottom() - 18.0);
+    let ceiling = nice_ceiling(peak);
+    let p = ui.painter();
+    let quiet = muted(th);
+    let line_y = |f: f32| (pad_t + (floor - pad_t) * f).round() + 0.5;
+    for f in [0.0, 0.5, 1.0] { p.hline(rect.x_range(), line_y(f), egui::Stroke::new(1.0_f32, th.veil(0x1A))); }
+    let (first, last) = (samples[0].0, samples[samples.len() - 1].0);
+    let span = (last - first).max(0.001);
+    let right = rect.width() - 4.0;
+    let x = |i: usize| rect.left() + ((samples[i].0 - first) / span) as f32 * right;
+    let y = |v: f64| pad_t + (floor - pad_t) * (1.0 - (v / ceiling).min(1.0) as f32);
+    let mut ids: Vec<u64> = samples.iter().flat_map(|s| s.1.iter().map(|r| r.0)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut below = vec![0.0f64; samples.len()];
+    for id in ids {
+        // evened out over the last 0.8 s: ten readings a second drew a saw's edge, not a speed
+        let raw: Vec<f64> = samples.iter().map(|s| s.1.iter().find(|r| r.0 == id).map(|r| r.1).unwrap_or(0.0)).collect();
+        let top: Vec<f64> = (0..raw.len()).map(|i| { let a = i.saturating_sub(7); below[i] + raw[a..=i].iter().sum::<f64>() / (i - a + 1) as f64 }).collect();
+        let c = theme::hex(JOB_HUES[((id.max(1) - 1) % 6) as usize]);
+        // the fill: a strip per step, fuller under the line
+        let mut mesh = egui::Mesh::default();
+        for i in 0..samples.len() {
+            let (xi, yt, yb) = (x(i), y(top[i]), y(below[i]));
+            let k = mesh.vertices.len() as u32;
+            mesh.colored_vertex(egui::pos2(xi, yt), c.gamma_multiply(0.4));
+            mesh.colored_vertex(egui::pos2(xi, yb), c.gamma_multiply(0.1));
+            if i > 0 { mesh.add_triangle(k - 2, k - 1, k); mesh.add_triangle(k - 1, k, k + 1); }
+        }
+        p.add(mesh);
+        let pts: Vec<egui::Pos2> = (0..samples.len()).map(|i| egui::pos2(x(i), y(top[i]))).collect();
+        p.add(egui::Shape::line(pts, egui::Stroke::new(1.75_f32, c)));
+        if samples[samples.len() - 1].1.iter().any(|r| r.0 == id) { p.circle_filled(egui::pos2(rect.left() + right, y(top[top.len() - 1])), 3.0, c); }
+        below = top;
+    }
+    let say = |text: String, at: egui::Pos2, align: Align2| { p.text(at, align, text, theme::ui_font(10.5), quiet); };
+    say(axis_speed(ceiling), egui::pos2(rect.left(), line_y(0.0) - 2.0), Align2::LEFT_BOTTOM);
+    say(axis_speed(ceiling / 2.0), egui::pos2(rect.left(), line_y(0.5) - 2.0), Align2::LEFT_BOTTOM);
+    if span >= 1.0 { say(format!("{} s ago", span.round()), egui::pos2(rect.left(), floor + 4.0), Align2::LEFT_TOP); }
+    say("now".into(), egui::pos2(rect.right(), floor + 4.0), Align2::RIGHT_TOP);
 }
 
 /// One release of the notes in whatsnew.txt.

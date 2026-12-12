@@ -265,7 +265,7 @@ fn draw_icon(ui: &Ui, at: egui::Pos2, icon: Option<egui::TextureHandle>, glyph: 
 }
 
 /// The shell's icon for a place in the sidebar, as File Labs shows it: read once per path on a worker.
-fn side_icon(icons: &mut std::collections::HashMap<String, Option<egui::TextureHandle>>, bg: &crate::pane::Bg, path: &str) -> Option<egui::TextureHandle> {
+pub(crate) fn side_icon(icons: &mut std::collections::HashMap<String, Option<egui::TextureHandle>>, bg: &crate::pane::Bg, path: &str) -> Option<egui::TextureHandle> {
     if let Some(t) = icons.get(path) { return t.clone(); }
     icons.insert(path.to_string(), None);
     let (path, bg) = (path.to_string(), bg.clone());
@@ -741,7 +741,7 @@ pub fn window_buttons(ui: &mut Ui, right: f32, top: f32, h: f32, th: &Theme, max
     let resp = ui.interact(hist, Id::new(("winbtn", "History")), Sense::click());
     if resp.hovered() { ui.painter().rect_filled(hist, CornerRadius::same(5), if th.dark_strip { Color32::from_white_alpha(0x2E) } else { th.veil(26) }); }
     ui.painter().text(hist.center(), Align2::CENTER_CENTER, '\u{E81C}', theme::icons(15.0), if th.dark_strip { Color32::WHITE } else { th.fg });
-    if resp.clicked() { acts.push(Act::ShowHistory); }
+    if resp.clicked() { acts.push(Act::ShowHistory(hist)); }
     x += 46.0;
     if th.buttons == "lights" { return; } // they sit in the sidebar's corner
     let p = ui.painter().clone();

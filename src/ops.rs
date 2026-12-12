@@ -20,7 +20,6 @@ extern "system" {
     fn GetCursorPos(point: *mut [i32; 2]) -> i32;
     fn ScreenToClient(hwnd: isize, point: *mut [i32; 2]) -> i32;
     fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
-    fn MessageBeep(kind: u32) -> i32;
 }
 #[link(name = "winmm")]
 extern "system" { fn PlaySoundW(name: *const u16, module: isize, flags: u32) -> i32; }
@@ -337,9 +336,12 @@ impl App {
             let n = paths.len();
             work(&self.bg, move || shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
         } else {
-            if self.s.delete_sound { unsafe { MessageBeep(0x30) }; } // the warning's sound, as Windows' own question plays it
             let detail = if forever { "They will not go to the Recycle Bin." } else { "The Recycle Bin is turned off on this drive, so this can't be undone." };
-            self.d.confirm(format!("Permanently delete {what}?\n{detail}"), Confirmed::Delete(paths));
+            // with the sound on, Windows' own question (Yes the default, as Explorer's); off, File Labs' silent one
+            if self.s.delete_sound {
+                let (bg, owner, q) = (self.bg.clone(), self.hwnd, format!("Permanently delete {what}?\n\n{detail}"));
+                std::thread::spawn(move || if shell::ask_warning(owner, &q, "Delete permanently", true) { bg.send(Msg::DeleteForever(paths)); });
+            } else { self.d.confirm(format!("Permanently delete {what}?\n{detail}"), Confirmed::Delete(paths)); }
         }
     }
 
@@ -361,7 +363,6 @@ impl App {
                 for g in groups { self.s.reset(g); }
                 crate::dialogs::settings_changed(self, &self.bg.ctx.clone(), true, before);
             }
-            Confirmed::BinDelete(ids) => { let bg = self.bg.clone(); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_delete(&ids) { Ok(()) => format!("Deleted {} item(s)", ids.len()), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); }); }
         }
     }
 

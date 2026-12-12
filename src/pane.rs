@@ -15,6 +15,7 @@ pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 /// What a worker thread hands back to the UI thread.
 pub enum Msg {
+    DeleteForever(Vec<std::path::PathBuf>), // Windows' question said Yes
     Loaded { side: usize, version: u64, result: Result<Loaded, String>, select: Option<String> },
     Patched { side: usize, version: u64, remeasure: bool },
     Sorted { side: usize, listing: u64, sort: Sort, order: Vec<u32> },

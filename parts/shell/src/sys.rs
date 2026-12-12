@@ -266,6 +266,14 @@ pub fn pick_picture(owner: isize, title: &str) -> Option<PathBuf> {
 }
 
 /// Windows' own folder picker, owned by `owner`; None when cancelled. As pick_picture: on a thread of its own.
+/// Windows' own question with its warning sign and sound, over `owner`: true for Yes. Yes or No is the default.
+pub fn ask_warning(owner: isize, text: &str, title: &str, yes_default: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let (t, c) = (wide(text), wide(title));
+    let style = MB_YESNO | MB_ICONWARNING | if yes_default { MB_DEFBUTTON1 } else { MB_DEFBUTTON2 };
+    unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), style) == IDYES }
+}
+
 pub fn pick_folder(owner: isize, title: &str) -> Option<PathBuf> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
