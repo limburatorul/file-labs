@@ -2,7 +2,7 @@
 # front belongs to the app; if not, the run stops. The clipboard's text or file list is kept and put back, the mouse too.
 # Dot-source it:  . .\live.ps1 ; Start-App 'script.txt' ; ... ; Stop-App
 $S = Split-Path $PSScriptRoot -Parent
-$Exe = 'G:\Claude Projects\File Labs Rust\target\release\FileLabsRs.exe'
+$Exe = 'G:\Claude Projects\File Labs Rust\target\release\FileLabs.exe'
 $Prof = Join-Path $S 'arke\profile-live'
 $Out = Join-Path $S 'arke\out-live'
 Add-Type -Path (Join-Path $S 'arke\watch.cs') -ReferencedAssemblies System.Drawing

@@ -210,6 +210,28 @@ pub fn is_text(name: &str) -> bool {
 pub fn sister_page(id: &str) -> String { format!("https://protagonistlabs.app/{id}/?utm_source=filelabs&utm_medium=app&utm_campaign=works-with") }
 pub fn sister_installed(id: &str) -> bool { sister_exe(id).is_some() }
 /// A sister app started on its own (Settings → About → Works with).
+/// The cards sister apps read, as File Labs 1.0 wrote them: apps\filelabs.json (where the exe is, how to open a folder in
+/// it) and data\filelabs.items.json (Quick access's folders, which Lume finds by name).
+pub fn write_cards(quick: &[(String, Vec<String>)]) {
+    let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let (root, exe) = (crate::reel::root(), crate::exe());
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    let data = crate::settings::data_dir().to_string_lossy().into_owned();
+    let card = format!("{{\"schema\":1,\"updated\":\"{now}\",\"id\":\"filelabs\",\"name\":\"File Labs\",\"version\":\"{}\",\"exe\":{},\"data\":{},\"edition\":\"free\",\"paid\":false,\"page\":\"https://protagonistlabs.app/filelabs/\",\"commands\":{{\"open\":[\"{{path}}\"]}}}}",
+        crate::VERSION, q(&exe), q(&data));
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<String> = quick.iter().flat_map(|l| l.1.iter()).filter(|f| seen.insert(f.to_lowercase())).map(|f| {
+        let title = Path::new(f.trim_end_matches('\\')).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
+        format!("{{\"title\":{},\"subtitle\":{},\"kind\":\"folder\",\"run\":{{\"exe\":{},\"args\":[{}]}}}}", q(&title), q(f), q(&exe), q(f))
+    }).collect();
+    let items = format!("{{\"schema\":1,\"updated\":\"{now}\",\"items\":[{}]}}", items.join(","));
+    for (file, text) in [(root.join("apps").join("filelabs.json"), card), (root.join("data").join("filelabs.items.json"), items)] {
+        let _ = std::fs::create_dir_all(file.parent().unwrap());
+        let tmp = file.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() { let _ = std::fs::rename(&tmp, &file); }
+    }
+}
+
 pub fn start_sister(id: &str) { if let Some(exe) = sister_exe(id) { let _ = std::process::Command::new(exe).spawn(); } }
 fn key_down(vk: i32) -> bool { (unsafe { GetAsyncKeyState(vk) }) < 0 }
 pub fn cursor_screen() -> (i32, i32) { let mut p = [0i32; 2]; unsafe { GetCursorPos(&mut p) }; (p[0], p[1]) }
@@ -558,7 +580,7 @@ impl App {
                 // a file inside an archive is opened from a copy in the temp folder
                 let (name, bg) = (e.name.to_string(), self.bg.clone());
                 std::thread::spawn(move || {
-                    let dest = std::env::temp_dir().join("FileLabsRs").join(name_of(&zip));
+                    let dest = std::env::temp_dir().join("FileLabs").join(name_of(&zip));
                     let _ = std::fs::create_dir_all(&dest);
                     let _ = std::fs::remove_file(dest.join(&name));
                     match find::archive::extract(Path::new(&zip), &[name.clone()], &inner, &dest) { Ok(_) => { shell::com_init_sta(); shell::open(&dest.join(&name)); } Err(e) => bg.send(Msg::Status(format!("Can't open {name}: {e}"))) }

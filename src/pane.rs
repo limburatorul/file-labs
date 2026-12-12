@@ -36,6 +36,9 @@ pub enum Msg {
     SideIcon(String, Option<egui::TextureHandle>), // the shell's icon for a sidebar row
     BgImage(String, Option<egui::ColorImage>), // the picture behind the panes, read and blurred (its key: path and blur)
     Host(shell::HostEvent),
+    Update(Result<Option<crate::update::Release>, String>, bool), // the latest release when newer; asked from Settings (true)
+    UpdateNow(crate::update::Release),        // Yes to installing it
+    Setup(PathBuf),                           // its installer, downloaded and checked
     DupFolder(bool, PathBuf),                 // Duplicates: a folder picked to search too (true), or to move the copies into
     BinStatus(String),                        // the Recycle Bin window's status line
     Picked(String),

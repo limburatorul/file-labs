@@ -364,6 +364,25 @@ pub fn inform(owner: isize, text: &str, title: &str) {
     unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONWARNING); }
 }
 
+/// A Yes / No question in Windows' own box; true on Yes.
+pub fn ask(owner: isize, text: &str, title: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let (t, c) = (wide(text), wide(title));
+    unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+/// Starts a program with arguments through the shell, so one that needs administrator rights asks for them.
+pub fn start(path: &Path, args: &str) -> bool {
+    let (p, a) = (wide(path), wide(Path::new(args)));
+    launched(unsafe { ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR(a.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL) })
+}
+
+/// A named mutex held until the process ends (File Labs 1.0's name: its installer waits while it is held).
+pub fn hold_mutex(name: &str) {
+    let n = wide(Path::new(name));
+    let _ = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, PCWSTR(n.as_ptr())) }; // HANDLE has no Drop: it stays open
+}
+
 pub fn pick_folder(owner: isize, title: &str) -> Option<PathBuf> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;

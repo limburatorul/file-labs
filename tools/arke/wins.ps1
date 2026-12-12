@@ -12,7 +12,7 @@ public static class W2 {
 }
 '@
 $env:FLR_PROFILE = Join-Path $S 'arke\profile-rs'; $env:FLR_NOACTIVATE = '1'
-$proc = Start-Process "G:\Claude Projects\File Labs Rust\target\release\FileLabsRs.exe" -PassThru
+$proc = Start-Process "G:\Claude Projects\File Labs Rust\target\release\FileLabs.exe" -PassThru
 Start-Sleep -Milliseconds 2500
 foreach ($h in [Watch]::Windows($null, [uint32]$proc.Id)) { "$h '$([Watch]::Title($h))' $([W2]::Info($h))" }
 $proc.Refresh(); "exited: $($proc.HasExited)"

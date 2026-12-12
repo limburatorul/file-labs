@@ -5,7 +5,7 @@
 param([string]$Mode, [int]$Runs = 4, [string]$Left = 'G:\fl-test\arke\f100k', [string]$Right = 'G:\fl-test\arke\small', [int]$Wait = 2500,
       [string]$Name = 'shot', [int]$Timeout = 0, [string]$Build = 'release', [string[]]$Extra = @(), [string]$Script = '')
 $S = Split-Path $PSScriptRoot -Parent   # the rig lives in tools\arke
-$Exe = "G:\Claude Projects\File Labs Rust\target\$Build\FileLabsRs.exe"
+$Exe = "G:\Claude Projects\File Labs Rust\target\$Build\FileLabs.exe"
 $B = 'G:\fl-test\arke'
 $Prof = Join-Path $S 'arke\profile-rs'
 Add-Type -Path (Join-Path $S 'arke\watch.cs') -ReferencedAssemblies System.Drawing

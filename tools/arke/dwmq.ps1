@@ -10,7 +10,7 @@ public static class Q {
 '@
 $prof = Join-Path $S 'arke\profile-shot'; Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $prof | Out-Null
 "window=100,60,1400,900", "lastseen=1.0.81", "tabs.Left=G:\fl-test\rs\a", "tabs.Right=G:\fl-test\rs\b", "theme=default" | Set-Content (Join-Path $prof 'settings.txt') -Encoding utf8
-if ($Which -eq 'wpf') { $exe = Join-Path $S 'bench\app-ui\FileLabs.exe'; $cls = $null; $env:FILELABS_PROFILE = $prof; $env:FL_NOUPDATE = '1' } else { $exe = 'G:\Claude Projects\File Labs Rust\target\release\FileLabsRs.exe'; $cls = 'Window Class'; $env:FLR_PROFILE = $prof; $env:FLR_NOACTIVATE = '1' }
+if ($Which -eq 'wpf') { $exe = Join-Path $S 'bench\app-ui\FileLabs.exe'; $cls = $null; $env:FILELABS_PROFILE = $prof; $env:FL_NOUPDATE = '1' } else { $exe = 'G:\Claude Projects\File Labs Rust\target\release\FileLabs.exe'; $cls = 'Window Class'; $env:FLR_PROFILE = $prof; $env:FLR_NOACTIVATE = '1' }
 $p = Start-Process $exe -PassThru; Start-Sleep -Milliseconds 2500
 foreach ($w in [Watch]::Windows($cls, [uint32]$p.Id)) { if ([Watch]::Title($w) -like 'File Labs*') {
   $v = 0; $r = [Q]::DwmGetWindowAttribute($w, 38, [ref]$v, 4)

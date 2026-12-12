@@ -1,12 +1,12 @@
 [package]
 name = "filelabs-rs"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2021"
-description = "File Labs in Rust: a comparison build, measured against the WPF app"
+description = "File Labs: a dual-pane file manager for Windows"
 license = "MIT"
 
 [[bin]]
-name = "FileLabsRs"
+name = "FileLabs"
 path = "src/main.rs"
 
 [dependencies]

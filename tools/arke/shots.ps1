@@ -22,7 +22,7 @@ foreach ($app in $Apps) { foreach ($t in $Themes) {
   $prof = Join-Path $S "arke\profile-shot"; Remove-Item $prof -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $prof | Out-Null
   "window=100,60,1400,900", "maximized=0", "lastseen=1.0.81", "tabs.Left=G:\fl-test\rs\a", "activetab.Left=0", "tabs.Right=G:\fl-test\rs\b", "theme=$t" | Set-Content (Join-Path $prof 'settings.txt') -Encoding utf8
   if ($app -eq 'wpf') { $exe = Join-Path $S 'bench\app-ui\FileLabs.exe'; $cls = $null; $env:FILELABS_PROFILE = $prof; $env:FL_NOUPDATE = '1'; $env:FL_BENCH = '' }
-  else { $exe = "G:\Claude Projects\File Labs Rust\target\$Build\FileLabsRs.exe"; $cls = 'Window Class'; $env:FLR_PROFILE = $prof; $env:FLR_NOACTIVATE = ''; $env:FLR_TEST = ''; $env:FLR_BENCH = '' }
+  else { $exe = "G:\Claude Projects\File Labs Rust\target\$Build\FileLabs.exe"; $cls = 'Window Class'; $env:FLR_PROFILE = $prof; $env:FLR_NOACTIVATE = ''; $env:FLR_TEST = ''; $env:FLR_BENCH = '' }
   $fg = [Watch]::GetForegroundWindow()
   $proc = Start-Process $exe -PassThru
   $h = [IntPtr]::Zero; $sw = [Diagnostics.Stopwatch]::StartNew()

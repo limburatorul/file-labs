@@ -61,7 +61,7 @@ impl Bench {
         let file = std::env::var("FLR_BENCH").ok().filter(|f| !f.is_empty())?;
         let dir = std::env::var("FLR_BENCH_DIR").unwrap_or_default();
         let mut log = std::fs::OpenOptions::new().create(true).append(true).open(file).ok()?;
-        let _ = writeln!(log, "# File Labs Rust {}  {}  {}", crate::VERSION, chrono::Local::now().format("%H:%M:%S"), std::env::var("FLR_BENCH_NOTE").unwrap_or_default());
+        let _ = writeln!(log, "# File Labs {}  {}  {}", crate::VERSION, chrono::Local::now().format("%H:%M:%S"), std::env::var("FLR_BENCH_NOTE").unwrap_or_default());
         let nav = |name: &str, sub: &str| (name.to_string(), Action::Nav(format!("{dir}\\{sub}")));
         let steps = vec![
             nav("nav 100k cold", "f100k"), ("count".into(), Action::Count), nav("nav small", "small"), nav("nav 100k cached", "f100k"),

@@ -64,19 +64,23 @@ fn has_key(key: &str) -> bool {
 
 // ---- the default file manager, for this user only; off removes everything it added ----
 
-const VERB: &str = "filelabsrs";
+const VERB: &str = "filelabs";
 const WIN_E: &str = "Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-const BACKUP: &str = "Software\\Protagonist Labs\\File Labs Rust\\PreviousDefault";
+const BACKUP: &str = "Software\\Protagonist Labs\\File Labs\\PreviousDefault";
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "File Labs Rust";
-const OURS: &str = "filelabsrs.exe"; // the WPF app's FileLabs.exe is another app here: its verb is kept to give back
+const RUN_VALUE: &str = "File Labs";
+const OURS: &str = "filelabs.exe"; // any File Labs build, as File Labs 1.0 counted them
 
 pub fn is_default_file_manager() -> bool { is_default_at("") }
 fn is_default_at(root: &str) -> bool { get_str(&format!("{root}Software\\Classes\\Directory\\shell"), "").as_deref() == Some(VERB) }
 
 /// Folders and drives opened anywhere (the desktop, Start, other apps) open in this exe; Win+E too when `win_e`.
 /// Whatever was the default before (Explorer, the WPF File Labs, another manager) is kept and given back when switched off.
-pub fn set_default_file_manager(on: bool, exe: &str, win_e: bool) { set_default_at("", on, exe, win_e) }
+/// File Labs 1.0's Win+E agent value starts this exe hidden at sign-in (`--agent`), so Win+E works from the first press.
+pub fn set_default_file_manager(on: bool, exe: &str, win_e: bool) {
+    set_default_at("", on, exe, win_e);
+    if on { set_str(RUN, "File Labs Agent", &format!("\"{exe}\" --agent")); } else { del_value(RUN, "File Labs Agent"); }
+}
 
 fn set_default_at(root: &str, on: bool, exe: &str, win_e: bool) {
     let backup = format!("{root}{BACKUP}");
@@ -85,7 +89,7 @@ fn set_default_at(root: &str, on: bool, exe: &str, win_e: bool) {
         if on {
             if let Some(prev) = get_str(&shell, "").filter(|p| p != VERB && !p.is_empty()) { set_str(&backup, t, &prev); }
             set_str(&shell, "", VERB);
-            set_str(&format!("{shell}\\{VERB}"), "", "Open in File Labs Rust");
+            set_str(&format!("{shell}\\{VERB}"), "", "Open in File Labs");
             set_str(&format!("{shell}\\{VERB}"), "Icon", exe);
             set_str(&format!("{shell}\\{VERB}\\command"), "", &format!("\"{exe}\" \"%1\""));
         } else {
@@ -263,7 +267,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 WM_RBUTTONUP => {
                     // Windows' own small menu: the window back, or really quit
                     let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
-                    let _ = AppendMenuW(menu, MF_STRING, OPEN, windows::core::w!("Open File Labs Rust"));
+                    let _ = AppendMenuW(menu, MF_STRING, OPEN, windows::core::w!("Open File Labs"));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                     let _ = AppendMenuW(menu, MF_STRING, QUIT, windows::core::w!("Quit"));
                     let mut pt = POINT::default();
@@ -348,20 +352,25 @@ mod tests {
         set_str(&dir, "", "otherfm");
         set_str(&format!("{dir}\\otherfm\\command"), "", "other.exe \"%1\"");
         let cmd = format!("{root}{WIN_E}\\shell\\opennewwindow\\command");
-        set_str(&cmd, "", "\"C:\\Program Files\\ProtagonistLabs\\File Labs\\FileLabs.exe\"");
+        set_str(&cmd, "", "\"C:\\Tools\\Commander.exe\"");
 
-        set_default_at(root, true, "C:\\x\\FileLabsRs.exe", true);
+        set_default_at(root, true, "C:\\x\\FileLabs.exe", true);
         assert!(is_default_at(root));
-        assert_eq!(get_str(&format!("{dir}\\{VERB}\\command"), "").as_deref(), Some("\"C:\\x\\FileLabsRs.exe\" \"%1\""));
-        assert_eq!(get_str(&cmd, "").as_deref(), Some("\"C:\\x\\FileLabsRs.exe\""));
-        set_default_at(root, true, "C:\\x\\FileLabsRs.exe", true); // twice: the backup must still be the other app
+        assert_eq!(get_str(&format!("{dir}\\{VERB}\\command"), "").as_deref(), Some("\"C:\\x\\FileLabs.exe\" \"%1\""));
+        assert_eq!(get_str(&cmd, "").as_deref(), Some("\"C:\\x\\FileLabs.exe\""));
+        set_default_at(root, true, "C:\\x\\FileLabs.exe", true); // twice: the backup must still be the other app
         assert_eq!(get_str(&format!("{root}{BACKUP}"), "Directory").as_deref(), Some("otherfm"));
 
-        set_default_at(root, false, "C:\\x\\FileLabsRs.exe", true);
+        set_default_at(root, false, "C:\\x\\FileLabs.exe", true);
         assert!(!is_default_at(root));
         assert_eq!(get_str(&dir, "").as_deref(), Some("otherfm"));
         assert!(!has_key(&format!("{dir}\\{VERB}")));
-        assert_eq!(get_str(&cmd, "").as_deref(), Some("\"C:\\Program Files\\ProtagonistLabs\\File Labs\\FileLabs.exe\""));
+        assert_eq!(get_str(&cmd, "").as_deref(), Some("\"C:\\Tools\\Commander.exe\""));
+        // a Win+E left by File Labs 1.0 (another FileLabs.exe) is ours: never kept as the one to give back
+        set_str(&cmd, "", "\"C:\\Program Files\\ProtagonistLabs\\File Labs\\FileLabs.exe\"");
+        set_default_at(root, true, "C:\\x\\FileLabs.exe", true);
+        set_default_at(root, false, "C:\\x\\FileLabs.exe", true);
+        assert_eq!(get_str(&cmd, ""), None);
         // Drive had no default before: none is left
         assert_eq!(get_str(&format!("{root}Software\\Classes\\Drive\\shell"), ""), None);
         del_tree("Software\\ProtagonistLabs-RsTest");

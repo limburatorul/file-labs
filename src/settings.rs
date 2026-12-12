@@ -104,7 +104,7 @@ pub(crate) fn data_dir() -> PathBuf {
     // a portable copy (portable.txt beside the exe) keeps everything in Data beside it, so the folder can travel
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) { if dir.join("portable.txt").exists() { return dir.join("Data"); } }
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("ProtagonistLabs").join("File Labs Rust")
+    PathBuf::from(base).join("ProtagonistLabs").join("File Labs")
 }
 
 impl Settings {
@@ -209,6 +209,20 @@ impl Settings {
                         if k == format!("pins.{side}") { s.pins[i] = v.split(',').filter_map(|x| x.parse().ok()).collect(); }
                     }
                 }
+            }
+        }
+        // File Labs 1.0 kept Quick access in quickaccess.txt: a path a line, "# name" starting another list. Read once,
+        // until this version saves its own lists here
+        if !text.lines().any(|l| l.starts_with("quick=")) {
+            if let Ok(old) = std::fs::read_to_string(s.dir.join("quickaccess.txt")) {
+                let mut lists: Vec<(String, Vec<String>)> = Vec::new();
+                for l in old.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    match l.strip_prefix("# ").map(str::trim).filter(|n| !n.is_empty()) {
+                        Some(name) => lists.push((name.to_string(), Vec::new())),
+                        None => { if lists.is_empty() { lists.push(("Quick access".into(), Vec::new())); } lists.last_mut().unwrap().1.push(l.to_string()); }
+                    }
+                }
+                if !lists.is_empty() { s.quick_lists = lists; }
             }
         }
         // saved order first, then any section it doesn't name (one added in a later version)

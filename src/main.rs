@@ -15,6 +15,7 @@ mod reel;
 mod selftest;
 mod settings;
 mod theme;
+mod update;
 mod watch;
 
 use std::sync::mpsc::Receiver;
@@ -78,6 +79,8 @@ pub struct App {
     pub start_logged: bool,
     pub transfers_done_at: Option<Instant>,
     pub menu_ext: Option<shell::Extensions>, // Windows' extensions for the open right-click menu
+    update_at: Option<Instant>, // the last check for an update
+    update_asked: String,       // the version already asked about in this session
     tray_start: bool, // started by --tray: hidden on the second frame; maximized again when first shown // everything finished cleanly with the window open: it closes a moment later
 }
 
@@ -90,16 +93,32 @@ pub fn exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().int
 /// A test copy (FLR_PROFILE) changes nothing in Windows: no default file manager, no start at sign-in.
 pub fn test_copy() -> bool { std::env::var("FLR_PROFILE").is_ok_and(|p| !p.is_empty()) }
 
+/// Closing hides it by the clock instead of quitting: asked for, or Win+E is File Labs' (only a running copy catches it).
+pub fn stays(s: &Settings) -> bool { s.close_to_tray || (s.take_win_e && !test_copy() && shell::is_default_file_manager()) }
+
 fn main() -> eframe::Result {
     let started = Instant::now();
     bench::trace("main");
     let s = Settings::load();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let tray_start = args.iter().any(|a| a == "--tray");
+    let has = |a: &str| args.iter().any(|x| x == a);
+    // run by the installer, as the signed-in user: the cards sister apps read, then the switches it was given
+    if has("--installed") { ops::write_cards(&s.quick_lists); return Ok(()); }
+    if has("--set-default") || has("--unset-default") {
+        if !test_copy() { shell::set_default_file_manager(has("--set-default"), &exe(), s.take_win_e); }
+        return Ok(());
+    }
+    // --agent: File Labs 1.0's Win+E catcher, still in the Run key of whoever updated; this copy catches Win+E itself
+    let tray_start = has("--tray") || has("--agent");
     let path = path_arg(&args);
     // one copy per profile: a second start hands its folder to the running one, which comes forward
-    let class: String = format!("FileLabsRs {}", s.dir.display()).chars().take(200).collect();
-    let shell::Start::Running(host) = shell::Host::start(&class, if tray_start { "--tray" } else { &path }, include_bytes!("../assets/app.ico"), "File Labs Rust", |e| if let Some(bg) = BG.get() { bg.send(Msg::Host(e)) }) else { return Ok(()) };
+    let class: String = format!("FileLabs {}", s.dir.display()).chars().take(200).collect();
+    let shell::Start::Running(host) = shell::Host::start(&class, if tray_start { "--tray" } else { &path }, include_bytes!("../assets/app.ico"), "File Labs", |e| if let Some(bg) = BG.get() { bg.send(Msg::Host(e)) }) else { return Ok(()) };
+    if !test_copy() {
+        shell::hold_mutex(&format!("FileLabs-{}", std::env::var("USERNAME").unwrap_or_default())); // an update's installer waits while it is held
+        let quick = s.quick_lists.clone();
+        std::thread::spawn(move || ops::write_cards(&quick));
+    }
     let crash = s.dir.join("crash.txt"); // there is no console: a panic leaves its message and where it happened here
     std::panic::set_hook(Box::new(move |info| { let _ = std::fs::write(&crash, format!("{info}\n{}", std::backtrace::Backtrace::force_capture())); }));
     let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_transparent(true).with_min_inner_size([760.0, 420.0])
@@ -142,14 +161,14 @@ impl App {
         chrome::backdrop(hwnd, theme::backdrop_kind(&th, &s), &th);
         if let Some(h) = &host {
             h.set_window(hwnd);
-            h.tray(s.close_to_tray);
+            h.tray(stays(&s));
             h.hook_win_e(!test_copy() && s.take_win_e && shell::is_default_file_manager());
         }
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, tray_start, s,
+            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, update_asked: String::new(), tray_start, s,
         };
         // the first launch after an update: its release notes (a fresh install has none to show)
         if app.s.last_seen != VERSION {
@@ -241,6 +260,32 @@ impl App {
         }
     }
 
+    /// Asks GitHub for the latest release on a worker; `manual` from Settings, which shows the answer.
+    pub fn check_update(&mut self, manual: bool) {
+        self.update_at = Some(Instant::now());
+        let bg = self.bg.clone();
+        std::thread::spawn(move || bg.send(Msg::Update(update::check(), manual)));
+    }
+
+    /// A newer release is asked about once a session, or again when asked for from Settings.
+    fn update_found(&mut self, r: Result<Option<update::Release>, String>, manual: bool) {
+        if manual || matches!(r, Ok(Some(_))) {
+            self.d.settings_win.update = match &r {
+                Ok(Some(n)) => format!("File Labs {} is available.", n.version),
+                Ok(None) => format!("File Labs {VERSION} is the latest version."),
+                Err(e) => format!("Couldn't check for updates: {e}"),
+            };
+        }
+        let Ok(Some(n)) = r else { return };
+        if !manual && self.update_asked == n.version { return; }
+        self.update_asked = n.version.clone();
+        let (bg, owner) = (self.bg.clone(), self.hwnd);
+        std::thread::spawn(move || {
+            let text = format!("File Labs {} is available (you have {VERSION}).\n\nUpdate now? It downloads, is checked against what GitHub published, installs and opens again in about ten seconds.", n.version);
+            if shell::ask(owner, &text, "File Labs") { bg.send(Msg::UpdateNow(n)); }
+        });
+    }
+
     /// QuickLook follows the selection once it was asked for something, as it follows Explorer's.
     fn quicklook_follow(&mut self) {
         if !self.ql_used { return; }
@@ -302,6 +347,21 @@ impl App {
                     self.bg_tex = img.map(|i| (key, ctx.load_texture("background", i, egui::TextureOptions::LINEAR)));
                 },
                 Msg::Host(e) => self.host_event(e, ctx),
+                Msg::Update(r, manual) => self.update_found(r, manual),
+                Msg::UpdateNow(r) => {
+                    self.status = format!("Downloading File Labs {}\u{2026}", r.version);
+                    let bg = self.bg.clone();
+                    std::thread::spawn(move || bg.send(match update::download(&r) {
+                        Ok(path) => Msg::Setup(path),
+                        Err(e) => Msg::Error("Update", format!("File Labs {} couldn't be downloaded.\n{e}", r.version)),
+                    }));
+                }
+                Msg::Setup(path) => {
+                    self.s.save();
+                    // the installer waits for this copy to close, then installs and starts File Labs again
+                    if shell::start(&path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { self.host_event(shell::HostEvent::Quit, ctx); }
+                    else { self.inform("Update", "The installer didn't start.".into()); }
+                }
                 Msg::DupFolder(add, path) => dialogs::dup_folder(self, add, path),
                 Msg::BinStatus(text) => self.d.bin_status(text),
                 Msg::DeleteForever(paths) => self.confirmed(crate::dialogs::Confirmed::Delete(paths)),
@@ -527,7 +587,7 @@ impl eframe::App for App {
         }
         // the close button with Close to the notification area on: hidden instead, the icon brings it back
         if shell::session_ending() { QUITTING.store(true, std::sync::atomic::Ordering::Relaxed); }
-        if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && self.host.is_some() && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+        if ctx.input(|i| i.viewport().close_requested()) && stays(&self.s) && self.host.is_some() && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_tray(ctx);
         }
@@ -537,6 +597,9 @@ impl eframe::App for App {
             theme::install_fonts(ctx, &self.th, true);
         }
         self.messages(ctx);
+        // an update: 10 s after the start, then every hour, while the window is up (a start at sign-in asks nothing)
+        if !test_copy() && std::env::var("FL_NOUPDATE").is_err() && shell::is_window_visible(self.hwnd)
+            && self.update_at.map_or(self.started.elapsed().as_secs() > 10, |t| t.elapsed().as_secs() > 3600) { self.check_update(false); }
         self.background();
         self.quicklook_follow();
         if let Some(b) = &mut self.bench { b.frame(self.frame_start); }

@@ -86,7 +86,7 @@ pub struct Dialogs {
     pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub history_at: egui::Pos2, pub transfers: bool, pub dropbin: bool,
     prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, pub dupes: Option<Dupes>,
     checksum: Option<Checksum>, pub editor: Option<editor::Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
-    pub(crate) wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, chart: Vec<(f64, Vec<(u64, f64)>)>, chart_peak: f64, banner: Option<egui::TextureHandle>,
+    pub(crate) wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, chart: Vec<(f64, Vec<(u64, f64)>)>, chart_peak: f64, banners: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl Dialogs {
@@ -975,13 +975,15 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     // ---- What's new (WhatsNewWindow): every release under its month at the left, the one picked at the right under its month's picture ----
     if d.whats_new {
         let all = releases();
-        if d.banner.is_none() {
-            d.banner = image::load_from_memory(include_bytes!("../assets/whatsnew-2026-12.jpg")).ok().map(|img| {
-                let img = img.to_rgba8();
-                ctx.load_texture("whatsnew-2026-12", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR)
-            });
-        }
-        let (mut on, banner) = (d.wn_on.min(all.len().saturating_sub(1)), d.banner.clone());
+        // each month's picture (Marketing\banners), for the releases of that month; earlier ones have none
+        const BANNERS: [(&str, &[u8]); 4] = [("2026-09", include_bytes!("../assets/whatsnew-2026-09.jpg")), ("2026-10", include_bytes!("../assets/whatsnew-2026-10.jpg")),
+            ("2026-11", include_bytes!("../assets/whatsnew-2026-11.jpg")), ("2026-12", include_bytes!("../assets/whatsnew-2026-12.jpg"))];
+        let mut on = d.wn_on.min(all.len().saturating_sub(1));
+        let month = all.get(on).map(|r| r.date.format("%Y-%m").to_string()).unwrap_or_default();
+        let banner = d.banners.entry(month.clone()).or_insert_with(|| BANNERS.iter().find(|b| b.0 == month).and_then(|b| image::load_from_memory(b.1).ok()).map(|img| {
+            let img = img.to_rgba8();
+            ctx.load_texture(format!("whatsnew-{month}"), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR)
+        })).clone();
         let open = os_window(ctx, &mut wins, &look, "whatsnew", "What's new \u{2014} File Labs", [1240.0, 720.0], Some([700.0, 420.0]), egui::Margin { left: 18, right: 18, top: 16, bottom: 14 }, |ui| {
             let (down, up, close) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
             if down { on = (on + 1).min(all.len() - 1); }
@@ -1395,7 +1397,7 @@ pub struct SettingsWin {
     wheel: Option<egui::TextureHandle>,
     hsv: (f32, f32, f32),                // what the wheel and its brightness show
     hex: Option<String>,                 // the colour box while it is typed in
-    update: String,                      // Check for updates' answer
+    pub update: String,                  // Check for updates' answer
     look: Option<(String, i32, String)>, // theme, backdrop and accent the backdrop was last set for
 }
 
@@ -1765,6 +1767,7 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
     let mut reset: Option<(Vec<Group>, &str)> = None;
     let mut sister: Option<&str> = None;
     let mut whats_new = false;
+    let mut check_update = false;
     let sw = &mut d.settings_win;
     let s = &mut app.s;
     match sw.page {
@@ -1987,32 +1990,32 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
             if test_copy { hint(ui, th, "This is a test copy (FLR_PROFILE): it changes nothing in Windows, so these stay off."); }
             let exe = crate::exe();
             let mut default = shell::is_default_file_manager();
-            if switch(ui, th, &mut default, "Use File Labs Rust as the default file manager", !test_copy, 0.0) {
+            if switch(ui, th, &mut default, "Use File Labs as the default file manager", !test_copy, 0.0) {
                 shell::set_default_file_manager(default, &exe, s.take_win_e);
-                if let Some(h) = &app.host { h.hook_win_e(default && s.take_win_e); }
+                if let Some(h) = &app.host { h.hook_win_e(default && s.take_win_e); h.tray(crate::stays(s)); }
             }
-            hint(ui, th, "Opening a folder or drive (desktop, Start, other apps) and Win+E open File Labs Rust instead of File Explorer. Only your user account is changed, and switching this off removes everything it added. If you move FileLabsRs.exe, switch it off and on again.");
-            if switch(ui, th, &mut s.take_win_e, "Win+E opens File Labs Rust", !test_copy && default, 22.0) {
+            hint(ui, th, "Opening a folder or drive (desktop, Start, other apps) and Win+E open File Labs instead of File Explorer. Only your user account is changed, and switching this off removes everything it added. If you move FileLabs.exe, switch it off and on again. Win+E is caught by File Labs itself, so while this is on, closing the window keeps it by the clock and it starts hidden when you sign in.");
+            if switch(ui, th, &mut s.take_win_e, "Win+E opens File Labs", !test_copy && default, 22.0) {
                 shell::set_win_e(s.take_win_e, &exe);
-                if let Some(h) = &app.host { h.hook_win_e(s.take_win_e); }
+                if let Some(h) = &app.host { h.hook_win_e(s.take_win_e); h.tray(crate::stays(s)); }
             }
-            hint_in(ui, th, "Off: Win+E keeps opening File Explorer while folders still open in File Labs Rust.", 22.0);
+            hint_in(ui, th, "Off: Win+E keeps opening File Explorer while folders still open in File Labs.", 22.0);
             if switch(ui, th, &mut s.close_to_tray, "Close to the notification area", app.host.is_some(), 0.0) {
-                if let Some(h) = &app.host { h.tray(s.close_to_tray); }
+                if let Some(h) = &app.host { h.tray(crate::stays(s)); }
                 if !s.close_to_tray && !test_copy && shell::starts_with_windows() { shell::set_start_with_windows(false, &exe); }
             }
-            hint(ui, th, "Closing the window hides File Labs Rust next to the clock instead of quitting, so it opens again at once. Click its icon to bring it back; right-click the icon \u{2192} Quit to really close.");
+            hint(ui, th, "Closing the window hides File Labs next to the clock instead of quitting, so it opens again at once. Click its icon to bring it back; right-click the icon \u{2192} Quit to really close.");
             let mut start = shell::starts_with_windows();
             if switch(ui, th, &mut start, "Start with Windows, hidden next to the clock", !test_copy && app.host.is_some(), 22.0) {
                 shell::set_start_with_windows(start, &exe);
                 if start && !s.close_to_tray { s.close_to_tray = true; if let Some(h) = &app.host { h.tray(true); } }
             }
-            hint_in(ui, th, "Off unless you turn it on. File Labs Rust starts when you sign in and waits by the clock, so even the first window of the day opens at once; this also turns on Close to the notification area. It uses some memory while it waits.", 22.0);
+            hint_in(ui, th, "Off unless you turn it on. File Labs starts when you sign in and waits by the clock, so even the first window of the day opens at once; this also turns on Close to the notification area. It uses some memory while it waits.", 22.0);
         }),
         _ => {
             card(ui, th, |ui| {
                 heading(ui, th, "About", None);
-                para(ui, format!("File Labs Rust {} \u{00B7} Protagonist Labs\nTransfers run on the Ferry engine. Settings live in {}", crate::VERSION, s.dir.display()), 12.0, muted(th), 0.0);
+                para(ui, format!("File Labs {} \u{00B7} Protagonist Labs\nTransfers run on the Ferry engine. Settings live in {}", crate::VERSION, s.dir.display()), 12.0, muted(th), 0.0);
                 // the last start, from startup.log (a start hidden at sign-in isn't timed: the one before shows)
                 if let Some(last) = std::fs::read_to_string(s.dir.join("startup.log")).ok().and_then(|t| t.lines().last().map(str::to_string)) {
                     ui.add_space(6.0);
@@ -2020,7 +2023,7 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 }
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    if tab_button(ui, th, "Check for updates", egui::vec2(12.0, 6.0)).clicked() { sw.update = "This build has no update feed: a new build replaces FileLabsRs.exe.".into(); }
+                    if tab_button(ui, th, "Check for updates", egui::vec2(12.0, 6.0)).clicked() { check_update = true; }
                     ui.add_space(6.0);
                     if tab_button(ui, th, "What\u{2019}s new", egui::vec2(12.0, 6.0)).clicked() { whats_new = true; }
                     if !sw.update.is_empty() { ui.add_space(10.0); ui.label(RichText::new(&sw.update).font(theme::ui_font(11.0)).color(muted(th))); }
@@ -2063,6 +2066,7 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
         }
     }
     if whats_new { d.whats_new = true; }
+    if check_update { d.settings_win.update = "Checking\u{2026}".into(); app.check_update(true); }
     if let Some((groups, text)) = reset { d.confirm(text.to_string(), Confirmed::Reset(groups)); }
     if let Some(id) = sister { crate::ops::start_sister(id); }
 }
