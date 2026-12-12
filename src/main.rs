@@ -318,9 +318,13 @@ impl App {
                     }
                     if side == 0 && self.panes[0].listed { bench::trace("listed"); }
                 }
-                Msg::Patched { side, version, remeasure } => {
+                Msg::Patched { side, version, remeasure, cached } => {
                     let p = &mut self.panes[side];
-                    if version == p.version { p.loading = false; p.listed = true; p.count_selection(); p.apply_pending(); if remeasure { self.passes.measure(p, ctx); } }
+                    if version == p.version {
+                        p.loading = false; p.listed = true; p.count_selection(); p.apply_pending();
+                        // from the cache, the folder is new on screen: icons, sizes, versions and its watcher start now
+                        if cached { self.after_show(side, ctx); } else if remeasure { self.passes.measure(p, ctx); }
+                    }
                 }
                 Msg::Sorted { side, listing, sort, order } => self.panes[side].sorted(listing, sort, order),
                 Msg::Prefetched { side, item } => self.panes[side].prefetched(item),
