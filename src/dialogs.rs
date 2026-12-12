@@ -16,8 +16,8 @@ use crate::App;
 mod editor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Ask { NewList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
-pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), Gather(Vec<PathBuf>, String), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>) }
+pub enum Ask { NewList, RenameList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
+pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), Gather(Vec<PathBuf>, String), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>), DeleteList(usize) }
 
 struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool }
 struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: String, focus: bool }
@@ -349,7 +349,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     // ---- a question with one line of text (PromptDialog.Ask): 440 wide, as tall as it needs ----
     let mut accept = None;
     if let Some(p) = &mut d.prompt {
-        let ok = match p.ask { Ask::NewList => "Create", Ask::SelectPattern(true) => "Select", Ask::SelectPattern(false) => "Deselect", Ask::Group => "Group",
+        let ok = match p.ask { Ask::NewList => "Create", Ask::RenameList => "Rename", Ask::SelectPattern(true) => "Select", Ask::SelectPattern(false) => "Deselect", Ask::Group => "Group",
             Ask::CopyTo(true) => "Copy", Ask::CopyTo(false) => "Move", Ask::ExtractTo => "Extract", Ask::NewFile => "Create" };
         let dests: Vec<String> = if let Ask::CopyTo(_) = p.ask { app.s.destinations.iter().chain(app.s.pins().iter()).take(10).cloned().collect() } else { Vec::new() };
         let open = os_window(ctx, &mut wins, &look, "prompt", &p.title.clone(), [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {

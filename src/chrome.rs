@@ -231,6 +231,23 @@ fn side_card(ui: &mut Ui, th: &Theme, add: impl FnOnce(&mut Ui)) -> Response {
     r
 }
 
+/// Quick access's lists: which is shown (with how many it holds), a new one, renaming, deleting (asked first).
+fn lists_menu(app: &mut App, ui: &mut Ui) {
+    for i in 0..app.s.quick_lists.len() {
+        let (name, n) = (&app.s.quick_lists[i].0, app.s.quick_lists[i].1.len());
+        if ui.selectable_label(i == app.s.quick_list, format!("{name}  ({n})")).clicked() { app.s.quick_list = i; app.s.dirty = true; ui.close_menu(); }
+    }
+    ui.separator();
+    if ui.button("New list…").clicked() { app.d.ask(crate::dialogs::Ask::NewList, "New Quick access list", "Name of the list", "New list"); ui.close_menu(); }
+    let name = app.s.quick_lists[app.s.quick_list].0.clone();
+    if ui.button("Rename this list…").clicked() { app.d.ask(crate::dialogs::Ask::RenameList, "Rename the list", "Name of the list", &name); ui.close_menu(); }
+    if app.s.quick_lists.len() > 1 && ui.button("Delete this list…").clicked() {
+        let n = app.s.pins().len();
+        app.d.confirm(format!("Delete the list \u{201c}{name}\u{201d}{}? The folders themselves stay where they are.", if n > 0 { format!(" and its {n} pin{}", if n == 1 { "" } else { "s" }) } else { String::new() }), crate::dialogs::Confirmed::DeleteList(app.s.quick_list));
+        ui.close_menu();
+    }
+}
+
 /// The sidebar's Folders: Explorer's navigation tree, drives first, each branch read when it opens.
 #[derive(Default)]
 pub struct Tree { pub open: std::collections::HashSet<String>, pub kids: std::collections::HashMap<String, Vec<String>> }
@@ -363,32 +380,53 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 // Quick access: the pinned folders of the list in use
                 let list_name = app.s.quick_lists[app.s.quick_list].0.clone();
                 let (open, head) = section(ui, &th, &mut app.s, "quick", &list_name);
-                head.context_menu(|ui| {
-                    for i in 0..app.s.quick_lists.len() {
-                        if ui.selectable_label(i == app.s.quick_list, app.s.quick_lists[i].0.clone()).clicked() { app.s.quick_list = i; app.s.dirty = true; ui.close_menu(); }
-                    }
-                    ui.separator();
-                    if ui.button("New list…").clicked() { app.d.ask(crate::dialogs::Ask::NewList, "New Quick access list", "Name of the list", "New list"); ui.close_menu(); }
-                    if app.s.quick_lists.len() > 1 && ui.button("Delete this list").clicked() { let at = app.s.quick_list; app.s.quick_lists.remove(at); app.s.quick_list = 0; app.s.dirty = true; ui.close_menu(); }
-                });
+                head.context_menu(|ui| lists_menu(app, ui));
+                // the ⋯ on the header: the same menu, for those who don't right-click
+                let dots = ui.interact(Rect::from_center_size(pos2(head.rect.right() - 30.0, head.rect.center().y), vec2(22.0, 22.0)), Id::new("quick-dots"), Sense::click()).on_hover_text("Lists");
+                crate::pane_ui::popup_with(ui, &dots, false, egui::PopupCloseBehavior::CloseOnClick, |ui| lists_menu(app, ui));
                 if open {
                     let pins = app.s.pins().clone();
-                    if pins.is_empty() { ui.horizontal(|ui| { ui.add_space(6.0); ui.label(egui::RichText::new("Ctrl+D pins a folder here").font(theme::ui_font(11.0)).color(th.faint)); }); }
+                    if pins.is_empty() { ui.horizontal(|ui| { ui.add_space(6.0); ui.label(egui::RichText::new("Ctrl+D pins a folder here, or drag one in").font(theme::ui_font(11.0)).color(th.faint)); }); }
+                    let mut rows: Vec<Rect> = Vec::new();
+                    let mut dropped_pin: Option<usize> = None;
                     for (i, pin) in pins.iter().enumerate() {
                         let resp = row(ui, &th, side_icon(&mut app.side_icons, &app.bg, pin), '\u{E8B7}', theme::hex("#FACC15"), &pane::title_of(pin), pin.to_lowercase() == here);
+                        let resp = resp.interact(Sense::click_and_drag()).on_hover_text(pin);
+                        rows.push(resp.rect);
+                        if resp.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
+                        if resp.drag_stopped() { dropped_pin = Some(i); }
                         if resp.clicked() { acts.push(Act::Navigate(side, pin.clone())); }
                         if resp.middle_clicked() { acts.push(Act::NewTab(side, pin.clone(), false)); }
+                        let list_name = list_name.clone();
                         resp.context_menu(|ui| {
                             if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, pin.clone(), true)); ui.close_menu(); }
                             if ui.button("Open in the other pane").clicked() { acts.push(Act::Navigate(1 - side, pin.clone())); ui.close_menu(); }
-                            if i > 0 && ui.button("Move up").clicked() { app.s.pins_mut().swap(i, i - 1); ui.close_menu(); }
-                            if ui.button("Unpin").clicked() { app.s.pins_mut().retain(|p| p != pin); ui.close_menu(); }
+                            if app.s.quick_lists.len() > 1 { ui.menu_button("Move to list", |ui| {
+                                let cur = app.s.quick_list;
+                                for k in (0..app.s.quick_lists.len()).filter(|&k| k != cur) {
+                                    if ui.button(app.s.quick_lists[k].0.clone()).clicked() {
+                                        app.s.pins_mut().retain(|p| p != pin);
+                                        if !app.s.quick_lists[k].1.iter().any(|p| p.eq_ignore_ascii_case(pin)) { app.s.quick_lists[k].1.push(pin.clone()); }
+                                        ui.close_menu();
+                                    }
+                                }
+                            }); }
+                            ui.separator();
+                            if ui.button(format!("Remove from {list_name}")).clicked() { app.s.pins_mut().retain(|p| p != pin); ui.close_menu(); }
+                            if ui.button("Properties").clicked() { shell::properties(app.hwnd, &[std::path::PathBuf::from(pin)]); ui.close_menu(); }
                         });
+                    }
+                    // a pin dragged along the list goes where it was let go
+                    if let (Some(i), Some(pt)) = (dropped_pin, ui.ctx().pointer_interact_pos()) {
+                        if let Some(j) = rows.iter().position(|r| r.y_range().contains(pt.y)).or_else(|| (pt.y > rows.last().map_or(0.0, |r| r.bottom())).then(|| rows.len() - 1)) {
+                            if j != i { let p = app.s.pins_mut(); let moved = p.remove(i); p.insert(j, moved); }
+                        }
                     }
                 }
                 }
                 "favorites" => {
                 if section(ui, &th, &mut app.s, "favorites", "Favorites").0 {
+                    // a right-click on a favorite: Windows' own menu, as File Labs gives it
                     let resp = row(ui, &th, side_icon(&mut app.side_icons, &app.bg, THIS_PC), '\u{E7F8}', theme::hex("#60A5FA"), "This PC", here == THIS_PC.to_lowercase());
                     if resp.clicked() { acts.push(Act::Navigate(side, THIS_PC.into())); }
                     for f in app.favorites.iter().filter(|f| !app.s.sidebar_hidden.contains(&f.name)) {
@@ -397,10 +435,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                         let resp = row(ui, &th, side_icon(&mut app.side_icons, &app.bg, &path), glyph, theme::hex(color), &f.name, path.to_lowercase() == here);
                         if resp.clicked() { acts.push(Act::Navigate(side, path.clone())); }
                         if resp.middle_clicked() { acts.push(Act::NewTab(side, path.clone(), false)); }
-                        resp.context_menu(|ui| {
-                            if ui.button("Open in new tab").clicked() { acts.push(Act::NewTab(side, path.clone(), true)); ui.close_menu(); }
-                            if ui.button("Open in the other pane").clicked() { acts.push(Act::Navigate(1 - side, path.clone())); ui.close_menu(); }
-                        });
+                        if resp.secondary_clicked() { let (x, y) = crate::ops::cursor_screen(); shell::context_menu(app.hwnd, &[std::path::PathBuf::from(&path)], x, y); }
                     }
                     if row(ui, &th, side_icon(&mut app.side_icons, &app.bg, RECYCLE_BIN), '\u{E74D}', th.dim, "Recycle Bin", false).clicked() { app.d.open_bin(&app.bg); }
                 }
@@ -446,6 +481,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 }
                 _ => if section(ui, &th, &mut app.s, "tree", "Folders").0 { folder_tree(app, ui, &th, side, &here, acts); },
             });
+            if key == "quick" { app.quick_rect = card.rect; }
             if let Some(from) = card.dnd_hover_payload::<String>() {
                 if *from != *key {
                     let after = ui.ctx().pointer_hover_pos().is_some_and(|p| p.y > card.rect.center().y);

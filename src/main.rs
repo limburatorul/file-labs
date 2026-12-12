@@ -46,7 +46,8 @@ pub struct App {
     pub undo: Vec<ops::UndoEntry>,
     pub undoing: bool,
     pub dropbin: Vec<String>,
-    pub bin_rect: egui::Rect, // the Drop bin, or its button: files dropped there go in
+    pub bin_rect: egui::Rect,
+    pub quick_rect: egui::Rect, // Quick access's card: folders dropped there are pinned // the Drop bin, or its button: files dropped there go in
     pub tree: chrome::Tree,
     pub side_icons: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     pub cut: Vec<String>,
@@ -141,7 +142,7 @@ impl App {
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
-            cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, transfers_done_at: None, tray_start, s,
         };
         // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab

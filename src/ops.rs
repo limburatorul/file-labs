@@ -614,6 +614,7 @@ impl App {
             }
             Confirmed::Gather(sources, dest) => { self.d.gather_ok = true; self.submit(ferry::Kind::Move, sources, dest); }
             Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
+            Confirmed::DeleteList(at) => if at < self.s.quick_lists.len() && self.s.quick_lists.len() > 1 { self.s.quick_lists.remove(at); self.s.quick_list = 0; self.s.dirty = true; },
             Confirmed::Recycle(paths) => self.recycle_undoably(paths), // Duplicates: Ctrl+Z in the main window brings them back
             Confirmed::Reset(groups) => {
                 let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale);
@@ -630,6 +631,7 @@ impl App {
         let text = text.trim().to_string();
         if text.is_empty() { return; }
         match ask {
+            Ask::RenameList => { let at = self.s.quick_list; self.s.quick_lists[at].0 = text; self.s.dirty = true; }
             Ask::NewList => { self.s.quick_lists.push((text, Vec::new())); self.s.quick_list = self.s.quick_lists.len() - 1; self.s.dirty = true; }
             Ask::SelectPattern(on) => self.panes[side].select_pattern(&text, on),
             Ask::CopyTo(copy) => self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, text),
@@ -817,6 +819,14 @@ impl App {
         if files.is_empty() { return; }
         let at = self.client_cursor(ctx);
         if self.bin_rect.contains(at) { return self.to_drop_bin(files); }
+        if self.quick_rect.contains(at) { // folders dropped on Quick access are pinned to the list in use
+            let dirs: Vec<String> = files.iter().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).collect();
+            let pins = self.s.pins_mut();
+            let new: Vec<String> = dirs.into_iter().filter(|d| !pins.iter().any(|p| p.eq_ignore_ascii_case(d))).collect();
+            let n = new.len();
+            pins.extend(new);
+            return self.say(if n == 0 { "Only folders are pinned, each once".to_string() } else { format!("Pinned {}", plural(n, "folder")) });
+        }
         let side = (0..2).find(|&i| self.pane_rects[i].contains(at)).unwrap_or(self.active);
         let p = &self.panes[side];
         // on a folder's row it goes into that folder (not into one of the dragged folders themselves)
