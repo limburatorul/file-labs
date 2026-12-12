@@ -22,6 +22,10 @@ pub struct Progress {
     pub stop: AtomicBool,
 }
 
+/// What makes two files duplicates: the bytes, or (looser, nothing read) the name and size, or the name alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Match { #[default] Content, NameAndSize, Name }
+
 #[derive(Clone, Debug)]
 pub struct DupFile {
     pub path: PathBuf,
@@ -75,13 +79,18 @@ fn group_by_hash(files: Vec<DupFile>, length: u64, buf: &mut [u8], progress: &Pr
     by.into_values().filter(|g| g.len() > 1).collect()
 }
 
-fn waste(g: &[DupFile]) -> u64 {
-    if g[0].is_shortcut { 0 } else { g[0].size * (g.len() as u64 - 1) }
+/// What deleting all but one of a group frees: nothing for shortcuts; matched by name the sizes may differ, so all but the biggest.
+pub fn waste(g: &[DupFile], by: Match) -> u64 {
+    match by {
+        Match::Content if g[0].is_shortcut => 0,
+        Match::Content => g[0].size * (g.len() as u64 - 1),
+        _ => g.iter().map(|f| f.size).sum::<u64>() - g.iter().map(|f| f.size).max().unwrap_or(0),
+    }
 }
 
 /// Groups of two or more: files with the same content (size, then first 64 KB, then the whole), and shortcuts
 /// with the same target. Biggest waste first. Stopped through `progress.stop`: returns what it has, which is nothing.
-pub fn find_duplicates(roots: &[PathBuf], recursive: bool, hidden: bool, progress: &Progress,
+pub fn find_duplicates(roots: &[PathBuf], recursive: bool, hidden: bool, by: Match, progress: &Progress,
                        shortcut_target: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<Vec<DupFile>> {
     let mut all = Vec::new();
     let mut seen = HashSet::new(); // a folder inside another listed one adds nothing twice
@@ -91,6 +100,18 @@ pub fn find_duplicates(roots: &[PathBuf], recursive: bool, hidden: bool, progres
         all.extend(found.into_iter().filter(|f| seen.insert(f.path.to_string_lossy().to_lowercase())));
     }
     if progress.stop.load(Relaxed) { return Vec::new(); }
+
+    // by name (and size): nothing is read
+    if by != Match::Content {
+        let mut by_name: HashMap<String, Vec<DupFile>> = HashMap::new();
+        for f in all {
+            let name = f.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            by_name.entry(if by == Match::Name { name } else { format!("{name}|{}", f.size) }).or_default().push(f);
+        }
+        let mut groups: Vec<Vec<DupFile>> = by_name.into_values().filter(|g| g.len() > 1).collect();
+        groups.sort_by(|a, b| waste(b, by).cmp(&waste(a, by)).then(b.len().cmp(&a.len())));
+        return groups;
+    }
 
     let (links, files): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| f.is_shortcut);
     let mut groups: Vec<Vec<DupFile>> = Vec::new();
@@ -121,7 +142,7 @@ pub fn find_duplicates(roots: &[PathBuf], recursive: bool, hidden: bool, progres
         groups.extend(group_by_hash(alike, u64::MAX, &mut buf, progress));
     }
     if progress.stop.load(Relaxed) { return Vec::new(); }
-    groups.sort_by(|a, b| waste(b).cmp(&waste(a)).then(b.len().cmp(&a.len())));
+    groups.sort_by(|a, b| waste(b, by).cmp(&waste(a, by)).then(b.len().cmp(&a.len())));
     groups
 }
 
@@ -167,9 +188,14 @@ mod tests {
         };
         let roots = [p.to_path_buf(), p.join("sub")]; // sub listed twice counts once
         let prog = Progress::default();
-        let flat = find_duplicates(&roots[..1], false, false, &prog, &target);
+        let flat = find_duplicates(&roots[..1], false, false, Match::Content, &prog, &target);
         assert_eq!(names(&flat), vec![vec!["s1.txt", "s2.txt"], vec!["a.lnk", "b.lnk"]]);
-        let deep = find_duplicates(&roots, true, false, &prog, &target);
+        let deep = find_duplicates(&roots, true, false, Match::Content, &prog, &target);
+        // by name: s1.txt in two places? no; same name and size: none here, by name alone: none either
+        assert!(find_duplicates(&roots, true, false, Match::Name, &prog, &target).is_empty());
+        fs::write(p.join("sub/s1.txt"), "other").unwrap(); // same name and size, other content
+        assert_eq!(names(&find_duplicates(&roots, true, false, Match::NameAndSize, &prog, &target)), vec![vec!["s1.txt", "s1.txt"]]);
+        assert!(find_duplicates(&roots, true, false, Match::Content, &prog, &target).iter().all(|g| g.iter().filter(|f| f.path.ends_with("sub/s1.txt")).count() == 0));
         // biggest waste first: the 200 KB pair, then the 5-byte pair, then the shortcuts (waste 0)
         assert_eq!(names(&deep), vec![vec!["big1.bin", "big2.bin"], vec!["s1.txt", "s2.txt"], vec!["a.lnk", "b.lnk"]]);
         assert!(prog.files_seen.load(Relaxed) > 0 && prog.bytes_hashed.load(Relaxed) > 0);
@@ -177,7 +203,7 @@ mod tests {
         // stop
         let stopped = Progress::default();
         stopped.stop.store(true, Relaxed);
-        assert!(find_duplicates(&roots, true, false, &stopped, &target).is_empty());
+        assert!(find_duplicates(&roots, true, false, Match::Content, &stopped, &target).is_empty());
     }
 
     #[test]

@@ -261,10 +261,25 @@ pub fn pick_picture(owner: isize, title: &str) -> Option<PathBuf> {
         let t = wide(title);
         let _ = dlg.SetTitle(PCWSTR(t.as_ptr()));
         let _ = dlg.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp") }]);
-        dlg.Show(Some(windows::Win32::Foundation::HWND(owner as _))).ok()?;
-        let name = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok();
-        CoTaskMemFree(Some(name.0 as _));
-        path.map(PathBuf::from)
+        picked(&dlg, owner)
     }
+}
+
+/// Windows' own folder picker, owned by `owner`; None when cancelled. As pick_picture: on a thread of its own.
+pub fn pick_folder(owner: isize, title: &str) -> Option<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let t = wide(title);
+        let _ = dlg.SetTitle(PCWSTR(t.as_ptr()));
+        let _ = dlg.SetOptions(dlg.GetOptions().ok()? | FOS_PICKFOLDERS);
+        picked(&dlg, owner)
+    }
+}
+
+unsafe fn picked(dlg: &IFileOpenDialog, owner: isize) -> Option<PathBuf> {
+    dlg.Show(Some(windows::Win32::Foundation::HWND(owner as _))).ok()?;
+    let name = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let path = name.to_string().ok();
+    CoTaskMemFree(Some(name.0 as _));
+    path.map(PathBuf::from)
 }

@@ -126,6 +126,11 @@ impl Script {
             let side = if w.get(1) == Some(&"R") { 1 } else { 0 };
             match w[0] {
                 "setpage" => app.d.settings_win.page = w[1].parse().unwrap_or(0),
+                "open" => match w[1] { // a window the sidebar's buttons open; close: the one on top, as Esc
+                    "help" => app.d.help = true, "whatsnew" => app.d.whats_new = true, "transfers" => app.d.transfers = true,
+                    "history" => app.d.history = true, "bin" => app.d.open_bin(&app.bg), "dropbin" => app.d.dropbin = true,
+                    _ => { app.d.close_top(); }
+                },
                 "shot" => { self.shot = Some(w[1].to_string()); ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done

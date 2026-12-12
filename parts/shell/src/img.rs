@@ -141,6 +141,18 @@ pub fn overlay(path: &Path) -> Option<Image> {
     }
 }
 
+/// The small icon Windows shows for a type (".txt"), from the registry alone: no file needed.
+pub fn type_icon(ext: &str) -> Option<Image> {
+    let w = wide(&format!("x{ext}"));
+    unsafe {
+        let mut fi = SHFILEINFOW::default();
+        if SHGetFileInfoW(PCWSTR(w.as_ptr()), FILE_ATTRIBUTE_NORMAL, Some(&mut fi), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) == 0 || fi.hIcon.is_invalid() { return None; }
+        let img = hicon_image(fi.hIcon);
+        let _ = DestroyIcon(fi.hIcon);
+        img
+    }
+}
+
 static TYPES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 /// What Explorer calls a type ("Text Document", "File folder"), asked of the shell once per extension:

@@ -143,13 +143,13 @@ impl App {
                     Err(e) => self.say(format!("Can't create a folder here: {e}")),
                 }
             },
-            Cmd::NewFile => if p.can_write() { self.d.ask(Ask::NewFile, "New file", "Name", "New file"); },
+            Cmd::NewFile => if p.can_write() { self.d.ask(Ask::NewFile, "New file", "", "New file"); },
             Cmd::CopyOther | Cmd::MoveOther => {
                 if self.s.single_pane { self.d.ask(Ask::CopyTo(cmd == Cmd::CopyOther), if cmd == Cmd::CopyOther { "Copy to" } else { "Move to" }, "Folder", &self.s.destinations.first().cloned().unwrap_or_default()); }
                 else { self.transfer(side, if cmd == Cmd::CopyOther { ferry::Kind::Copy } else { ferry::Kind::Move }, other); }
             }
             Cmd::CopyTo | Cmd::MoveTo => self.d.ask(Ask::CopyTo(cmd == Cmd::CopyTo), if cmd == Cmd::CopyTo { "Copy to" } else { "Move to" }, "Folder", &self.s.destinations.first().cloned().unwrap_or(other)),
-            Cmd::Group => if !sel.is_empty() && p.can_write() { self.d.ask(Ask::Group, "Group into new folder", "Folder name", "New folder"); },
+            Cmd::Group => if !sel.is_empty() && p.can_write() { self.d.ask(Ask::Group, "Group into new folder", &format!("Move the {} into a new folder named", if sel.len() == 1 { "selected item".to_string() } else { format!("{} selected items", sel.len()) }), "New folder"); },
             Cmd::Zip => if let (Some(first), true) = (first, p.can_write()) {
                 let stem = p.entry(first).name.rsplit_once('.').map(|(s, _)| s.to_string()).filter(|s| !s.is_empty() && !p.entry(first).is_dir).unwrap_or_else(|| p.entry(first).name.to_string());
                 let zip = join(&dir, &tools::names::new_name(Path::new(&dir), &stem, ".zip"));
@@ -197,7 +197,7 @@ impl App {
             Cmd::Refresh => { self.status.clear(); p.refresh(&mut self.s, &self.bg); }
             Cmd::SelectAll => p.select_all(),
             Cmd::Invert => p.invert_selection(),
-            Cmd::SelectPattern | Cmd::DeselectPattern => self.d.ask(Ask::SelectPattern(cmd == Cmd::SelectPattern), if cmd == Cmd::SelectPattern { "Select by pattern" } else { "Deselect by pattern" }, "Pattern (*.jpg;*.png)", "*.*"),
+            Cmd::SelectPattern | Cmd::DeselectPattern => self.d.ask(Ask::SelectPattern(cmd == Cmd::SelectPattern), if cmd == Cmd::SelectPattern { "Select" } else { "Deselect" }, "Files matching (several: *.jpg;*.png)", "*.*"),
             Cmd::Pin => if p.can_write() {
                 let pins = self.s.pins_mut();
                 if pins.iter().any(|x| x.eq_ignore_ascii_case(&dir)) { pins.retain(|x| !x.eq_ignore_ascii_case(&dir)); self.say("Unpinned"); } else { pins.push(dir); self.say("Pinned to Quick access"); }
@@ -327,18 +327,19 @@ impl App {
         if paths.is_empty() { return; }
         if let Some((zip, inner)) = p.archive.clone() {
             let names = p.selected_names();
-            self.d.confirm(format!("Delete {} from {}? This can't be undone.", plural(names.len(), "item"), name_of(&zip)), Confirmed::FromArchive { zip, inner, names });
+            self.d.confirm(format!("Delete {} item(s) from {}?\nThey are taken out of the archive for good: the Recycle Bin doesn't hold them.", names.len(), name_of(&zip)), Confirmed::FromArchive { zip, inner, names });
             return;
         }
         if !p.can_write() && !p.in_search() { return; }
-        let what = if let [one] = &paths[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { plural(paths.len(), "item") };
+        let what = if let [one] = &paths[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", paths.len()) };
         if !forever && shell::recycle_bin_enabled(Path::new(&pane::drive_root(&paths[0].to_string_lossy()))) {
             self.undo.push(Undo::Recycled(paths.clone()));
             let n = paths.len();
             work(&self.bg, move || shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))));
         } else {
             if self.s.delete_sound { unsafe { MessageBeep(0x30) }; } // the warning's sound, as Windows' own question plays it
-            self.d.confirm(format!("Delete {what} permanently? This can't be undone."), Confirmed::Delete(paths));
+            let detail = if forever { "They will not go to the Recycle Bin." } else { "The Recycle Bin is turned off on this drive, so this can't be undone." };
+            self.d.confirm(format!("Permanently delete {what}?\n{detail}"), Confirmed::Delete(paths));
         }
     }
 
@@ -349,13 +350,18 @@ impl App {
                 work(&self.bg, move || shell::delete_forever(&paths).map(|_| { if sound { windows_sound("EmptyRecycleBin"); } format!("{} deleted", plural(n, "item")) }));
             }
             Confirmed::FromArchive { zip, inner, names } => work(&self.bg, move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
-            Confirmed::EmptyBin => { let bg = self.bg.clone(); work(&self.bg, move || { let r = shell::bin_empty().map(|_| "Recycle Bin emptied".to_string()); bg.send(Msg::Bin(shell::bin_list())); r }); }
+            Confirmed::Recycle(paths) => { // Duplicates: Ctrl+Z in the main window brings them back
+                self.undo.push(Undo::Recycled(paths.clone()));
+                let n = paths.len();
+                let bg = self.bg.clone();
+                work(&self.bg, move || { let r = shell::recycle(&paths).map(|_| format!("{} moved to the Recycle Bin", plural(n, "item"))); bg.send(Msg::RefreshAll); r });
+            }
             Confirmed::Reset(groups) => {
                 let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale);
                 for g in groups { self.s.reset(g); }
                 crate::dialogs::settings_changed(self, &self.bg.ctx.clone(), true, before);
             }
-            Confirmed::BinDelete(ids) => { let bg = self.bg.clone(); work(&self.bg, move || { let r = shell::bin_delete(&ids).map(|_| format!("{} deleted", plural(ids.len(), "item"))); bg.send(Msg::Bin(shell::bin_list())); r }); }
+            Confirmed::BinDelete(ids) => { let bg = self.bg.clone(); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_delete(&ids) { Ok(()) => format!("Deleted {} item(s)", ids.len()), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); }); }
         }
     }
 

@@ -1,6 +1,6 @@
-//! The app's windows, as floating panels inside the main window: prompts, Transfers, Settings, Help, multi-rename,
-//! duplicates, checksum, the Recycle Bin, the Drop bin, the editor.
-use std::collections::HashSet;
+//! The app's windows, each a Windows window of its own as in File Labs: prompts, Transfers, Settings, Help, What's new,
+//! multi-rename, New file, duplicates, checksum, the Recycle Bin, History, the editor.
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -15,21 +15,60 @@ use crate::App;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask { NewList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
-pub enum Confirmed { Delete(Vec<PathBuf>), FromArchive { zip: String, inner: String, names: Vec<String> }, EmptyBin, BinDelete(Vec<String>), Reset(Vec<Group>) }
+pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), FromArchive { zip: String, inner: String, names: Vec<String> }, BinDelete(Vec<String>), Reset(Vec<Group>) }
 
-struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool, extra: usize }
-struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: u32, step: u32, digits: u32 }
-struct Dupes { progress: Arc<tools::dupes::Progress>, groups: Option<Vec<Vec<tools::dupes::DupFile>>>, checked: HashSet<PathBuf> }
-struct Checksum { path: String, result: Option<Result<String, String>>, expect: String, cancel: Arc<AtomicBool>, percent: Arc<AtomicU64> }
+struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool }
+struct MultiRename { dir: String, items: Vec<tools::rename::Item>, pattern: String, ext: String, find: String, replace: String, start: String, focus: bool }
+struct NewFile { pick: usize, name: String, focus: bool, cancel: bool }
+struct Dupes {
+    roots: Vec<PathBuf>, subfolders: bool, by: tools::dupes::Match,
+    progress: Arc<tools::dupes::Progress>, groups: Option<Vec<Vec<tools::dupes::DupFile>>>, stopped: bool,
+    checked: HashSet<PathBuf>, anchor: Option<usize>, status: String,
+}
+struct Checksum { path: String, result: Option<Result<String, String>>, shown: bool, cancel: Arc<AtomicBool>, percent: Arc<AtomicU64> }
 struct Editor { path: String, text: String, saved: String, other: Option<(String, String)>, note: String }
-struct Bin { items: Option<Vec<shell::BinItem>>, checked: HashSet<String> }
+struct Bin { items: Option<Vec<shell::BinItem>>, checked: HashSet<String>, anchor: Option<usize>, status: String }
+
+impl Dupes {
+    /// A search from the start, on a thread of its own: the one running stops.
+    fn search(&mut self, hidden: bool, bg: &Bg) {
+        self.progress.stop.store(true, Relaxed);
+        let progress = Arc::new(tools::dupes::Progress::default());
+        (self.progress, self.groups, self.stopped, self.status) = (progress.clone(), None, false, String::new());
+        self.checked.clear();
+        let (roots, sub, by, bg) = (self.roots.clone(), self.subfolders, self.by, bg.clone());
+        std::thread::spawn(move || {
+            shell::com_init_sta();
+            let groups = tools::dupes::find_duplicates(&roots, sub, hidden, by, &progress, &|p| shell::shortcut_target(p).map(|(t, _)| t));
+            if !progress.stop.load(Relaxed) { bg.send(Msg::Dupes(groups)); }
+        });
+    }
+    /// The selection, unless it takes every copy of something: one always stays.
+    fn chosen(&mut self) -> Option<Vec<PathBuf>> {
+        if self.checked.is_empty() { self.status = "Select the copies to remove first, or use Select extra copies.".into(); return None; }
+        let whole = self.groups.iter().flatten().filter(|g| g.iter().all(|f| self.checked.contains(&f.path))).count();
+        if whole > 0 { self.status = format!("Keep at least one copy of each: every copy is selected in {whole} group{}. Leave one of them out of the selection, or use Select extra copies.", if whole == 1 { "" } else { "s" }); return None; }
+        Some(self.checked.iter().cloned().collect())
+    }
+    /// Where a file is, under the place it was found in; with several places, that place's name first.
+    fn folder_of(&self, dir: &Path) -> String {
+        let d = dir.to_string_lossy().to_lowercase();
+        let root = self.roots.iter().filter(|r| d.starts_with(r.to_string_lossy().trim_end_matches('\\').to_lowercase().as_str())).max_by_key(|r| r.as_os_str().len()).unwrap_or(&self.roots[0]);
+        let rel = dir.strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        if self.roots.len() == 1 { return if rel.is_empty() { "(this folder)".into() } else { rel }; }
+        let name = name_of(&root.to_string_lossy());
+        let name = if name.is_empty() { root.to_string_lossy().into_owned() } else { name };
+        if rel.is_empty() { name } else { format!("{name}\\{rel}") }
+    }
+}
 
 #[derive(Default)]
 pub struct Dialogs {
     pub settings_win: SettingsWin,
     pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub transfers: bool, pub dropbin: bool,
     prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, dupes: Option<Dupes>,
-    checksum: Option<Checksum>, editor: Option<Editor>, bin: Option<Bin>, types: Vec<tools::newfile::NewType>,
+    checksum: Option<Checksum>, editor: Option<Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
+    wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool,
 }
 
 fn read_text(path: &str) -> Result<String, String> {
@@ -42,26 +81,29 @@ fn read_text(path: &str) -> Result<String, String> {
 
 impl Dialogs {
     pub fn ask(&mut self, ask: Ask, title: &str, label: &str, initial: &str) {
-        if ask == Ask::NewFile && self.types.is_empty() { self.types = tools::newfile::types(); }
-        self.prompt = Some(Prompt { ask, title: title.into(), label: label.into(), text: initial.into(), focus: true, extra: 0 });
+        if ask == Ask::NewFile { // a window of its own: the types, then the name
+            if self.types.is_empty() { self.types = tools::newfile::types(); }
+            let first = self.types.first().map(|t| format!("New {}{}", t.label, t.ext)).unwrap_or_else(|| initial.to_string());
+            self.newfile = Some(NewFile { pick: 0, name: first, focus: true, cancel: false });
+            return;
+        }
+        self.prompt = Some(Prompt { ask, title: title.into(), label: label.into(), text: initial.into(), focus: true });
     }
     pub fn confirm(&mut self, text: String, what: Confirmed) { self.confirm = Some((text, what)); }
     pub fn open_multi_rename(&mut self, dir: &str, items: Vec<tools::rename::Item>) {
-        self.rename = Some(MultiRename { dir: dir.into(), items, pattern: "[N]".into(), ext: "[E]".into(), find: String::new(), replace: String::new(), start: 1, step: 1, digits: 0 });
+        self.rename = Some(MultiRename { dir: dir.into(), items, pattern: "[N]".into(), ext: "[E]".into(), find: String::new(), replace: String::new(), start: "1".into(), focus: true });
     }
     pub fn open_dupes(&mut self, roots: Vec<PathBuf>, hidden: bool, bg: &Bg) {
-        let progress = Arc::new(tools::dupes::Progress::default());
-        self.dupes = Some(Dupes { progress: progress.clone(), groups: None, checked: HashSet::new() });
-        let bg = bg.clone();
-        std::thread::spawn(move || {
-            shell::com_init_sta();
-            bg.send(Msg::Dupes(tools::dupes::find_duplicates(&roots, true, hidden, &progress, &|p| shell::shortcut_target(p).map(|(t, _)| t))));
-        });
+        let mut roots = roots;
+        roots.dedup_by(|a, b| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()));
+        let mut du = Dupes { roots, subfolders: false, by: Default::default(), progress: Default::default(), groups: None, stopped: false, checked: HashSet::new(), anchor: None, status: String::new() };
+        du.search(hidden, bg);
+        self.dupes = Some(du);
     }
-    pub fn dupes_done(&mut self, groups: Vec<Vec<tools::dupes::DupFile>>) { if let Some(d) = &mut self.dupes { d.groups = Some(groups); } }
+    pub fn dupes_done(&mut self, groups: Vec<Vec<tools::dupes::DupFile>>) { if let Some(d) = &mut self.dupes { d.checked.retain(|p| groups.iter().flatten().any(|f| &f.path == p)); d.groups = Some(groups); } }
     pub fn open_checksum(&mut self, path: &str, bg: &Bg) {
         let (cancel, percent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
-        self.checksum = Some(Checksum { path: path.into(), result: None, expect: String::new(), cancel: cancel.clone(), percent: percent.clone() });
+        self.checksum = Some(Checksum { path: path.into(), result: None, shown: false, cancel: cancel.clone(), percent: percent.clone() });
         let (bg, path) = (bg.clone(), path.to_string());
         std::thread::spawn(move || {
             let ctx = bg.ctx.clone();
@@ -77,15 +119,16 @@ impl Dialogs {
         self.editor = Some(Editor { path: path.into(), saved: text.clone(), text, other, note });
     }
     pub fn open_bin(&mut self, bg: &Bg) {
-        self.bin = Some(Bin { items: None, checked: HashSet::new() });
+        self.bin = Some(Bin { items: None, checked: HashSet::new(), anchor: None, status: String::new() });
         let bg = bg.clone();
         std::thread::spawn(move || bg.send(Msg::Bin(shell::bin_list())));
     }
-    pub fn bin_loaded(&mut self, items: Vec<shell::BinItem>) { if let Some(b) = &mut self.bin { b.checked.retain(|id| items.iter().any(|i| &i.id == id)); b.items = Some(items); } }
+    pub fn bin_loaded(&mut self, mut items: Vec<shell::BinItem>) { if let Some(b) = &mut self.bin { items.sort_by(|a, b| b.deleted.cmp(&a.deleted)); b.checked.retain(|id| items.iter().any(|i| &i.id == id)); b.items = Some(items); } }
+    pub fn bin_status(&mut self, text: String) { if let Some(b) = &mut self.bin { b.status = text; } }
 
     /// The windows that are open, in words (for the self-test's log).
     pub fn describe(&self) -> String {
-        let mut open: Vec<String> = [("settings", self.settings), ("help", self.help), ("whatsnew", self.whats_new), ("history", self.history), ("transfers", self.transfers), ("dropbin", self.dropbin)]
+        let mut open: Vec<String> = [("settings", self.settings), ("help", self.help), ("whatsnew", self.whats_new), ("history", self.history), ("transfers", self.transfers), ("dropbin", self.dropbin), ("newfile", self.newfile.is_some())]
             .iter().filter(|x| x.1).map(|x| x.0.to_string()).collect();
         if let Some(p) = &self.prompt { open.push(format!("prompt[{}: {}]", p.title, p.text)); }
         if let Some((text, _)) = &self.confirm { open.push(format!("confirm[{text}]")); }
@@ -98,261 +141,716 @@ impl Dialogs {
     }
 
     /// A window that owns the keyboard is open: the file list takes no keys.
-    pub fn modal(&self) -> bool { self.prompt.is_some() || self.confirm.is_some() || self.rename.is_some() || self.editor.is_some() }
+    pub fn modal(&self) -> bool { self.prompt.is_some() || self.confirm.is_some() || self.rename.is_some() || self.newfile.is_some() || self.checksum.is_some() }
 
     /// Esc: closes the window on top; false when there was none.
     pub fn close_top(&mut self) -> bool {
-        if self.prompt.take().is_some() || self.confirm.take().is_some() || self.rename.take().is_some() { return true; }
+        if self.prompt.take().is_some() || self.confirm.take().is_some() || self.rename.take().is_some() || self.newfile.take().is_some() { return true; }
         if let Some(c) = self.checksum.take() { c.cancel.store(true, Relaxed); return true; }
         if let Some(d) = self.dupes.take() { d.progress.stop.store(true, Relaxed); return true; }
         if self.editor.as_ref().is_some_and(|e| e.text == e.saved) { self.editor = None; return true; }
-        for flag in [&mut self.history, &mut self.dropbin, &mut self.whats_new, &mut self.help, &mut self.settings, &mut self.transfers] { if *flag { *flag = false; return true; } }
+        for flag in [&mut self.history, &mut self.whats_new, &mut self.help, &mut self.settings, &mut self.transfers] { if *flag { *flag = false; return true; } }
         self.bin.take().is_some()
     }
 }
 
-fn window<'a>(title: &'a str) -> egui::Window<'a> { egui::Window::new(title).collapsible(false).pivot(Align2::CENTER_CENTER).default_pos(egui::pos2(700.0, 420.0)) }
 fn dim(text: impl Into<String>, th: &theme::Theme) -> RichText { RichText::new(text).color(th.dim).font(theme::ui_font(11.5)) }
 fn eta(secs: f64) -> String { if secs < 90.0 { format!("{secs:.0} s left") } else if secs < 5400.0 { format!("{:.0} min left", secs / 60.0) } else { format!("{:.1} h left", secs / 3600.0) } }
 
+// ---- File Labs' windows are Windows windows of their own, each over the main one, not panels inside it ----
+
+/// Where one of them is, and the look its backdrop was last set for.
+#[derive(Default)]
+pub struct Win { hwnd: isize, center: Option<egui::Pos2>, h: f32, look: Option<(String, i32, String)> }
+
+/// What every one of them takes from the app: the theme, and the backdrop behind it.
+struct Look { th: theme::Theme, kind: u32, key: (String, i32, String), main: isize }
+impl Look { fn of(app: &App) -> Look { Look { th: app.th.clone(), kind: theme::backdrop_kind(&app.th, &app.s), key: (app.s.theme.clone(), app.s.backdrop, app.s.accent.clone()), main: app.hwnd } } }
+
+/// One of File Labs' windows, drawn by `body`: centred on the main window where it opens, the theme's backdrop behind it
+/// and its tint over that, `pad` inside. A height of 0 makes it as tall as what it holds (WPF's SizeToContent); `min`
+/// makes it resizable. False once it was closed, by its close box or Esc.
+#[allow(clippy::too_many_arguments)]
+fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Win>, look: &Look, key: &'static str, title: &str,
+             size: [f32; 2], min: Option<[f32; 2]>, pad: egui::Margin, body: impl FnOnce(&mut egui::Ui)) -> bool {
+    let win = wins.entry(key).or_default();
+    let center = *win.center.get_or_insert_with(|| ctx.input(|i| i.viewport().outer_rect).map(|r| r.center()).unwrap_or(egui::pos2(800.0, 500.0)));
+    let fit = size[1] == 0.0;
+    let h = if !fit { size[1] } else if win.h > 0.0 { win.h } else { 160.0 };
+    let mut b = egui::ViewportBuilder::default().with_title(title).with_inner_size([size[0], h]).with_position(center - egui::vec2(size[0], h) / 2.0)
+        .with_transparent(true).with_resizable(min.is_some()).with_icon(crate::icon());
+    if let Some(m) = min { b = b.with_min_inner_size(m); } else { b = b.with_maximize_button(false).with_minimize_button(false); }
+    if std::env::var("FLR_NOACTIVATE").is_ok() { b = b.with_active(false); }
+    let (mut open, mut body) = (true, Some(body));
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ctx, _| {
+        if ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) { open = false; }
+        if win.hwnd == 0 { win.hwnd = crate::chrome::own_window(title, look.main); }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(look.th.window).inner_margin(pad)).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 6.0, floating: false, bar_inner_margin: 2.0, bar_outer_margin: 2.0, ..egui::style::ScrollStyle::solid() };
+            // as tall as it needs: laid out without the window's height as a limit, then the window takes that height
+            let room = if fit { egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 4000.0)) } else { ui.max_rect() };
+            let used = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| if let Some(b) = body.take() { b(ui) }).response.rect.height();
+            let want = (used + pad.sum().y).ceil();
+            if fit && (want - win.h).abs() > 0.5 { win.h = want; ctx.request_repaint(); }
+        });
+    });
+    if win.hwnd != 0 && win.look.as_ref() != Some(&look.key) { crate::chrome::backdrop(win.hwnd, look.kind, &look.th); win.look = Some(look.key.clone()); }
+    if !open { wins.remove(key); }
+    open
+}
+
+/// Windows' small icon for a type, once per type, read on a thread of its own: None until it is there.
+fn type_icon(app: &mut App, ext: &str) -> Option<egui::TextureHandle> {
+    let key = format!("type{ext}");
+    if let Some(t) = app.side_icons.get(&key) { return t.clone(); }
+    app.side_icons.insert(key.clone(), None);
+    let (bg, ext) = (app.bg.clone(), ext.to_string());
+    std::thread::spawn(move || { shell::com_init_sta(); let t = shell::type_icon(&ext).map(|img| crate::passes::texture(&bg.ctx, &key, img)); bg.send(Msg::SideIcon(key, t)); });
+    None
+}
+
+/// The window of this process with that title, for Windows' own dialogs to sit on.
+fn hwnd_of(wins: &HashMap<&'static str, Win>, key: &str) -> isize { wins.get(key).map(|w| w.hwnd).unwrap_or(0) }
+
+/// File Labs' Push: a dialog's button, filled and rounded, 28 high and at least 76 wide; `on` is the default answer, in
+/// the accent. Disabled, it is faded.
+fn push(ui: &mut egui::Ui, th: &theme::Theme, text: &str, on: bool, enabled: bool) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(text.to_string(), if on { theme::semibold(12.0) } else { theme::ui_font(12.0) }, Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2((g.size().x + 28.0).max(76.0), 28.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let (sel, sel_ink) = selection(th);
+    let (mut fill, ink) = if on { (sel, sel_ink) } else { (th.veil(if resp.hovered() { 0x26 } else { 0x1A }), th.veil(0xF0)) };
+    let mut r = rect;
+    if resp.is_pointer_button_down_on() { fill = fill.gamma_multiply(0.8); r = egui::Rect::from_center_size(rect.center(), rect.size() * 0.97); }
+    let k = if enabled { 1.0 } else { 0.45 };
+    ui.painter().rect_filled(r, rad(th, 6.0), fill.gamma_multiply(k));
+    ui.painter().galley(r.center() - g.size() / 2.0, g, ink.gamma_multiply(k));
+    resp
+}
+
+/// A dialog's buttons at its right edge, 8 apart, the first (the default answer) rightmost; the one pressed, if any.
+fn pushes(ui: &mut egui::Ui, th: &theme::Theme, labels: &[&str], ok_enabled: bool) -> Option<usize> {
+    let mut hit = None;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (i, l) in labels.iter().enumerate() { if push(ui, th, l, i == 0, i != 0 || ok_enabled).clicked() { hit = Some(i); } }
+    });
+    hit
+}
+
+/// File Labs' Field: a box to type in, its edge the accent while the keyboard is in it.
+fn field(ui: &mut egui::Ui, th: &theme::Theme, text: &mut String, id: egui::Id, pad: egui::Vec2, size: f32) -> egui::text_edit::TextEditOutput {
+    let focused = ui.memory(|m| m.has_focus(id));
+    egui::Frame::new().fill(th.veil(0x12)).stroke(egui::Stroke::new(1.0_f32, if focused { th.accent } else { th.veil(0x2E) })).corner_radius(rad(th, 6.0))
+        .inner_margin(egui::Margin::symmetric(pad.x as i8, pad.y as i8)).show(ui, |ui| {
+            egui::TextEdit::singleline(text).id(id).frame(false).margin(egui::Margin::ZERO).font(theme::ui_font(size)).text_color(th.veil(0xF0)).desired_width(f32::INFINITY).show(ui)
+        }).inner
+}
+
+/// Typing replaces what is offered: the text chosen, up to `upto` characters, when the box first shows.
+fn select_text(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, id: egui::Id, upto: usize) {
+    out.response.request_focus();
+    let mut state = out.state.clone();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(upto))));
+    state.store(ui.ctx(), id);
+}
+/// A name without its extension: renaming report.txt usually keeps the .txt.
+fn base_len(text: &str) -> usize { text.rfind('.').filter(|&d| d > 0).map(|d| text[..d].chars().count()).unwrap_or(text.chars().count()) }
+
+/// File Labs' Tab button with its Fluent sign in front (Restore, Delete…): `on` is the lit one.
+pub(crate) fn tab_with(ui: &mut egui::Ui, th: &theme::Theme, sign: Option<char>, text: &str, on: bool, pad: egui::Vec2) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    if let Some(s) = sign { job.append(&format!("{s}"), 0.0, egui::TextFormat::simple(theme::icons(11.0), Color32::PLACEHOLDER)); job.append("  ", 0.0, egui::TextFormat::simple(theme::ui_font(11.0), Color32::PLACEHOLDER)); }
+    job.append(text, 0.0, egui::TextFormat::simple(theme::ui_font(11.0), Color32::PLACEHOLDER));
+    let galley = ui.painter().layout_job(job);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + pad * 2.0, egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if on { ui.painter().rect_filled(rect, rad(th, 5.0), th.veil(0x1A)); } else if resp.hovered() { ui.painter().rect_filled(rect, rad(th, 5.0), th.veil(0x10)); }
+    let ink = if on || resp.hovered() { th.veil(0xF0) } else { th.veil(0x80) };
+    ui.painter().galley(rect.min + pad, galley, if resp.is_pointer_button_down_on() { ink.gamma_multiply(0.7) } else { ink });
+    resp
+}
+
+/// File Labs' CheckBox: the switch first (32 by 18, its knob 14), the label after it, 10 between. True when switched.
+fn check(ui: &mut egui::Ui, th: &theme::Theme, value: &mut bool, text: &str, enabled: bool) -> bool {
+    let g = ui.painter().layout_no_wrap(text.to_string(), theme::ui_font(12.0), Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(42.0 + g.size().x, g.size().y.max(18.0)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let track = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 9.0), egui::vec2(32.0, 18.0));
+    let p = ui.painter();
+    p.rect_filled(track, rad(th, 10.0), fade(if *value { th.accent } else { th.veil(0x26) }, enabled));
+    p.circle_filled(egui::pos2(if *value { track.right() - 9.0 } else { track.left() + 9.0 }, track.center().y), 7.0, fade(Color32::WHITE, enabled));
+    p.galley(egui::pos2(track.right() + 10.0, rect.center().y - g.size().y / 2.0), g, fade(th.fg, enabled));
+    if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { *value = !*value; return true; }
+    false
+}
+
+/// The ground of a window's list: faint, its edge, r10 (Duplicates, Recycle Bin).
+fn list_frame(th: &theme::Theme) -> egui::Frame {
+    egui::Frame::new().fill(th.veil(0x0D)).stroke(egui::Stroke::new(1.0_f32, th.veil(0x1A))).corner_radius(rad(th, 10.0)).inner_margin(egui::Margin::symmetric(4, 2))
+}
+
+/// A list's row: hover and selection grounds as the panes draw them, the whole row clicks. The response, and its rect.
+fn list_row(ui: &mut egui::Ui, th: &theme::Theme, id: egui::Id, h: f32, selected: bool) -> (egui::Response, egui::Rect) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    if selected { ui.painter().rect_filled(rect, egui::CornerRadius::same(4), if th.solid_selection() { th.accent } else { th.accent_a(120) }); }
+    else if resp.hovered() { ui.painter().rect_filled(rect, egui::CornerRadius::same(4), th.veil(0x10)); }
+    let _ = id;
+    (resp, rect)
+}
+
+/// A cell's text in `rect`, cut with an ellipsis when it doesn't fit.
+fn cell(ui: &egui::Ui, rect: egui::Rect, text: &str, size: f32, color: Color32, right: bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::ui_font(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let g = ui.painter().layout_job(job);
+    let x = if right { rect.right() - g.size().x } else { rect.left() };
+    ui.painter().with_clip_rect(rect).galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+}
+
+/// Column headers, as the GridView's: muted names over the columns, at these widths.
+fn headers(ui: &mut egui::Ui, th: &theme::Theme, cols: &[(&str, f32)]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+    let mut x = rect.left() + 6.0;
+    for (name, w) in cols { cell(ui, egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w - 12.0, rect.height())), name, 11.0, muted(th), false); x += w; }
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0_f32, th.veil(0x14)));
+}
+
+/// A click on a row of a list with several to choose: Ctrl adds or takes out, Shift takes the run from the last one.
+fn pick_rows<K: Clone + Eq + std::hash::Hash>(sel: &mut HashSet<K>, anchor: &mut Option<usize>, keys: &[K], i: usize, m: egui::Modifiers) {
+    if m.shift { let a = anchor.unwrap_or(i); if !m.ctrl { sel.clear(); } for k in &keys[a.min(i)..=a.max(i)] { sel.insert(k.clone()); } return; }
+    if m.ctrl { if !sel.remove(&keys[i]) { sel.insert(keys[i].clone()); } } else { sel.clear(); sel.insert(keys[i].clone()); }
+    *anchor = Some(i);
+}
+
+/// The question's two lines: the question, and under it the detail (after the first line break).
+fn question_of(text: &str) -> (&str, &str) { text.split_once('\n').unwrap_or((text, "")) }
+
 pub fn draw(app: &mut App, ctx: &egui::Context) {
     let mut d = std::mem::take(&mut app.d);
-    let th = app.th.clone();
+    let look = Look::of(app);
+    let th = look.th.clone();
     let side = app.active;
+    let mut wins = std::mem::take(&mut d.wins);
 
-    // ---- a question with one line of text ----
+    // ---- a question with one line of text (PromptDialog.Ask): 440 wide, as tall as it needs ----
     let mut accept = None;
     if let Some(p) = &mut d.prompt {
-        let mut open = true;
-        window(&p.title).id(egui::Id::new("prompt")).open(&mut open).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
-            ui.label(dim(p.label.clone(), &th));
+        let ok = match p.ask { Ask::NewList => "Create", Ask::SelectPattern(true) => "Select", Ask::SelectPattern(false) => "Deselect", Ask::Group => "Group",
+            Ask::CopyTo(true) => "Copy", Ask::CopyTo(false) => "Move", Ask::ExtractTo => "Extract", Ask::NewFile => "Create" };
+        let dests: Vec<String> = if let Ask::CopyTo(_) = p.ask { app.s.destinations.iter().chain(app.s.pins().iter()).take(10).cloned().collect() } else { Vec::new() };
+        let open = os_window(ctx, &mut wins, &look, "prompt", &p.title.clone(), [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
+            ui.add(egui::Label::new(RichText::new(p.label.clone()).font(theme::semibold(13.0)).color(th.fg)).wrap());
+            ui.add_space(10.0);
             let id = egui::Id::new("prompt-text");
-            let out = egui::TextEdit::singleline(&mut p.text).id(id).desired_width(380.0).show(ui);
-            let resp = out.response;
-            if p.focus { // typing replaces what is offered
-                p.focus = false;
-                resp.request_focus();
-                let mut state = out.state.clone();
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(p.text.chars().count()))));
-                state.store(ui.ctx(), id);
+            let out = field(ui, &th, &mut p.text, id, egui::vec2(10.0, 7.0), 13.0);
+            if std::mem::take(&mut p.focus) {
+                let whole = matches!(p.ask, Ask::SelectPattern(_) | Ask::CopyTo(_) | Ask::ExtractTo);
+                select_text(ui, &out, id, if whole { p.text.chars().count() } else { base_len(&p.text) });
             }
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if p.ask == Ask::NewFile {
-                egui::ComboBox::from_id_salt("newtype").selected_text(d.types.get(p.extra).map(|t| format!("{} ({})", t.label, t.ext)).unwrap_or_default()).width(380.0).show_ui(ui, |ui| {
-                    for (i, t) in d.types.iter().enumerate() { ui.selectable_value(&mut p.extra, i, format!("{} ({})", t.label, t.ext)); }
-                });
+            let enter = out.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !dests.is_empty() { // the places copied to lately, and the pinned ones: a click fills the box
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| for dest in &dests { if tab_with(ui, &th, Some('\u{E8B7}'), &name_of(dest), false, egui::vec2(9.0, 3.0)).on_hover_text(dest).clicked() { p.text = dest.clone(); } });
             }
-            if let Ask::CopyTo(_) = p.ask {
-                for dest in app.s.destinations.iter().chain(app.s.pins().iter()).take(10) { if ui.link(dest).clicked() { p.text = dest.clone(); } }
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| { if ui.button("OK").clicked() || enter { accept = Some((p.ask, p.text.clone(), p.extra)); } if ui.button("Cancel").clicked() { accept = Some((p.ask, String::new(), 0)); } });
+            ui.add_space(16.0);
+            match pushes(ui, &th, &[ok, "Cancel"], true) { Some(0) => accept = Some((p.ask, p.text.clone(), 0)), Some(_) => accept = Some((p.ask, String::new(), 0)), None if enter => accept = Some((p.ask, p.text.clone(), 0)), None => {} }
         });
         if !open { d.prompt = None; }
     }
-    if let Some((ask, text, extra)) = accept { d.prompt = None; app.answered(ask, text, extra); }
+    if let Some((ask, text, extra)) = accept { d.prompt = None; wins.remove("prompt"); app.answered(ask, text, extra); }
 
-    // ---- a yes or no ----
+    // ---- a question with buttons (PromptDialog.Choose): the question, the detail dimmer under it, Cancel and the answer ----
     let mut yes = None;
-    if let Some((text, what)) = d.confirm.as_ref().filter(|(_, w)| !(d.settings && matches!(w, Confirmed::Reset(_)))) { // a Reset asks over Settings
-        let (title, fill) = if matches!(what, Confirmed::Reset(_)) { ("Reset", th.accent) } else { ("Delete", theme::hex("#C42B1C")) };
-        window(title).id(egui::Id::new("confirm")).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
-            ui.label(text);
+    if let Some((text, what)) = &d.confirm {
+        let answer = if matches!(what, Confirmed::Reset(_)) { "Reset" } else { "Delete" };
+        let (q, detail) = question_of(text);
+        let open = os_window(ctx, &mut wins, &look, "confirm", "File Labs", [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
+            ui.add(egui::Label::new(RichText::new(q).font(theme::semibold(14.0)).color(th.fg)).wrap());
+            if !detail.is_empty() { ui.add_space(8.0); para(ui, detail, 12.0, muted(&th), 0.0); }
+            ui.add_space(18.0);
+            match pushes(ui, &th, &[answer, "Cancel"], true) { Some(i) => yes = Some(i == 0), None if ui.input(|i| i.key_pressed(egui::Key::Enter)) => yes = Some(true), None => {} }
+        });
+        if !open { yes = Some(false); }
+    }
+    if let Some(yes) = yes { wins.remove("confirm"); if let (Some((_, what)), true) = (d.confirm.take(), yes) { app.confirmed(what); } }
+
+    // ---- Checksum: as File Labs asks it, the file's name over its SHA-256, Copy to take it ----
+    if let Some(c) = &mut d.checksum {
+        let mut copy = false;
+        let open = os_window(ctx, &mut wins, &look, "checksum", &name_of(&c.path), [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
+            let (label, color) = match &c.result {
+                None => (format!("Calculating SHA-256\u{2026}  {} %", c.percent.load(Relaxed)), th.fg),
+                Some(Err(e)) => (e.clone(), theme::hex("#F87171")),
+                Some(Ok(hex)) => { // a hash copied from a download page is compared by itself
+                    let clip = shell::clipboard_text().map(|t| t.trim().to_string()).unwrap_or_default();
+                    (if clip.len() == 64 && clip.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                        if clip.eq_ignore_ascii_case(hex) { "SHA-256 \u{2014} matches the hash on the clipboard \u{2713}" } else { "SHA-256 \u{2014} does NOT match the hash on the clipboard \u{2717}" }
+                    } else { "SHA-256 (copy a published hash first and it is compared automatically)" }.to_string(), th.fg)
+                }
+            };
+            ui.add(egui::Label::new(RichText::new(label).font(theme::semibold(13.0)).color(color)).wrap());
+            ui.add_space(10.0);
+            let mut shown = match &c.result { Some(Ok(hex)) => hex.clone(), _ => String::new() };
+            let id = egui::Id::new("checksum-text");
+            let out = field(ui, &th, &mut shown, id, egui::vec2(10.0, 7.0), 13.0);
+            if c.result.as_ref().is_some_and(|r| r.is_ok()) && !std::mem::replace(&mut c.shown, true) { let n = shown.chars().count(); select_text(ui, &out, id, n); }
+            ui.add_space(16.0);
+            match pushes(ui, &th, &["Copy", "Cancel"], matches!(c.result, Some(Ok(_)))) { Some(0) => copy = true, Some(_) => c.cancel.store(true, Relaxed), None => {} }
+            if c.result.is_none() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
+        });
+        if copy { if let Some(Ok(hex)) = &c.result { shell::clipboard_set_text(hex); } }
+        if !open || copy || c.cancel.load(Relaxed) { c.cancel.store(true, Relaxed); d.checksum = None; wins.remove("checksum"); }
+    }
+
+    // ---- New file (NewFileDialog): the types Windows' New menu offers, a name, Create ----
+    let mut create = None;
+    if let Some(n) = &mut d.newfile {
+        let types = &d.types;
+        let open = os_window(ctx, &mut wins, &look, "newfile", "New file", [420.0, 460.0], Some([340.0, 300.0]), egui::Margin { left: 16, right: 16, top: 14, bottom: 14 }, |ui| {
+            ui.horizontal(|ui| { ui.add_space(2.0); ui.label(RichText::new("File type").font(theme::ui_font(12.0)).color(muted(&th))); });
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(title).color(Color32::WHITE)).fill(fill)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) { yes = Some(true); }
-                if ui.button("Cancel").clicked() { yes = Some(false); }
+            let list_h = ui.available_height() - 12.0 - 28.0;
+            let mut chosen = None;
+            egui::ScrollArea::vertical().max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, false]).show(ui, |ui| for (i, t) in types.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), egui::Sense::click());
+                if n.pick == i { ui.painter().rect_filled(rect, rad(&th, 4.0), th.accent_a(0x40)); } else if resp.hovered() { ui.painter().rect_filled(rect, rad(&th, 4.0), th.veil(0x10)); }
+                let inner = rect.shrink2(egui::vec2(8.0, 5.0));
+                if let Some(tex) = type_icon(app, &t.ext) {
+                    ui.painter().image(tex.id(), egui::Rect::from_center_size(egui::pos2(inner.left() + 8.0, inner.center().y), egui::vec2(16.0, 16.0)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let ext_g = ui.painter().layout_no_wrap(t.ext.clone(), theme::ui_font(12.0), theme::hex("#6E7A8C"));
+                let ext_w = ext_g.size().x;
+                ui.painter().galley(egui::pos2(inner.right() - ext_w, inner.center().y - ext_g.size().y / 2.0), ext_g, theme::hex("#6E7A8C"));
+                cell(ui, egui::Rect::from_min_max(egui::pos2(inner.left() + 26.0, inner.top()), egui::pos2(inner.right() - ext_w - 10.0, inner.bottom())), &t.label, 12.0, th.fg, false);
+                if resp.clicked() || resp.double_clicked() { chosen = Some((i, resp.double_clicked())); }
             });
-        });
-    }
-    if let Some(yes) = yes { if let (Some((_, what)), true) = (d.confirm.take(), yes) { app.confirmed(what); } }
-
-    // ---- Transfers ----
-    if d.transfers {
-        let mut open = true;
-        window("Transfers").open(&mut open).default_width(520.0).show(ctx, |ui| {
-            let jobs = app.engine.jobs();
-            if jobs.is_empty() { ui.label(dim("Nothing is being copied or moved", &th)); }
-            egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| for job in jobs.iter().rev() { job_ui(ui, job, &th, false); ui.separator(); });
+            if let Some((i, twice)) = chosen {
+                if i != n.pick { n.pick = i; n.name = format!("New {}{}", types[i].label, types[i].ext); n.focus = true; }
+                if twice { create = Some((n.name.clone(), n.pick)); }
+            }
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Clear finished").clicked() { app.engine.remove_finished(); }
-                ui.checkbox(&mut app.s.verify, "Verify after copying");
-            });
-        });
-        d.transfers = open;
-    }
-
-    // ---- the Drop bin: files collected from several folders, then dropped in one place ----
-    if d.dropbin {
-        let mut open = true;
-        window("Drop bin").open(&mut open).default_width(420.0).show(ctx, |ui| {
-            if app.dropbin.is_empty() { ui.label(dim("Ctrl+B adds the selected files. Collect from several folders, then copy or move them all here.", &th)); }
-            let mut remove = None;
-            let h = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical().max_height(300.0).show_rows(ui, h, app.dropbin.len(), |ui, range| for i in range { // only the rows in view
-                let path = &app.dropbin[i];
-                ui.horizontal(|ui| { if ui.small_button("×").clicked() { remove = Some(i); } ui.label(name_of(path)).on_hover_text(path); });
-            });
-            if let Some(i) = remove { app.dropbin.remove(i); }
-            let dest = app.panes[side].dir().to_string();
-            ui.horizontal(|ui| {
-                let files = || app.dropbin.iter().map(PathBuf::from).collect::<Vec<_>>();
                 let mut go = None;
-                if ui.add_enabled(!app.dropbin.is_empty(), egui::Button::new("Copy here")).clicked() { go = Some(ferry::Kind::Copy); }
-                if ui.add_enabled(!app.dropbin.is_empty(), egui::Button::new("Move here")).clicked() { go = Some(ferry::Kind::Move); }
-                if let Some(kind) = go { let f = files(); app.submit(kind, f, dest.clone()); app.dropbin.clear(); }
-                if ui.button("Clear").clicked() { app.dropbin.clear(); }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if push(ui, &th, "Create", true, true).clicked() { go = Some(true); }
+                    if push(ui, &th, "Cancel", false, true).clicked() { go = Some(false); }
+                    let id = egui::Id::new("newfile-name");
+                    let out = field(ui, &th, &mut n.name, id, egui::vec2(8.0, 5.0), 12.0);
+                    if std::mem::take(&mut n.focus) { select_text(ui, &out, id, base_len(&n.name)); }
+                    if out.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { go = Some(true); }
+                });
+                match go { Some(true) if !n.name.trim().is_empty() => create = Some((n.name.clone(), n.pick)), Some(false) => n.cancel = true, _ => {} }
             });
         });
-        d.dropbin = open;
+        if !open || n.cancel { d.newfile = None; wins.remove("newfile"); }
+    }
+    if let Some((name, pick)) = create { d.newfile = None; wins.remove("newfile"); app.answered(Ask::NewFile, name, pick); }
+
+    // ---- Multi-rename (MultiRenameDialog): the pattern, find and replace, before → after as you type ----
+    let mut apply = None;
+    if let Some(r) = &mut d.rename {
+        let open = os_window(ctx, &mut wins, &look, "multirename", "Rename", [680.0, 0.0], None, egui::Margin { left: 18, right: 18, top: 16, bottom: 14 }, |ui| {
+            let start: u32 = r.start.trim().parse().unwrap_or(0);
+            let digits = (start as usize + r.items.len()).saturating_sub(1).to_string().len() as u32; // 1..120 → 001..120, so names sort right
+            let boxed = |ui: &mut egui::Ui, caption: &str, text: &mut String, key: &str, w: f32| -> egui::text_edit::TextEditOutput {
+                ui.allocate_ui_with_layout(egui::vec2(w, 60.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.horizontal(|ui| { ui.add_space(2.0); ui.label(RichText::new(caption).font(theme::ui_font(12.0)).color(muted(&th))); });
+                    ui.add_space(5.0);
+                    let out = field(ui, &th, text, egui::Id::new(("mr", key)), egui::vec2(9.0, 6.0), 13.0);
+                    ui.add_space(10.0);
+                    out
+                }).inner
+            };
+            let w = ui.available_width();
+            let unit = (w - 24.0 - 80.0) / 3.0;
+            let first = ui.horizontal_top(|ui| {
+                let o = boxed(ui, "Name  \u{b7}  [N] name  [C] counter", &mut r.pattern, "name", unit * 2.0);
+                ui.add_space(12.0);
+                boxed(ui, "Extension  \u{b7}  [E]", &mut r.ext, "ext", unit);
+                ui.add_space(12.0);
+                boxed(ui, "Counter from", &mut r.start, "start", 80.0);
+                o
+            }).inner;
+            if std::mem::take(&mut r.focus) { let n = r.pattern.chars().count(); select_text(ui, &first, egui::Id::new(("mr", "name")), n); }
+            ui.horizontal_top(|ui| {
+                let half = (w - 12.0) / 2.0;
+                boxed(ui, "Find", &mut r.find, "find", half);
+                ui.add_space(12.0);
+                boxed(ui, "Replace with", &mut r.replace, "replace", half);
+            });
+            let plan = tools::rename::plan(Path::new(&r.dir), &r.items, &r.pattern, &r.ext, &r.find, &r.replace, start, 1, digits);
+            let problem = plan.iter().find_map(|p| p.problem.clone());
+            let changes: Vec<(String, String)> = r.items.iter().zip(&plan).filter(|(i, p)| i.name != p.new_name).map(|(i, p)| (i.name.clone(), p.new_name.clone())).collect();
+            // before → after, live
+            egui::Frame::new().fill(Color32::from_black_alpha(0x40)).corner_radius(rad(&th, 6.0)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let row_h = 20.0;
+                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show_rows(ui, row_h, r.items.len(), |ui, range| for i in range {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::hover());
+                    let half = (rect.width() - 28.0) / 2.0;
+                    let p = &plan[i];
+                    let color = if p.problem.is_some() { theme::hex("#F87171") } else if p.new_name == r.items[i].name { muted(&th) } else { th.fg };
+                    cell(ui, egui::Rect::from_min_size(rect.min, egui::vec2(half, row_h)), &r.items[i].name, 12.0, muted(&th), false);
+                    ui.painter().text(egui::pos2(rect.left() + half + 14.0, rect.center().y), Align2::CENTER_CENTER, '\u{E72A}', theme::icons(10.0), th.veil(0x59));
+                    cell(ui, egui::Rect::from_min_size(egui::pos2(rect.left() + half + 28.0, rect.top()), egui::vec2(half, row_h)), &p.new_name, 12.0, color, false);
+                });
+            });
+            ui.add_space(14.0);
+            let ok = problem.is_none() && !changes.is_empty();
+            let note = problem.clone().unwrap_or_else(|| if changes.is_empty() { "Nothing changes yet".into() } else { format!("{} of {} will be renamed", changes.len(), r.items.len()) });
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let go = push(ui, &th, "Rename", true, ok).clicked() || ok && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if push(ui, &th, "Cancel", false, true).clicked() { apply = Some((String::new(), Vec::new())); }
+                    if go { apply = Some((r.dir.clone(), changes.clone())); }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| { let rect = ui.available_rect_before_wrap(); cell(ui, rect, &note, 12.0, if problem.is_some() { theme::hex("#F87171") } else { muted(&th) }, false); });
+                });
+            });
+        });
+        if !open { d.rename = None; wins.remove("multirename"); }
+    }
+    if let Some((dir, pairs)) = apply { d.rename = None; wins.remove("multirename"); if !pairs.is_empty() { app.rename_many(&dir, pairs); } }
+
+    // ---- Duplicates (DuplicatesWindow) ----
+    let mut dup_act: Option<DupAct> = None;
+    if let Some(du) = &mut d.dupes {
+        let open = os_window(ctx, &mut wins, &look, "dupes", "Find duplicates \u{2014} File Labs", [980.0, 640.0], Some([620.0, 380.0]), egui::Margin { left: 14, right: 14, top: 12, bottom: 12 }, |ui| {
+            let running = du.groups.is_none();
+            // the places searched, then how they are compared
+            ui.horizontal(|ui| {
+                let names = if du.roots.len() == 1 { du.roots[0].to_string_lossy().into_owned() } else { du.roots.iter().map(|r| name_of(&r.to_string_lossy())).collect::<Vec<_>>().join("  \u{b7}  ") };
+                let mut job = egui::text::LayoutJob::default();
+                job.append(&names, 0.0, egui::TextFormat::simple(theme::semibold(14.0), th.veil(0xD0)));
+                job.append("  \u{E70D}", 0.0, egui::TextFormat::simple(theme::icons(10.0), muted(&th)));
+                let g = ui.painter().layout_job(job);
+                let (rect, resp) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 8.0), egui::Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}\n\nAdd a folder, or take one out", du.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
+                if resp.hovered() { ui.painter().rect_filled(rect, rad(&th, 5.0), th.veil(0x14)); }
+                ui.painter().galley(rect.min + egui::vec2(7.0, 4.0), g, th.veil(0xD0));
+                let menu = egui::Id::new("dupes-places");
+                if resp.clicked() { ui.memory_mut(|m| m.toggle_popup(menu)); }
+                egui::popup::popup_below_widget(ui, menu, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                    ui.set_min_width(260.0);
+                    for (i, f) in du.roots.iter().enumerate() {
+                        if ui.add_enabled(du.roots.len() > 1, egui::Button::new(format!("Take out  {}", f.to_string_lossy()))).clicked() { dup_act = Some(DupAct::TakeOut(i)); }
+                    }
+                    ui.separator();
+                    if ui.button("Add folder\u{2026}").clicked() { dup_act = Some(DupAct::Add); }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if tab_with(ui, &th, None, if running { "Stop" } else { "Search again" }, true, egui::vec2(14.0, 6.0)).clicked() { dup_act = Some(if running { DupAct::Stop } else { DupAct::Search }); }
+                    ui.add_space(14.0);
+                    if check(ui, &th, &mut du.subfolders, "Include subfolders", !running) { dup_act = Some(DupAct::Search); }
+                    ui.add_space(12.0);
+                    let tip = "Same content compares the bytes; the other two only names and sizes, so they find look-alikes, not proven copies";
+                    for (i, (label, by)) in [("Same name", tools::dupes::Match::Name), ("Same name and size", tools::dupes::Match::NameAndSize), ("Same content", tools::dupes::Match::Content)].into_iter().enumerate() {
+                        if i > 0 { ui.add_space(2.0); }
+                        if tab_with(ui, &th, None, label, du.by == by, egui::vec2(10.0, 5.0)).on_hover_text(tip).clicked() && du.by != by { du.by = by; dup_act = Some(DupAct::Search); }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            let size_of = |f: &tools::dupes::DupFile| f.size;
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if tab_with(ui, &th, Some('\u{E74D}'), "Delete to Recycle Bin", false, egui::vec2(12.0, 6.0)).on_hover_text("Send the selected copies to the Recycle Bin (Delete)").clicked() { dup_act = Some(DupAct::Delete); }
+                    ui.add_space(6.0);
+                    if tab_with(ui, &th, Some('\u{E8DE}'), "Move to\u{2026}", false, egui::vec2(12.0, 6.0)).on_hover_text("Move the selected copies to a folder you choose").clicked() { dup_act = Some(DupAct::Move); }
+                    ui.add_space(6.0);
+                    if tab_with(ui, &th, Some('\u{E762}'), "Select extra copies", false, egui::vec2(12.0, 6.0)).on_hover_text("In every group, select all the copies but one: the oldest is kept").clicked() {
+                        du.checked.clear();
+                        for g in du.groups.iter().flatten() { for i in tools::dupes::extra_copies(g) { du.checked.insert(g[i].path.clone()); } }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let p = &du.progress;
+                        let text = match &du.groups {
+                            None if p.bytes_total.load(Relaxed) == 0 => format!("Looking at {} files\u{2026}", p.files_seen.load(Relaxed)),
+                            None => format!("Reading {} to compare", fmt_size(p.bytes_total.load(Relaxed) as i64)),
+                            Some(_) if du.stopped => "Stopped. Search again to start over.".into(),
+                            Some(g) if g.is_empty() => "No duplicates here.".into(),
+                            Some(g) => format!("{} group{} of duplicates  \u{b7}  {} could be freed", g.len(), if g.len() == 1 { "" } else { "s" }, fmt_size(g.iter().map(|g| tools::dupes::waste(g, du.by)).sum::<u64>() as i64)),
+                        };
+                        let rect = ui.available_rect_before_wrap();
+                        cell(ui, egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 28.0)), &text, 12.0, muted(&th), false);
+                    });
+                });
+            });
+            ui.add_space(8.0);
+            if running {
+                let p = &du.progress;
+                let total = p.bytes_total.load(Relaxed);
+                let part = if total == 0 { 0.0 } else { p.bytes_hashed.load(Relaxed) as f32 / total as f32 };
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, egui::CornerRadius::same(2), th.veil(0x1A));
+                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * part.min(1.0), 4.0)), egui::CornerRadius::same(2), th.accent);
+                ui.add_space(8.0);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            let status_h = 22.0;
+            let list_h = ui.available_height() - status_h;
+            let keys: Vec<PathBuf> = du.groups.iter().flatten().flatten().map(|f| f.path.clone()).collect();
+            list_frame(&th).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(list_h - 6.0);
+                let cols = [("Name", 290.0), ("Folder", 390.0), ("Modified", 150.0)];
+                headers(ui, &th, &cols);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let mut at = 0;
+                    for g in du.groups.iter().flatten().take(2000) {
+                        let title = if du.by == tools::dupes::Match::Content && g[0].is_shortcut {
+                            format!("{} shortcuts to {}", g.len(), shell::shortcut_target(&g[0].path).map(|(t, _)| t.to_string_lossy().into_owned()).unwrap_or_default())
+                        } else if du.by == tools::dupes::Match::Name {
+                            format!("{} files named {}", g.len(), g[0].path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                        } else { format!("{} copies  \u{b7}  {} each  \u{b7}  {} to free", g.len(), fmt_size(g[0].size as i64), fmt_size(tools::dupes::waste(g, du.by) as i64)) };
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| { ui.add_space(6.0); ui.label(RichText::new(title).font(theme::ui_font(11.0)).color(muted(&th))); });
+                        ui.add_space(3.0);
+                        for f in g {
+                            let on = du.checked.contains(&f.path);
+                            let (resp, rect) = list_row(ui, &th, egui::Id::new(("dup", at)), 24.0, on);
+                            let resp = resp.on_hover_text(f.path.to_string_lossy());
+                            let mut x = rect.left() + 6.0;
+                            let dir = f.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                            let folder = du.folder_of(&dir);
+                            let modified = chrono::DateTime::<chrono::Local>::from(f.modified).format("%Y-%m-%d  %H:%M").to_string();
+                            for (text, (_, w), color) in [(f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), cols[0], th.fg), (folder, cols[1], muted(&th)), (modified, cols[2], th.veil(0x99))] {
+                                cell(ui, egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w - 12.0, rect.height())), &text, 12.0, color, false);
+                                x += w;
+                            }
+                            if resp.double_clicked() { dup_act = Some(DupAct::Show(f.path.clone())); }
+                            else if resp.clicked() { let m = ui.input(|i| i.modifiers); pick_rows(&mut du.checked, &mut du.anchor, &keys, at, m); }
+                            at += 1;
+                        }
+                    }
+                });
+            });
+            let sel: u64 = du.groups.iter().flatten().flatten().filter(|f| du.checked.contains(&f.path)).map(size_of).sum();
+            let status = if !du.status.is_empty() { du.status.clone() } else if du.checked.is_empty() { String::new() } else { format!("{} selected  \u{b7}  {}", du.checked.len(), fmt_size(sel as i64)) };
+            ui.add_space(8.0);
+            ui.horizontal(|ui| { ui.add_space(2.0); ui.label(RichText::new(status).font(theme::ui_font(11.0)).color(muted(&th))); });
+            if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !running { dup_act = Some(DupAct::Delete); }
+        });
+        if !open { du.progress.stop.store(true, Relaxed); d.dupes = None; wins.remove("dupes"); }
+    }
+    if let Some(act) = dup_act { dupes_act(app, &mut d, &wins, act); }
+
+    // ---- the Recycle Bin (RecycleBinWindow) ----
+    let mut bin_act = None;
+    if let Some(b) = &mut d.bin {
+        let open = os_window(ctx, &mut wins, &look, "bin", "Recycle Bin", [980.0, 620.0], Some([300.0, 200.0]), egui::Margin { left: 14, right: 14, top: 12, bottom: 12 }, |ui| {
+            let ids: Vec<String> = b.checked.iter().cloned().collect();
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if tab_with(ui, &th, Some('\u{E894}'), "Empty Recycle Bin", false, egui::vec2(12.0, 6.0)).clicked() { bin_act = Some((2, Vec::new())); }
+                    ui.add_space(6.0);
+                    if tab_with(ui, &th, Some('\u{E74D}'), "Delete permanently", false, egui::vec2(12.0, 6.0)).clicked() && !ids.is_empty() { bin_act = Some((1, ids.clone())); }
+                    ui.add_space(6.0);
+                    if tab_with(ui, &th, Some('\u{E777}'), "Restore", false, egui::vec2(12.0, 6.0)).on_hover_text("Put the selected items back where they were deleted from").clicked() && !ids.is_empty() { bin_act = Some((0, ids.clone())); }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = match &b.items { None => "Reading the Recycle Bin\u{2026}".to_string(), Some(i) if i.is_empty() => "The Recycle Bin is empty".into(),
+                            Some(i) => format!("{} items  \u{b7}  {}", i.len(), fmt_size(i.iter().map(|i| i.size as i64).sum())) };
+                        ui.label(RichText::new(text).font(theme::ui_font(12.0)).color(muted(&th)));
+                    });
+                });
+            });
+            ui.add_space(10.0);
+            let list_h = ui.available_height() - 22.0;
+            let keys: Vec<String> = b.items.iter().flatten().map(|i| i.id.clone()).collect();
+            list_frame(&th).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(list_h - 6.0);
+                let cols = [("Name", 260.0), ("Deleted from", 380.0), ("Deleted", 140.0), ("Size", 90.0)];
+                headers(ui, &th, &cols);
+                let Some(items) = &b.items else { return };
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 24.0, items.len(), |ui, range| for i in range {
+                    let it = &items[i];
+                    let (resp, rect) = list_row(ui, &th, egui::Id::new(("bin", i)), 24.0, b.checked.contains(&it.id));
+                    let mut x = rect.left() + 6.0;
+                    ui.painter().text(egui::pos2(x, rect.center().y + 1.0), Align2::LEFT_CENTER, if it.is_dir { '\u{E8B7}' } else { '\u{E7C3}' }, theme::icons(12.0), theme::hex(if it.is_dir { "#60A5FA" } else { "#9CA3AF" }));
+                    let folder = it.original.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    let deleted = chrono::DateTime::<chrono::Local>::from(it.deleted).format("%Y-%m-%d  %H:%M").to_string();
+                    cell(ui, egui::Rect::from_min_size(egui::pos2(x + 20.0, rect.top()), egui::vec2(cols[0].1 - 32.0, rect.height())), &it.name, 12.0, th.fg, false);
+                    x += cols[0].1;
+                    cell(ui, egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(cols[1].1 - 12.0, rect.height())), &folder, 12.0, muted(&th), false);
+                    x += cols[1].1;
+                    cell(ui, egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(cols[2].1 - 12.0, rect.height())), &deleted, 12.0, th.veil(0x99), false);
+                    x += cols[2].1;
+                    cell(ui, egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(cols[3].1 - 12.0, rect.height())), &fmt_size(it.size as i64), 12.0, th.veil(0xB3), true);
+                    let resp = resp.on_hover_text(&folder);
+                    if resp.double_clicked() { bin_act = Some((0, vec![it.id.clone()])); }
+                    else if resp.clicked() { let m = ui.input(|i| i.modifiers); pick_rows(&mut b.checked, &mut b.anchor, &keys, i, m); }
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| { ui.add_space(2.0); ui.label(RichText::new(&b.status).font(theme::ui_font(11.0)).color(muted(&th))); });
+            if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !ids.is_empty() { bin_act = Some((1, ids)); }
+        });
+        if !open { d.bin = None; wins.remove("bin"); }
+    }
+    match bin_act {
+        Some((0, ids)) => { let bg = app.bg.clone(); let n = ids.len(); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_restore(&ids) { Ok(()) => format!("Restored {n} item(s)"), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); bg.send(Msg::RefreshAll); }); }
+        Some((1, ids)) => {
+            let what = if let [one] = &ids[..] { format!("\u{201c}{}\u{201d}", d.bin.as_ref().and_then(|b| b.items.as_ref()).and_then(|i| i.iter().find(|x| &x.id == one)).map(|x| x.name.clone()).unwrap_or_default()) } else { format!("these {} items", ids.len()) };
+            d.confirm(format!("Permanently delete {what}?"), Confirmed::BinDelete(ids));
+        }
+        Some(_) => { let (bg, owner) = (app.bg.clone(), hwnd_of(&wins, "bin")); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_empty(owner) { Ok(()) => String::new(), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); }); }
+        None => {}
     }
 
-    // ---- History: where you have been, and the tabs you closed ----
+    // ---- Transfers: the total over a card for each copy or move ----
+    if d.transfers {
+        let jobs = app.engine.jobs();
+        let open = os_window(ctx, &mut wins, &look, "transfers", "Transfers \u{2014} File Labs", [640.0, 0.0], Some([460.0, 120.0]), egui::Margin::ZERO, |ui| {
+            let snaps: Vec<_> = jobs.iter().map(|j| (j.finished(), j.snapshot())).collect();
+            let running: Vec<_> = snaps.iter().filter(|(f, s)| !f && !s.paused && s.phase != ferry::Phase::Conflicts).map(|(_, s)| s).collect();
+            let total: f64 = running.iter().map(|s| s.speed).sum();
+            let speed = if jobs.is_empty() { "No transfers yet".to_string() } else if !running.is_empty() { format!("{}/s", fmt_size(total as i64)) }
+                else if snaps.iter().any(|(f, s)| !f && s.phase == ferry::Phase::Conflicts) { "Waiting for you".into() }
+                else if snaps.iter().any(|(f, s)| !f && s.paused) { "Paused".into() } else { "Done".into() };
+            let left: f64 = running.iter().filter_map(|s| s.eta_secs).fold(0.0, f64::max);
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 16, bottom: 0 }).show(ui, |ui| ui.horizontal(|ui| {
+                ui.label(RichText::new(speed).font(theme::semibold(28.0)).color(th.fg));
+                if left > 0.0 { ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| { ui.add_space(5.0); ui.label(RichText::new(eta(left)).font(theme::ui_font(13.0)).color(th.fg)) }); }
+            }));
+            let max = ui.ctx().input(|i| i.viewport().monitor_size).map(|m| m.y * 0.8).unwrap_or(900.0) - 80.0;
+            egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 20, top: 14, bottom: 8 }).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                    for job in jobs.iter().rev() { card(ui, &th, |ui| job_ui(ui, job, &th, false)); }
+                    if jobs.iter().any(|j| j.finished()) && tab_with(ui, &th, None, "Clear finished", false, egui::vec2(9.0, 3.0)).clicked() { app.engine.remove_finished(); }
+                });
+            });
+            if jobs.iter().any(|j| !j.finished()) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
+        });
+        if !open { d.transfers = false; wins.remove("transfers"); }
+    }
+
+    // ---- History: the closed tabs, then the folders visited ----
     if d.history {
-        let mut open = true;
         let mut go = None;
-        window("History").open(&mut open).default_width(420.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                ui.label(dim("Recent folders", &th));
-                for r in &app.s.recent { if ui.link(r).clicked() { go = Some((r.clone(), false)); } }
-                if !app.s.closed_tabs.is_empty() { ui.add_space(6.0); ui.label(dim("Closed tabs (Ctrl+Shift+T)", &th)); }
-                for r in &app.s.closed_tabs { if ui.link(r).clicked() { go = Some((r.clone(), true)); } }
+        let open = os_window(ctx, &mut wins, &look, "history", "History \u{2014} File Labs", [420.0, 0.0], None, egui::Margin::symmetric(10, 10), |ui| {
+            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !app.s.closed_tabs.is_empty() { ui.label(RichText::new("Recently closed tabs").font(theme::ui_font(11.0)).color(muted(&th))); ui.add_space(4.0); }
+                for r in &app.s.closed_tabs { if tab_with(ui, &th, Some('\u{E737}'), &name_of(r), false, egui::vec2(9.0, 5.0)).on_hover_text(r).clicked() { go = Some((r.clone(), true)); } }
+                if !app.s.closed_tabs.is_empty() { ui.add_space(8.0); }
+                ui.label(RichText::new("Folders").font(theme::ui_font(11.0)).color(muted(&th)));
+                ui.add_space(4.0);
+                for r in app.s.recent.iter().take(25) { if tab_with(ui, &th, Some('\u{E8B7}'), &name_of(r), false, egui::vec2(9.0, 5.0)).on_hover_text(r).clicked() { go = Some((r.clone(), false)); } }
             });
         });
-        if let Some((path, tab)) = go { if tab { app.panes[side].new_tab(&path, true, &mut app.s, &app.bg); } else { app.panes[side].navigate(&path, None, true, &mut app.s, &app.bg); } open = false; }
-        d.history = open;
+        if let Some((path, tab)) = &go { if *tab { app.panes[side].new_tab(path, true, &mut app.s, &app.bg); } else { app.panes[side].navigate(path, None, true, &mut app.s, &app.bg); } }
+        if !open || go.is_some() { d.history = false; wins.remove("history"); }
     }
 
     if d.settings { settings(app, &mut d, ctx); }
 
-    // ---- Help and What's new ----
+    // ---- Help (HelpWindow): find, the topics on the left, every key and feature on the right ----
     if d.help {
-        window("Help").open(&mut d.help).default_width(520.0).show(ctx, |ui| egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-            for (title, lines) in HELP {
-                ui.label(RichText::new(*title).font(theme::semibold(12.5)));
-                for (key, what) in *lines { ui.horizontal(|ui| { ui.add_sized([130.0, 16.0], egui::Label::new(RichText::new(*key).color(th.fg).font(theme::semibold(11.5)))); ui.label(dim(*what, &th)); }); }
-                ui.add_space(8.0);
-            }
-        }));
-    }
-    if d.whats_new {
-        window("What's new").open(&mut d.whats_new).default_width(420.0).show(ctx, |ui| {
-            ui.label(RichText::new(format!("File Labs, Rust build {}", crate::VERSION)).font(theme::semibold(13.0)));
-            ui.label("The same file manager, written again in Rust to see how fast it can be: two panes, tabs, the Ferry copy engine, search, archives, duplicates, multi-rename, Quick View.");
-            ui.label(dim("A comparison build. It does not replace File Labs and does not update itself.", &th));
-        });
-    }
-
-    // ---- Multi-rename ----
-    let mut apply = None;
-    if let Some(r) = &mut d.rename {
-        let mut open = true;
-        window("Rename several").id(egui::Id::new("multirename")).open(&mut open).default_width(560.0).show(ctx, |ui| {
-            egui::Grid::new("mr").num_columns(4).show(ui, |ui| {
-                ui.label("Name"); ui.add(egui::TextEdit::singleline(&mut r.pattern).desired_width(160.0)); ui.label("Extension"); ui.add(egui::TextEdit::singleline(&mut r.ext).desired_width(100.0)); ui.end_row();
-                ui.label("Find"); ui.add(egui::TextEdit::singleline(&mut r.find).desired_width(160.0)); ui.label("Replace"); ui.add(egui::TextEdit::singleline(&mut r.replace).desired_width(100.0)); ui.end_row();
-                ui.label("Counter from"); ui.add(egui::DragValue::new(&mut r.start)); ui.label("step / digits");
-                ui.horizontal(|ui| { ui.add(egui::DragValue::new(&mut r.step).range(1..=1000)); ui.add(egui::DragValue::new(&mut r.digits).range(0..=9)); }); ui.end_row();
+        if !wins.contains_key("help") { d.help_focus = true; }
+        let open = os_window(ctx, &mut wins, &look, "help", "Help \u{2014} File Labs", [900.0, 740.0], Some([560.0, 400.0]), egui::Margin { left: 18, right: 18, top: 14, bottom: 14 }, |ui| {
+            let id = egui::Id::new("help-find");
+            let out = egui::Frame::new().fill(th.veil(0x12)).corner_radius(rad(&th, 6.0)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                egui::TextEdit::singleline(&mut d.help_find).id(id).frame(false).margin(egui::Margin::ZERO).font(theme::ui_font(12.0)).text_color(th.fg)
+                    .hint_text(RichText::new("Find a key or a feature").color(th.veil(0x66))).desired_width(f32::INFINITY).show(ui)
+            }).inner;
+            if std::mem::take(&mut d.help_focus) { out.response.request_focus(); }
+            ui.add_space(12.0);
+            let q = d.help_find.trim().to_lowercase();
+            let hits: Vec<(&str, Vec<&(&str, &str)>)> = HELP.iter().map(|(s, rows)| (*s, rows.iter().filter(|(k, w)| q.is_empty() || k.to_lowercase().contains(&q) || w.to_lowercase().contains(&q) || s.to_lowercase().contains(&q)).collect::<Vec<_>>()))
+                .filter(|(_, r)| !r.is_empty()).collect();
+            let body = ui.available_rect_before_wrap();
+            let mut jump = None;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(body.min, egui::vec2(190.0, body.height()))), |ui| {
+                egui::ScrollArea::vertical().id_salt("help-topics").show(ui, |ui| for (s, _) in &hits {
+                    ui.add_space(1.0);
+                    let g = ui.painter().layout(s.to_string(), theme::ui_font(12.0), Color32::PLACEHOLDER, 176.0);
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(190.0, g.size().y + 8.0), egui::Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() { ui.painter().rect_filled(rect, rad(&th, 5.0), th.veil(0x14)); }
+                    ui.painter().galley(rect.min + egui::vec2(7.0, 4.0), g, if resp.is_pointer_button_down_on() { th.veil(0xD0).gamma_multiply(0.7) } else { th.veil(0xD0) });
+                    if resp.clicked() { jump = Some(*s); }
+                    ui.add_space(1.0);
+                });
             });
-            ui.label(dim("[N] the name, [C] the counter, [E] the extension", &th));
-            let plan = tools::rename::plan(Path::new(&r.dir), &r.items, &r.pattern, &r.ext, &r.find, &r.replace, r.start, r.step, r.digits);
-            let bad = plan.iter().any(|p| p.problem.is_some());
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| egui::Grid::new("mrp").num_columns(2).striped(true).show(ui, |ui| for (item, p) in r.items.iter().zip(&plan) {
-                ui.label(dim(item.name.clone(), &th));
-                match &p.problem { Some(why) => ui.colored_label(theme::hex("#F87171"), format!("{}  ({why})", p.new_name)), None => ui.label(&p.new_name) };
-                ui.end_row();
-            }));
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!bad, egui::Button::new("Rename")).clicked() { apply = Some((r.dir.clone(), r.items.iter().zip(&plan).map(|(i, p)| (i.name.clone(), p.new_name.clone())).collect::<Vec<_>>())); }
-                if ui.button("Cancel").clicked() { apply = Some((String::new(), Vec::new())); }
-            });
-        });
-        if !open { d.rename = None; }
-    }
-    if let Some((dir, pairs)) = apply { d.rename = None; if !pairs.is_empty() { app.rename_many(&dir, pairs); } }
-
-    // ---- Duplicates ----
-    let mut delete = None;
-    if let Some(du) = &mut d.dupes {
-        let mut open = true;
-        window("Duplicates").open(&mut open).default_width(620.0).show(ctx, |ui| match &du.groups {
-            None => {
-                let p = &du.progress;
-                ui.label(format!("{} files seen, {} of {} compared", p.files_seen.load(Relaxed), fmt_size(p.bytes_hashed.load(Relaxed) as i64), fmt_size(p.bytes_total.load(Relaxed) as i64)));
-                ui.spinner();
-                if ui.button("Stop").clicked() { p.stop.store(true, Relaxed); }
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
-            }
-            Some(groups) => {
-                let waste: u64 = groups.iter().map(|g| g[0].size * (g.len() as u64 - 1)).sum();
-                ui.label(if groups.is_empty() { "No duplicates here".to_string() } else { format!("{} groups, {} could be freed", groups.len(), fmt_size(waste as i64)) });
-                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| for g in groups.iter().take(500) {
-                    ui.label(dim(format!("{}  ×{}", fmt_size(g[0].size as i64), g.len()), &th));
-                    for f in g {
-                        let mut on = du.checked.contains(&f.path);
-                        if ui.checkbox(&mut on, f.path.to_string_lossy()).changed() { if on { du.checked.insert(f.path.clone()); } else { du.checked.remove(&f.path); } }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(body.left() + 206.0, body.top()), body.max)), |ui| {
+                let mut scroll = egui::ScrollArea::vertical().id_salt("help-sections").auto_shrink([false, false]);
+                if d.help_q != q { d.help_q = q.clone(); scroll = scroll.vertical_scroll_offset(0.0); }
+                scroll.show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 8.0);
+                    let other = if th.light || th.mono { th.fg } else { theme::hex("#C9D3E0") };
+                    for (n, (s, rows)) in hits.iter().enumerate() {
+                        if n > 0 { ui.add_space(18.0); }
+                        let head = ui.label(RichText::new(*s).font(theme::semibold(14.0)).color(th.fg));
+                        if jump == Some(*s) { head.scroll_to_me(Some(egui::Align::TOP)); }
+                        ui.add_space(6.0);
+                        for (k, w) in rows {
+                            ui.add_space(3.0);
+                            let width = ui.available_width();
+                            let kg = ui.painter().layout(k.to_string(), egui::FontId::monospace(11.5 * theme::k()), th.accent, 198.0);
+                            let wg = ui.painter().layout(w.to_string(), theme::ui_font(12.0), other, width - 210.0);
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, kg.size().y.max(wg.size().y)), egui::Sense::hover());
+                            ui.painter().galley(rect.min, kg, th.accent);
+                            ui.painter().galley(rect.min + egui::vec2(210.0, 0.0), wg, other);
+                            ui.add_space(3.0);
+                        }
                     }
-                    ui.add_space(4.0);
+                    if hits.is_empty() { ui.label(RichText::new("Nothing matches.").font(theme::ui_font(12.0)).color(muted(&th))); }
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Select all but one of each").clicked() { for g in groups { for i in tools::dupes::extra_copies(g) { du.checked.insert(g[i].path.clone()); } } }
-                    if ui.button("Select none").clicked() { du.checked.clear(); }
-                    if ui.add_enabled(!du.checked.is_empty(), egui::Button::new(format!("Delete {} selected", du.checked.len()))).clicked() { delete = Some(du.checked.iter().cloned().collect::<Vec<_>>()); }
-                });
-            }
+            });
         });
-        if !open { du.progress.stop.store(true, Relaxed); d.dupes = None; }
-    }
-    if let Some(paths) = delete {
-        d.dupes = None;
-        if shell::recycle_bin_enabled(Path::new(&crate::pane::drive_root(&paths[0].to_string_lossy()))) {
-            app.undo.push(crate::ops::Undo::Recycled(paths.clone()));
-            let bg = app.bg.clone();
-            std::thread::spawn(move || { shell::com_init_sta(); bg.send(Msg::Status(match shell::recycle(&paths) { Ok(()) => format!("{} duplicates moved to the Recycle Bin", paths.len()), Err(e) => e })); bg.send(Msg::RefreshAll); });
-        } else { d.confirm(format!("Delete {} duplicates permanently? This can't be undone.", paths.len()), Confirmed::Delete(paths)); }
+        if !open { d.help = false; d.help_find.clear(); wins.remove("help"); }
     }
 
-    // ---- Checksum ----
-    if let Some(c) = &mut d.checksum {
-        let mut open = true;
-        window("Checksum (SHA-256)").open(&mut open).default_width(560.0).show(ctx, |ui| {
-            ui.label(dim(c.path.clone(), &th));
-            match &c.result {
-                None => { ui.add(egui::ProgressBar::new(c.percent.load(Relaxed) as f32 / 100.0).show_percentage()); }
-                Some(Err(e)) => { ui.colored_label(theme::hex("#F87171"), e); }
-                Some(Ok(hex)) => {
-                    ui.add(egui::TextEdit::singleline(&mut hex.clone()).font(egui::TextStyle::Monospace).desired_width(540.0));
-                    ui.horizontal(|ui| { if ui.button("Copy").clicked() { shell::clipboard_set_text(hex); } ui.label("Compare with"); ui.add(egui::TextEdit::singleline(&mut c.expect).desired_width(300.0)); });
-                    let want = c.expect.trim();
-                    if !want.is_empty() { if want.eq_ignore_ascii_case(hex) { ui.colored_label(theme::hex("#4ADE80"), "The same"); } else { ui.colored_label(theme::hex("#F87171"), "Different"); } }
+    // ---- What's new (WhatsNewWindow): the releases on the left, the one picked on the right ----
+    if d.whats_new {
+        let open = os_window(ctx, &mut wins, &look, "whatsnew", "What's new \u{2014} File Labs", [1240.0, 720.0], Some([700.0, 420.0]), egui::Margin { left: 18, right: 18, top: 16, bottom: 16 }, |ui| {
+            let body = ui.available_rect_before_wrap();
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(body.min, egui::vec2(200.0, body.height()))), |ui| {
+                ui.label(RichText::new("Rust build").font(theme::ui_font(11.0)).color(muted(&th)));
+                ui.add_space(4.0);
+                tab_with(ui, &th, None, &format!("{}", crate::VERSION), true, egui::vec2(9.0, 5.0));
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(body.left() + 216.0, body.top()), body.max)), |ui| {
+                ui.label(RichText::new(format!("File Labs, Rust build {}", crate::VERSION)).font(theme::semibold(20.0)).color(th.fg));
+                ui.add_space(12.0);
+                for line in ["The same file manager, written again in Rust to see how fast it can be: two panes, tabs, the Ferry copy engine, search, archives, duplicates, multi-rename, Quick View.",
+                             "A comparison build. It does not replace File Labs and does not update itself."] {
+                    ui.horizontal(|ui| { ui.label(RichText::new("\u{2022}").color(th.accent)); ui.add_space(10.0); para(ui, line, 12.0, th.fg, 0.0); });
+                    ui.add_space(6.0);
                 }
-            }
+            });
         });
-        if !open { c.cancel.store(true, Relaxed); d.checksum = None; }
+        if !open { d.whats_new = false; wins.remove("whatsnew"); }
     }
 
-    // ---- the editor ----
+    // ---- the editor: a window of its own, as File Labs' ----
     if let Some(e) = &mut d.editor {
-        let mut open = true;
         let changed = e.text != e.saved;
-        let title = format!("{}{}", name_of(&e.path), if changed { " •" } else { "" });
-        window(&title).id(egui::Id::new("editor")).open(&mut open).default_size([860.0, 600.0]).resizable(true).show(ctx, |ui| {
+        let title = format!("{}{}  \u{b7}  {}", name_of(&e.path), if changed { " \u{2022}" } else { "" }, parent_of(&e.path).unwrap_or_default());
+        let open = os_window(ctx, &mut wins, &look, "editor", &title, [1200.0, 800.0], Some([400.0, 300.0]), egui::Margin::symmetric(10, 8), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
             if !e.note.is_empty() { ui.colored_label(theme::hex("#F87171"), &e.note); }
             let save = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S));
             if e.other.is_none() {
                 ui.horizontal(|ui| {
-                    if (ui.add_enabled(changed, egui::Button::new("Save (Ctrl+S)")).clicked() || save && changed) && e.note.is_empty() {
-                        match std::fs::write(&e.path, &e.text) { Ok(()) => e.saved = e.text.clone(), Err(err) => e.note = format!("Can't save: {err}") }
+                    if (tab_with(ui, &th, Some('\u{E74E}'), "Save (Ctrl+S)", false, egui::vec2(9.0, 4.0)).clicked() || save) && changed && e.note.is_empty() {
+                        match std::fs::write(&e.path, &e.text) { Ok(()) => e.saved = e.text.clone(), Err(err) => e.note = format!("Couldn't save {}: {err}", name_of(&e.path)) }
                     }
                     ui.label(dim(format!("{} lines", e.text.lines().count()), &th));
                 });
-                egui::ScrollArea::both().show(ui, |ui| ui.add(egui::TextEdit::multiline(&mut e.text).code_editor().desired_width(f32::INFINITY).desired_rows(32)));
+                let size = ui.available_size();
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| ui.add_sized(size, egui::TextEdit::multiline(&mut e.text).code_editor()));
             } else if let Some((other_path, other)) = &e.other {
                 // ponytail: lines are compared by position, not aligned; a real diff when someone compares files that shift
                 let (a, b): (Vec<&str>, Vec<&str>) = (e.text.lines().collect(), other.lines().collect());
                 let differ = (0..a.len().max(b.len())).filter(|&i| a.get(i) != b.get(i)).count();
-                ui.label(dim(format!("{}  ↔  {}   ·   {} lines differ", name_of(&e.path), name_of(other_path), differ), &th));
-                egui::ScrollArea::both().show(ui, |ui| egui::Grid::new("cmp").num_columns(3).striped(true).show(ui, |ui| for i in 0..a.len().max(b.len()).min(20_000) {
+                ui.label(dim(format!("{}  \u{2194}  {}   \u{b7}   {} lines differ", name_of(&e.path), name_of(other_path), differ), &th));
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| egui::Grid::new("cmp").num_columns(3).striped(true).show(ui, |ui| for i in 0..a.len().max(b.len()).min(20_000) {
                     let (l, r) = (a.get(i).copied().unwrap_or(""), b.get(i).copied().unwrap_or(""));
                     let color = if l == r { th.dim } else { theme::hex("#FBBF24") };
                     ui.label(dim(format!("{}", i + 1), &th));
@@ -362,53 +860,200 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 }));
             }
         });
-        if !open { d.editor = None; }
+        if !open && (!changed || e.note.is_empty()) { d.editor = None; wins.remove("editor"); }
     }
 
-    // ---- the Recycle Bin ----
-    let mut bin_act = None;
-    if let Some(b) = &mut d.bin {
-        let mut open = true;
-        window("Recycle Bin").open(&mut open).default_width(640.0).show(ctx, |ui| match &b.items {
-            None => { ui.spinner(); }
-            Some(items) => {
-                ui.label(dim(if items.is_empty() { "The Recycle Bin is empty".to_string() } else { format!("{} items, {}", items.len(), fmt_size(items.iter().map(|i| i.size as i64).sum())) }, &th));
-                egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| egui::Grid::new("bin").num_columns(4).striped(true).show(ui, |ui| for it in items.iter().take(2000) {
-                    let mut on = b.checked.contains(&it.id);
-                    if ui.checkbox(&mut on, &it.name).on_hover_text(it.original.to_string_lossy()).changed() { if on { b.checked.insert(it.id.clone()); } else { b.checked.remove(&it.id); } }
-                    ui.label(dim(it.original.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), &th));
-                    ui.label(dim(date_text(filetime_of(it.deleted)), &th));
-                    ui.label(dim(fmt_size(it.size as i64), &th));
-                    ui.end_row();
-                }));
-                ui.horizontal(|ui| {
-                    let ids: Vec<String> = b.checked.iter().cloned().collect();
-                    if ui.add_enabled(!ids.is_empty(), egui::Button::new("Restore")).clicked() { bin_act = Some((0, ids.clone())); }
-                    if ui.add_enabled(!ids.is_empty(), egui::Button::new("Delete")).clicked() { bin_act = Some((1, ids)); }
-                    if ui.add_enabled(!items.is_empty(), egui::Button::new("Empty the Recycle Bin")).clicked() { bin_act = Some((2, Vec::new())); }
-                });
-            }
-        });
-        if !open { d.bin = None; }
-    }
-    match bin_act {
-        Some((0, ids)) => { let bg = app.bg.clone(); std::thread::spawn(move || { bg.send(Msg::Status(match shell::bin_restore(&ids) { Ok(()) => format!("{} restored", ids.len()), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); bg.send(Msg::RefreshAll); }); }
-        Some((1, ids)) => d.confirm(format!("Delete {} items from the Recycle Bin? This can't be undone.", ids.len()), Confirmed::BinDelete(ids)),
-        Some(_) => d.confirm("Empty the Recycle Bin? This can't be undone.".into(), Confirmed::EmptyBin),
-        None => {}
-    }
-
+    // a window closed some other way (Esc in the main window, its job done) forgets where it was
+    let open = [("prompt", d.prompt.is_some()), ("confirm", d.confirm.is_some()), ("checksum", d.checksum.is_some()), ("newfile", d.newfile.is_some()), ("multirename", d.rename.is_some()),
+        ("dupes", d.dupes.is_some()), ("bin", d.bin.is_some()), ("transfers", d.transfers), ("history", d.history), ("help", d.help), ("whatsnew", d.whats_new), ("editor", d.editor.is_some())];
+    wins.retain(|k, _| open.iter().any(|(n, o)| n == k && *o));
+    d.wins = wins;
     app.d = d;
 }
 
+/// What the Duplicates window asked for.
+enum DupAct { Search, Stop, Add, TakeOut(usize), Delete, Move, Show(PathBuf) }
+
+fn dupes_act(app: &mut App, d: &mut Dialogs, wins: &HashMap<&'static str, Win>, act: DupAct) {
+    let Some(du) = &mut d.dupes else { return };
+    match act {
+        DupAct::Search => du.search(app.s.show_hidden, &app.bg),
+        DupAct::Stop => { du.progress.stop.store(true, Relaxed); du.stopped = true; }
+        DupAct::TakeOut(i) => { du.roots.remove(i); du.search(app.s.show_hidden, &app.bg); }
+        DupAct::Add | DupAct::Move => {
+            let add = matches!(act, DupAct::Add);
+            let n = du.checked.len();
+            if !add && du.chosen().is_none() { return; }
+            let title = if add { "Also look for duplicates in".to_string() } else { format!("Move {n} file{} to which folder?", if n == 1 { "" } else { "s" }) };
+            let (bg, owner) = (app.bg.clone(), hwnd_of(wins, "dupes"));
+            std::thread::spawn(move || { shell::com_init_sta(); if let Some(p) = shell::pick_folder(owner, &title) { bg.send(Msg::DupFolder(add, p)); } });
+        }
+        DupAct::Delete => {
+            let Some(paths) = du.chosen() else { return };
+            let bytes: u64 = du.groups.iter().flatten().flatten().filter(|f| du.checked.contains(&f.path)).map(|f| f.size).sum();
+            let loose = if du.by != tools::dupes::Match::Content { " These were matched by name, not by content: make sure they really are the same." } else { "" };
+            let n = paths.len();
+            d.confirm(format!("Send {n} file{} to the Recycle Bin?\n{}. One copy of each stays where it is.{loose}", if n == 1 { "" } else { "s" }, fmt_size(bytes as i64)), Confirmed::Recycle(paths));
+        }
+        DupAct::Show(path) => {
+            let (dir, name) = (path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), path.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let side = app.active;
+            app.panes[side].navigate(&dir, name, true, &mut app.s, &app.bg);
+        }
+    }
+}
+
+/// A folder picked for the Duplicates window: one more place to search, or where the selected copies go.
+pub fn dup_folder(app: &mut App, add: bool, path: PathBuf) {
+    let Some(du) = &mut app.d.dupes else { return };
+    if add {
+        if !du.roots.iter().any(|r| r.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())) { du.roots.push(path); }
+        du.search(app.s.show_hidden, &app.bg);
+    } else if let Some(paths) = du.chosen() {
+        du.status = "Moving\u{2026} the progress is in the main window.".into();
+        app.submit(ferry::Kind::Move, paths, path.to_string_lossy().into_owned());
+    }
+}
+
 const HELP: &[(&str, &[(&str, &str)])] = &[
-    ("Panes and tabs", &[("Tab", "the other pane"), ("Ctrl+T / Ctrl+W", "new tab / close tab"), ("Ctrl+Shift+T", "reopen the closed tab"), ("Ctrl+Tab", "next tab"), ("Ctrl+P", "one or two panes"), ("Ctrl+U", "swap the panes"), ("Alt+P", "preview pane"), ("Right-click a tab", "pin it, close the others")]),
-    ("Moving around", &[("Enter / F3", "open"), ("Backspace", "up a folder"), ("Alt+Left / Right", "back / forward"), ("Ctrl+L", "type a path"), ("Ctrl+D", "pin this folder to Quick access"), ("Middle-click", "open a folder in a new tab")]),
-    ("Files", &[("F2", "rename; several at once with a pattern"), ("F7 / Ctrl+N", "new folder / new file"), ("Del / Shift+Del", "Recycle Bin / delete for good"), ("Ctrl+C / X / V", "copy, cut, paste"), ("Ctrl+Shift+C", "copy the path"), ("Ctrl+Z", "undo a copy, move, rename, delete or new item"), ("F4", "edit"), ("Alt+Enter", "properties")]),
-    ("Copy, move, the Drop bin", &[("Ctrl+F5 / F6", "copy / move to the other pane"), ("Drag", "to the other pane, Explorer or any app"), ("Ctrl+B", "add to the Drop bin"), ("Transfers", "progress, pause, conflicts, verify")]),
-    ("Selecting", &[("Ctrl+A", "all"), ("Num +  /  Num −", "select / deselect by pattern"), ("Num *", "invert"), ("Shift+F2", "compare the two panes"), ("Drag on empty space", "a rectangle that selects")]),
-    ("Search and preview", &[("Just type / Ctrl+F", "filter this folder"), ("Enter in the filter", "search the subfolders too"), ("size:>10MB within:7d", "by size and date; also after: before: re: content:"), ("Space", "Quick View")]),
-    ("Tools", &[("Right-click", "ZIP, extract, mount, checksum, shortcut, duplicates"), ("Ctrl+`", "terminal here"), ("Ctrl+H", "hidden files"), ("Ctrl+Shift+1…5", "Details, List, three sizes of icons"), ("Ctrl+,", "settings")]),
+    ("The window", &[
+        ("Two panes", "Two folders side by side, each with its own tabs. The active pane has the lighter surface and the accent edge; Tab switches. Ctrl+P shows one pane or two"),
+        ("Top row", "The tabs. Drag its empty part (or File Labs' name at the top of the sidebar) to move the window, double-click it to maximize, right-click it for the window menu. Resting on the maximize button shows Windows' snap layouts"),
+        ("Sidebar", "Quick access (the folders you pin), Favorites (Home, Desktop, Documents, Downloads, Pictures, Music, Videos, Recycle Bin), Drives with how full each one is, and a Folders tree. Click a section's header to fold it, drag a header to reorder; drag the sidebar's edge to widen it"),
+        ("Bottom of the sidebar", "The Drop bin, then Check for updates, What's new, Help and Settings. Hover a button for its name"),
+        ("Summary cards", "Under the panes: the drive (free space, how full), this folder (its size, folders and files, and a bar of what it holds by kind: images, video, code…), and the selection — or, with nothing selected, the latest change in the folder"),
+        ("Bottom bar", "The everyday commands with their keys, and the status line at its right"),
+        ("History button", "Left of minimize: the recently closed tabs and the last 25 folders you visited. Click one to go back to it"),
+    ]),
+    ("Panes and tabs", &[
+        ("Tab", "Switch to the other pane"),
+        ("Ctrl+P", "One pane or two (also in Settings and the bottom bar)"),
+        ("Ctrl+U", "Swap the two panes"),
+        ("Ctrl+T", "New tab"),
+        ("Ctrl+W", "Close the tab (pinned tabs stay)"),
+        ("Ctrl+Shift+T", "Reopen the tab you closed last; the history button has the rest"),
+        ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
+        ("Middle-click a folder", "Open it in a new tab behind this one (a shortcut to a folder too): in the list, the sidebar, the folder tree, the path, and on Back, Forward and Up. On the empty part of the path: the folder above"),
+        ("Middle-click a tab", "Close it"),
+        ("Right-click a tab", "Pin or unpin it, or close the other tabs. Pinned tabs sit at the left, have no close button, are remembered and stay open"),
+        ("Drag a tab", "Reorder, or drop it on the other pane to move it there"),
+        ("Many tabs", "Below 120 px each they wrap into more rows, which stay where they are when you switch tabs"),
+        ("A folder opened from outside", "From Explorer, another app, a shortcut or Win+E: if a tab already shows it, File Labs switches to that tab instead of opening a second one"),
+        ("Double-click the splitter", "Make the two panes equal again"),
+        ("Settings → Close the second pane with its last tab", "Closing the right pane's last tab (its ×, Ctrl+W or a middle click) hides the pane; Ctrl+P brings it back with that tab"),
+        ("Tabs are remembered", "Every pane's tabs come back the next time File Labs starts"),
+    ]),
+    ("Moving around", &[
+        ("Enter / F3", "Open"),
+        ("Backspace / Alt+Up", "Up one folder; the folder you left stays selected"),
+        ("Alt+Left / Alt+Right", "Back / Forward (also the mouse side buttons)"),
+        ("Ctrl+L", "Type a path; matching folders are suggested, Tab completes, Down picks one. %USERPROFILE% and other variables work"),
+        ("Chevron after a path segment", "The folders inside it, to jump sideways"),
+        ("Just type (or Ctrl+F)", "Filters this folder from anywhere in the window, no click needed; Enter searches every subfolder, * and ? work, Down goes to the list, Esc clears"),
+        ("Esc", "Leave search results"),
+        ("Ctrl+D", "Pin the folder (or the selected folders) to Quick access; drag a pinned folder to reorder, right-click it to move or remove it"),
+        ("Quick access lists", "Several lists with names you choose: the ··· on Quick access' header, or a right-click on the header, switches between them and adds, renames, reorders or deletes them. Ctrl+D pins to the list shown"),
+        ("Pin by dragging", "Drag a folder, a shortcut to one, or a tab onto Quick access: it is pinned where the line shows. Nothing is copied or moved"),
+        ("Middle-click empty space", "With Settings → Middle-click autoscroll on: a round marker where you clicked, and the list scrolls toward the pointer, faster the further it is. A left or middle click stops it (or letting go, if you held the button). Settings can keep it to up and down"),
+        ("\\\\server", "Type a server's name to see its shared folders; going up from a share comes back to that list"),
+    ]),
+    ("Files", &[
+        ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy, cut, paste, also with Explorer. Right-click a folder, or a shortcut to one, → Paste into folder puts the files in it"),
+        ("F2", "Rename in place; with several selected, rename them all: a pattern with [N] name, [C] counter and [E] extension, find and replace, and a preview of every new name"),
+        ("Click a selected name", "Rename it, as in Explorer: a slow second click, not a double-click"),
+        ("Drag files", "Same drive: move. Other drive: copy. Ctrl copies, Shift moves — to the other pane, Explorer or another app. The folder they would go into lights up; a shortcut to a folder takes them into that folder. The wheel scrolls the list while you drag"),
+        ("Drop on the drive strip", "The thin bar between the path and the files: whatever is dropped there goes into the folder shown, whatever is selected"),
+        ("Ctrl+drag in the same folder", "Duplicate, as in Explorer: “name - Copy.ext”, then “name - Copy (2).ext”; folders too. Pasting copied files into their own folder does the same"),
+        ("F7 / Ctrl+Shift+N", "New folder"),
+        ("Ctrl+N", "New file: the types Explorer's New menu offers, plus text, Markdown, JSON, CSV, PowerShell and batch"),
+        ("F8 / Del", "Delete to the Recycle Bin; on a drive with its Recycle Bin turned off, it asks first, since that delete is for good"),
+        ("Shift+Del, Enter", "Delete permanently; the next file is selected, to carry on from there"),
+        ("Ctrl+Z", "Undo the last copy, move, rename, new file or folder, zip, extract or shortcut"),
+        ("Ctrl+Shift+C", "Copy the selected paths as text; Copy name is in the right-click menu"),
+        ("Alt+Enter", "Properties; with several items selected, Windows' combined dialog with their total size"),
+        ("Enter on a script", "Runs .bat and .cmd files in their own folder, as Explorer does; F4 edits them. .ps1 opens in the editor"),
+        ("Recycle Bin", "In Favorites: what was deleted, from where and when; Restore puts items back, and it can delete them for good or empty the bin"),
+    ]),
+    ("Copy, move and the Drop bin", &[
+        ("Transfers", "Every copy and move is a card in the Transfers window, which opens with it and comes forward when files already exist (the Transfers button at the bottom brings it back): one scan first (so the time left is real), progress, speed over time as a chart, pause, cancel. Several to the same drive run one after another; to different drives, together"),
+        ("Files already there", "One question for the whole transfer, inside its card: Keep both, Replace if newer, Replace, or Skip"),
+        ("Moving on one drive", "Instant at any size: nothing is copied, the files are renamed into place. A folder moved onto a folder of the same name is merged, file by file"),
+        ("Settings → Transfers → Verify", "Reads both copies back after copying and compares them (xxHash3)"),
+        ("Ctrl+F5 / F6", "Copy / move the selection to the other pane (with one pane, the first press brings it back)"),
+        ("Right-click → Copy to / Move to", "The folders your copies and moves went to lately, or Choose a folder…"),
+        ("Right-click → Group into new folder…", "Makes a folder here, named as you like, and moves the selected items into it. Ctrl+Z puts them back"),
+        ("Drop bin", "Collect files from several folders, then send them all at once: drag them onto the bin button at the bottom of the sidebar (or onto the open bin), or press Ctrl+B on a selection. Go to the destination and press Copy here or Move here. The bin only remembers the files; nothing moves until you press one of those"),
+        ("Ctrl+B", "Add the selection to the Drop bin"),
+    ]),
+    ("Selecting", &[
+        ("Drag on empty space", "Select with a rectangle; Ctrl adds to the selection. In the Recycle Bin, from anywhere, with either button"),
+        ("Click on empty space", "Clears the selection; Up and Down carry on from the file you were on"),
+        ("Right-drag", "Select with a rectangle from anywhere in the list; letting go opens the menu for what it selected. A plain right-click works as before"),
+        ("Num +", "Select by pattern, like *.jpg;*.png"),
+        ("Num −", "Deselect by pattern"),
+        ("Num *", "Invert the selection"),
+    ]),
+    ("Search and preview", &[
+        ("Filter box", "At the right of the path: typing filters this folder; Enter searches every subfolder and shows where each result was found. Esc leaves the results"),
+        ("Search terms", "In the filter box, beside the words of the name: size:>10MB, size:<1KB, size:10MB-1GB · within:today, within:7d (d, w, m, y) · after:2026-10-01, before:2026-01-01 · re:\"^IMG_\\d+\" for a regular expression · content:\"some text\" to look inside files (on Enter, up to 64 MB). The funnel button beside the box writes them for you"),
+        ("Space", "Quick View: pictures, video and audio (←/→ skip 5 s), PDF, text and code, zip contents, fonts, folders, and a hex view for anything else; Windows' own previewers where installed. Up/Down move through the list while it is open; Space or Esc closes it"),
+        ("Alt+P", "Preview pane: the selected file beside the panes, following the active pane; drag its edge to size it"),
+        ("Settings → Files → QuickLook", "Space opens QuickLook instead, when it is installed and running"),
+        ("Backups", "Stash and Backup Labs backups show what is inside them (apps, mail folders, files) in the preview, and open in their app"),
+        ("Videos Reel knows", "With Reel installed, its poster, title and whether you watched it, above the video's preview"),
+    ]),
+    ("Tools", &[
+        ("F4", "Edit in the built-in code editor: tabs, syntax colouring, a status bar for encoding, line endings, indentation and language, Markdown preview (Ctrl+Shift+V). It reopens what you had open"),
+        ("Right-click → Compare in editor", "Two selected files side by side in the editor"),
+        ("Shift+F2", "Compare the two panes: on each side, what the other lacks or has older (or of another size) is selected"),
+        ("Right-click → Find duplicates…", "Files that are exactly alike in this folder, and in its subfolders if you tick that, plus shortcuts that open the same thing. Select extra copies keeps the oldest of each; send the rest to the Recycle Bin or move them. It works in the background, with progress and Stop"),
+        ("Compress to ZIP / Extract", "From the right-click menu. Extract here first checks that nothing would be overwritten"),
+        ("Inside an archive", "Enter on a ZIP, TAR or TAR.GZ opens it like a folder. Enter on a file inside opens a copy of it; Ctrl+F5 or Extract to… takes the selection out (nothing already there is overwritten); with a ZIP, Del takes items out of it and dropping or pasting files adds them"),
+        ("Disk images", "Right-click an ISO, IMG, VHD or VHDX → Mount: Windows mounts it and it opens as a new drive. Eject is in the drive's right-click menu"),
+        ("Checksum (SHA-256)", "Of one file, in a window you can copy from; a hash already on the clipboard is compared with it"),
+        ("Create shortcut", "“name - Shortcut” beside the original"),
+        ("Run as administrator", "For programs, scripts and installers"),
+        ("Ctrl+`", "A terminal in this folder (Windows Terminal, or PowerShell)"),
+        ("Windows menu…", "Windows' own right-click menu, with everything other apps add to it. Settings → Files makes it the default right-click"),
+        ("Show in File Explorer", "Opens Explorer on the item, for the rare thing only Explorer does"),
+        ("Edit with Notepad++", "When Notepad++ is installed"),
+    ]),
+    ("View", &[
+        ("Ctrl+Shift+1…5", "Details, List, icons M, L, XL"),
+        ("Ctrl+wheel", "Zoom through the views"),
+        ("Right-click empty space → View", "The same five views, from the menu"),
+        ("Click a column header", "Sort; the selected file stays in sight. Each folder remembers its own order"),
+        ("Drag a column's edge", "Widen it; once you size Name yourself it stays, and a wide list scrolls sideways. Double-click Name's edge to let it fill the pane again"),
+        ("Colours by age", "The bar at the left of each row and the age badge go from red (minutes ago) through orange and yellow to blue-grey (a year): what changed lately stands out"),
+        ("Sync badges", "Google Drive, Nextcloud and other apps' status icons, on the file icons as in Explorer, updated live"),
+        ("Ctrl+H", "Show hidden files"),
+        ("F5 / Ctrl+R", "Refresh and measure folder sizes again"),
+        ("Folder sizes", "Measured in the background and remembered, so a big drive shows its folders' sizes at once the next time"),
+    ]),
+    ("Windows integration", &[
+        ("Settings → Use File Labs as the default file manager", "Folders and drives you open anywhere in Windows open in File Labs; switching it off gives them back to what had them before"),
+        ("Win+E", "Opens File Labs, or brings it forward, while it is the default file manager. Settings can leave Win+E to File Explorer"),
+        ("Show in folder", "When another app asks Explorer to show a file (Open path in Everything, Show in folder in a browser), File Labs opens its folder with the file selected"),
+        ("Right-click a drive or a folder in the sidebar", "Windows' own menu for it: Properties, Eject, Format, BitLocker and what other apps add"),
+        ("Ctrl+G in an Open or Save dialog", "Takes the dialog to the folder File Labs is showing (while File Labs is the default file manager)"),
+        ("Settings → Close to the notification area", "Closing hides File Labs next to the clock instead of quitting, so it opens again at once. Click the icon to bring it back; right-click it → Quit to really close"),
+    ]),
+    ("Works with other apps", &[
+        ("Scan with SpaceScan", "What takes the room in a folder or drive"),
+        ("Add to Shelf", "Folders and games (.exe) into Shelf's library"),
+        ("Add to Reel", "Folders and videos into Reel"),
+        ("Back up with Backup Labs", "The selection, or the folder you are in"),
+        ("Lume", "Your Quick access folders show up in Lume's search"),
+        ("Not installed?", "Each of these opens the app's page instead. Settings → Works with lists them"),
+    ]),
+    ("Settings and updates", &[
+        ("Ctrl+,", "Settings: appearance (backdrop, opacity, background picture, accent colour, row height, text size per area, summary cards, animations), files, the right-click menu, transfers, Windows integration, about"),
+        ("Updates", "File Labs checks every hour and asks before updating; the update downloads, is checked against GitHub's published SHA-256, installs and restarts in about ten seconds"),
+        ("What's new", "Every release's notes, by month, from the button at the bottom of the sidebar. It opens by itself after an update"),
+        ("Settings → Reset to defaults", "Every setting back to how File Labs comes, after asking; each card has its own Reset. Windows integration, tabs and Quick access stay. A double-click on a slider's handle resets just that slider"),
+        ("Tooltips", "Wait 1.5 s before they show, each one; Settings → Files → Tooltip delay changes that, from the next start"),
+        ("F1", "This help"),
+    ]),
 ];
 
 /// A copy or move: its title, where it goes, progress, its questions and buttons. In the Transfers window, and on its
@@ -484,7 +1129,7 @@ pub struct SettingsWin {
 /// File Labs' corner radii (r5, r7, r12…) times the theme's roundness, as Themes.cs scales them (8 is File Labs' own).
 fn rad(th: &theme::Theme, v: f32) -> egui::CornerRadius { egui::CornerRadius::same((v * th.radius / 8.0).round().min(255.0) as u8) }
 /// File Labs' muted text (#8A97AA); the theme's own in the light and terminal themes.
-fn muted(th: &theme::Theme) -> Color32 { if th.light || th.mono { th.dim } else { theme::hex("#8A97AA") } }
+pub(crate) fn muted(th: &theme::Theme) -> Color32 { if th.light || th.mono { th.dim } else { theme::hex("#8A97AA") } }
 fn fade(c: Color32, on: bool) -> Color32 { if on { c } else { c.gamma_multiply(0.45) } }
 
 /// The selected page's ground and text, as MainWindow.Selection makes AccentSelect and AccentSelectText.
@@ -698,21 +1343,8 @@ fn settings(app: &mut App, d: &mut Dialogs, ctx: &egui::Context) {
     let before_files = (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders, app.s.text_scale);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("settings"), builder, |ctx, _| {
         if ctx.input(|i| i.viewport().close_requested()) { d.settings = false; }
-        if d.settings_win.hwnd == 0 { d.settings_win.hwnd = crate::chrome::own_window(SETTINGS_TITLE); }
+        if d.settings_win.hwnd == 0 { d.settings_win.hwnd = crate::chrome::own_window(SETTINGS_TITLE, app.hwnd); }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(app.th.window)).show(ctx, |ui| window_ui(app, d, ui));
-        // a Reset asks over this window, as File Labs' PromptDialog does
-        let mut yes = None;
-        if let Some((text, Confirmed::Reset(_))) = &d.confirm {
-            window("Reset").id(egui::Id::new("confirm-reset")).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, -40.0]).show(ctx, |ui| {
-                ui.label(text);
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Reset").color(Color32::WHITE)).fill(app.th.accent)).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) { yes = Some(true); }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { yes = Some(false); }
-                });
-            });
-        }
-        if let Some(yes) = yes { if let (Some((_, what)), true) = (d.confirm.take(), yes) { app.confirmed(what); } }
     });
     app.s.dirty = true;
     settings_changed(app, ctx, look(&app.s) != before, before_files);

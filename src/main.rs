@@ -253,6 +253,8 @@ impl App {
                     self.bg_tex = img.map(|i| (key, ctx.load_texture("background", i, egui::TextureOptions::LINEAR)));
                 },
                 Msg::Host(e) => self.host_event(e, ctx),
+                Msg::DupFolder(add, path) => dialogs::dup_folder(self, add, path),
+                Msg::BinStatus(text) => self.d.bin_status(text),
                 Msg::Picked(path) => { self.s.bg_image = path; self.s.dirty = true; }
             }
         }
@@ -491,8 +493,11 @@ impl App {
     }
 }
 
-/// The app's icon, for its windows.
-pub fn icon() -> egui::IconData {
-    let icon = image::load_from_memory(include_bytes!("../assets/app.ico")).map(|i| i.to_rgba8()).unwrap_or_default();
-    egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() }
+/// The app's icon, for its windows: read once.
+pub fn icon() -> std::sync::Arc<egui::IconData> {
+    static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let icon = image::load_from_memory(include_bytes!("../assets/app.ico")).map(|i| i.to_rgba8()).unwrap_or_default();
+        std::sync::Arc::new(egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() })
+    }).clone()
 }

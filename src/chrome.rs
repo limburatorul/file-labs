@@ -37,13 +37,13 @@ extern "system" {
 }
 
 /// This process's top-level window with this title (another copy of the app may have one by the same name), or 0.
-pub fn own_window(title: &str) -> isize {
+pub fn own_window(title: &str, main: isize) -> isize {
     let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut h = 0;
-    loop {
+    loop { // the main window may bear the same title ("File Labs", as File Labs' questions do): never that one
         h = unsafe { FindWindowExW(0, h, std::ptr::null(), title.as_ptr()) };
         let mut pid = 0;
-        if h == 0 || (unsafe { GetWindowThreadProcessId(h, &mut pid) } != 0 && pid == std::process::id()) { return h; }
+        if h == 0 || (h != main && unsafe { GetWindowThreadProcessId(h, &mut pid) } != 0 && pid == std::process::id()) { return h; }
     }
 }
 
@@ -312,7 +312,8 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     ui.painter().text(pos2(rect.left() + lx + 44.0, title.center().y + 2.0), Align2::LEFT_CENTER, "File Labs", theme::semibold(15.0), th.fg);
     ui.painter().text(pos2(rect.left() + lx + 116.0, title.center().y + 4.0), Align2::LEFT_CENTER, format!("Rust {}", crate::VERSION), theme::ui_font(11.0), th.faint);
 
-    let foot = 84.0;
+    let mut foot = 84.0;
+    if app.d.dropbin { foot += drop_bin(app, ui, &th, rect.x_range(), rect.bottom() - foot); }
     let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom()), pos2(rect.right() - 6.0, rect.bottom() - foot));
     let mut child = ui.new_child(UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical().id_salt("side").show(&mut child, |ui| {
@@ -332,7 +333,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                         if ui.selectable_label(i == app.s.quick_list, app.s.quick_lists[i].0.clone()).clicked() { app.s.quick_list = i; app.s.dirty = true; ui.close_menu(); }
                     }
                     ui.separator();
-                    if ui.button("New list…").clicked() { app.d.ask(crate::dialogs::Ask::NewList, "New list", "Name", ""); ui.close_menu(); }
+                    if ui.button("New list…").clicked() { app.d.ask(crate::dialogs::Ask::NewList, "New Quick access list", "Name of the list", "New list"); ui.close_menu(); }
                     if app.s.quick_lists.len() > 1 && ui.button("Delete this list").clicked() { let at = app.s.quick_list; app.s.quick_lists.remove(at); app.s.quick_list = 0; app.s.dirty = true; ui.close_menu(); }
                 });
                 if open {
@@ -432,7 +433,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     });
 
     // the foot: the pizza button every free app of the studio has, and the windows of the app
-    let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - foot + 6.0), vec2(rect.width() - 24.0, 32.0));
+    let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - 84.0 + 6.0), vec2(rect.width() - 24.0, 32.0));
     let resp = ui.interact(pizza, Id::new("pizza"), Sense::click()).on_hover_text("Optional. It goes toward code signing and a Steam listing.");
     let fill = if resp.is_pointer_button_down_on() { "#BF3030" } else if resp.hovered() { "#E54848" } else { "#D63A3A" }; // File Labs' own reds
     ui.painter().rect_filled(pizza, CornerRadius::same((5.0 * th.radius) as u8), th.map(theme::hex(fill)));
@@ -453,6 +454,78 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 _ => { app.s.stats = if app.s.stats > 0 { 0 } else { 2 }; app.s.dirty = true; } }
         }
     }
+}
+
+/// The Drop bin, where File Labs keeps it: at the foot of the sidebar, over its buttons. What was gathered, where it
+/// would go, Copy here and Move here. Its height, with the 4 above it.
+fn drop_bin(app: &mut App, ui: &mut Ui, th: &Theme, x: egui::Rangef, bottom: f32) -> f32 {
+    let inner_w = x.span() - 16.0 - 20.0;
+    let summary = if app.dropbin.is_empty() { "Drag files here from any folder, or press Ctrl+B on a selection. Then copy or move them all at once.".to_string() } else {
+        let folders = app.dropbin.iter().filter_map(|p| parent_of(p)).map(|p| p.to_lowercase()).collect::<std::collections::HashSet<_>>().len();
+        let dir = app.panes[app.active].dir().to_string();
+        let into = if name_of(&dir).is_empty() { dir } else { name_of(&dir) };
+        let n = app.dropbin.len();
+        format!("{n} item{} from {folders} folder{}  \u{b7}  into {into}", if n == 1 { "" } else { "s" }, if folders == 1 { "" } else { "s" })
+    };
+    let muted = crate::dialogs::muted(th);
+    let sg = ui.painter().layout(summary, theme::ui_font(11.0), muted, inner_w);
+    let rows_h = (app.dropbin.len() as f32 * 22.0).min(190.0);
+    let actions = if app.dropbin.is_empty() { 0.0 } else { 6.0 + 22.0 };
+    let h = 8.0 + 22.0 + 2.0 + sg.size().y + 6.0 + rows_h + actions + 8.0;
+    let rect = Rect::from_min_max(pos2(x.min + 8.0, bottom - h), pos2(x.max - 8.0, bottom));
+    let r = CornerRadius::same((8.0 * th.radius / 8.0) as u8);
+    ui.painter().rect_filled(rect, r, th.veil(0x0D));
+    ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, th.veil(0x1A)), StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(10.0, 8.0));
+    let head = Rect::from_min_size(inner.min, vec2(inner.width(), 22.0));
+    ui.painter().text(pos2(head.left(), head.center().y), Align2::LEFT_CENTER, "Drop bin", theme::semibold(12.0), th.fg);
+    let hide = Rect::from_min_size(pos2(head.right() - 24.0, head.top()), vec2(24.0, 22.0));
+    if glyph_btn(ui, hide, "bin-hide", '\u{E711}', 10.0, th.veil(0xD0), th, "Hide the Drop bin (what is in it stays)").clicked() { app.d.dropbin = false; }
+    let clear_g = ui.painter().layout_no_wrap("Clear".into(), theme::ui_font(11.0), th.veil(0xD0));
+    let clear = Rect::from_min_size(pos2(hide.left() - clear_g.size().x - 16.0, head.top()), vec2(clear_g.size().x + 14.0, 22.0));
+    let cr = ui.interact(clear, Id::new("bin-clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Empty the Drop bin (the files stay where they are)");
+    if cr.hovered() { ui.painter().rect_filled(clear, CornerRadius::same((5.0 * th.radius / 8.0) as u8), th.veil(0x14)); }
+    ui.painter().galley(clear.center() - clear_g.size() / 2.0, clear_g, th.veil(0xD0));
+    if cr.clicked() { app.dropbin.clear(); }
+    let mut y = head.bottom() + 2.0;
+    let sh = sg.size().y;
+    ui.painter().galley(pos2(inner.left(), y), sg, muted);
+    y += sh + 6.0;
+    // the files, only the rows in sight drawn
+    let list = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), rows_h));
+    let mut remove = None;
+    let mut child = ui.new_child(UiBuilder::new().max_rect(list));
+    egui::ScrollArea::vertical().id_salt("dropbin").max_height(rows_h).show_rows(&mut child, 22.0, app.dropbin.len(), |ui, range| for i in range {
+        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let path = app.dropbin[i].clone();
+        let _ = resp.on_hover_text(&path);
+        draw_icon(ui, pos2(row.left() + 8.0, row.center().y), side_icon(&mut app.side_icons, &app.bg, &path), '\u{E7C3}', th.dim);
+        let x_btn = Rect::from_min_size(pos2(row.right() - 22.0, row.top()), vec2(22.0, 22.0));
+        let mut job = egui::text::LayoutJob::simple_singleline(name_of(&path), theme::ui_font(12.0), th.fg);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(x_btn.left() - row.left() - 28.0);
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(row.left() + 24.0, row.center().y - g.size().y / 2.0), g, th.fg);
+        if glyph_btn(ui, x_btn, ("bin-out", i), '\u{E711}', 9.0, th.veil(0xD0), th, "Take it out of the bin").clicked() { remove = Some(i); }
+    });
+    if let Some(i) = remove { app.dropbin.remove(i); }
+    if !app.dropbin.is_empty() {
+        let at = Rect::from_min_size(pos2(inner.left(), list.bottom() + 6.0), vec2(inner.width(), 22.0));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut go = None;
+        if crate::dialogs::tab_with(&mut child, th, None, "Copy here", true, vec2(9.0, 3.0)).clicked() { go = Some(ferry::Kind::Copy); }
+        child.add_space(2.0);
+        if crate::dialogs::tab_with(&mut child, th, None, "Move here", false, vec2(9.0, 3.0)).clicked() { go = Some(ferry::Kind::Move); }
+        if let Some(kind) = go { // what is still on disk goes as one transfer; the bin empties and hides
+            let paths: Vec<std::path::PathBuf> = app.dropbin.drain(..).map(std::path::PathBuf::from).collect();
+            let there: Vec<_> = paths.iter().filter(|p| p.exists()).cloned().collect();
+            let gone = paths.len() - there.len();
+            let dest = app.panes[app.active].dir().to_string();
+            if !there.is_empty() { app.submit(kind, there, dest); }
+            if gone > 0 { app.say(format!("{gone} item{} no longer there and stayed out", if gone == 1 { " was" } else { "s were" })); }
+            app.d.dropbin = false;
+        }
+    }
+    h + 4.0
 }
 
 // ---- the three cards under the panes (File Labs' StatCard: icon, small label, big figure, small line, bar) ----
