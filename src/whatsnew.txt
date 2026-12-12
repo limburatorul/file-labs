@@ -1,0 +1,15 @@
+# Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
+# "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
+
+## 0.1.0 | 2026-12-12 | File Labs, written again in Rust
+File Labs built a second time, in Rust, to see how fast the same file manager can be. It is a comparison build: it does not replace File Labs and does not update itself.
+**Everything File Labs has**
+- Two panes with tabs, the sidebar with Quick access, Favorites, Drives and the Folders tree, the summary cards and the bottom bar.
+- Copies and moves through the **Ferry** engine, with Transfers, Undo and the Drop bin.
+- Search, filters, archives, Quick View, Find duplicates, multi-rename, checksums and the Recycle Bin.
+- Every theme, with its acrylic, the active pane's glow and its own fonts, and every page of Settings.
+**Windows of their own**
+- Settings, Help, What's new, Transfers, Find duplicates, the Recycle Bin, Rename, New file and every question open as a window of their own, drawn as File Labs draws them.
+- The **editor** (F4) keeps a tab per file, colours code, asks before changes are lost, and shows the position, indentation, encoding, line endings and language in its status bar.
+**How fast**
+- On a folder of 100,000 files it opens, sorts and filters **2.5 to 6.4 times faster** than File Labs.

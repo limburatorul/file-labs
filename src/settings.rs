@@ -99,7 +99,7 @@ pub fn bump(list: &mut Vec<String>, path: &str, max: usize) {
     list.truncate(max);
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     if let Ok(p) = std::env::var("FLR_PROFILE") { if !p.is_empty() { return PathBuf::from(p); } }
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("ProtagonistLabs").join("File Labs Rust")

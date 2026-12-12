@@ -132,6 +132,7 @@ impl Script {
                     _ => { app.d.close_top(); }
                 },
                 "shot" => { self.shot = Some(w[1].to_string()); ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
+                "editor" => if let Some(e) = &mut app.d.editor { e.test(w[1], line.splitn(3, ' ').nth(2).unwrap_or("")); },
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done
                     let go = self.out.join(format!("go-{}", w[1]));

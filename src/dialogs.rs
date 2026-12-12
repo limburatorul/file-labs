@@ -13,6 +13,8 @@ use crate::settings::Group;
 use crate::theme;
 use crate::App;
 
+mod editor;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask { NewList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo }
 pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), FromArchive { zip: String, inner: String, names: Vec<String> }, BinDelete(Vec<String>), Reset(Vec<Group>) }
@@ -26,7 +28,6 @@ struct Dupes {
     checked: HashSet<PathBuf>, anchor: Option<usize>, status: String,
 }
 struct Checksum { path: String, result: Option<Result<String, String>>, shown: bool, cancel: Arc<AtomicBool>, percent: Arc<AtomicU64> }
-struct Editor { path: String, text: String, saved: String, other: Option<(String, String)>, note: String }
 struct Bin { items: Option<Vec<shell::BinItem>>, checked: HashSet<String>, anchor: Option<usize>, status: String }
 
 impl Dupes {
@@ -67,16 +68,8 @@ pub struct Dialogs {
     pub settings_win: SettingsWin,
     pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub transfers: bool, pub dropbin: bool,
     prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, dupes: Option<Dupes>,
-    checksum: Option<Checksum>, editor: Option<Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
-    wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool,
-}
-
-fn read_text(path: &str) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if meta.len() > 4 << 20 { return Err("Bigger than 4 MB: open it in another editor".into()); }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if bytes.contains(&0) { return Err("Not a text file".into()); }
-    String::from_utf8(bytes).map_err(|_| "Not UTF-8 text".to_string())
+    checksum: Option<Checksum>, pub editor: Option<editor::Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
+    wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, banner: Option<egui::TextureHandle>,
 }
 
 impl Dialogs {
@@ -112,11 +105,10 @@ impl Dialogs {
         });
     }
     pub fn hash_done(&mut self, path: String, result: Result<String, String>) { if let Some(c) = &mut self.checksum { if c.path == path { c.result = Some(result); } } }
-    /// The editor on one file, or on two side by side (their differing lines marked).
+    /// The editor (F4): the file in a tab of its own; with `other`, the two compared side by side.
     pub fn open_editor(&mut self, path: &str, other: Option<&str>) {
-        let (text, mut note) = match read_text(path) { Ok(t) => (t, String::new()), Err(e) => (String::new(), e) };
-        let other = other.map(|o| (o.to_string(), read_text(o).unwrap_or_else(|e| { note = e; String::new() })));
-        self.editor = Some(Editor { path: path.into(), saved: text.clone(), text, other, note });
+        let e = self.editor.get_or_insert_with(|| editor::Editor::new(path));
+        match other { Some(o) => e.compare(path, o), None => e.open(path) }
     }
     pub fn open_bin(&mut self, bg: &Bg) {
         self.bin = Some(Bin { items: None, checked: HashSet::new(), anchor: None, status: String::new() });
@@ -135,7 +127,7 @@ impl Dialogs {
         if let Some(r) = &self.rename { open.push(format!("multirename[{}]", r.items.len())); }
         if let Some(d) = &self.dupes { open.push(format!("dupes[{}]", d.groups.as_ref().map(|g| format!("{} groups", g.len())).unwrap_or("scanning".into()))); }
         if let Some(c) = &self.checksum { open.push(format!("checksum[{:?}]", c.result)); }
-        if let Some(e) = &self.editor { open.push(format!("editor[{} {} chars {}]", name_of(&e.path), e.text.len(), e.note)); }
+        if let Some(e) = &self.editor { open.push(e.describe()); }
         if let Some(b) = &self.bin { open.push(format!("bin[{:?}]", b.items.as_ref().map(|i| i.len()))); }
         open.join(" ")
     }
@@ -148,7 +140,7 @@ impl Dialogs {
         if self.prompt.take().is_some() || self.confirm.take().is_some() || self.rename.take().is_some() || self.newfile.take().is_some() { return true; }
         if let Some(c) = self.checksum.take() { c.cancel.store(true, Relaxed); return true; }
         if let Some(d) = self.dupes.take() { d.progress.stop.store(true, Relaxed); return true; }
-        if self.editor.as_ref().is_some_and(|e| e.text == e.saved) { self.editor = None; return true; }
+        if self.editor.as_ref().is_some_and(|e| !e.dirty()) { if let Some(e) = self.editor.take() { e.remember(); } return true; }
         for flag in [&mut self.history, &mut self.whats_new, &mut self.help, &mut self.settings, &mut self.transfers] { if *flag { *flag = false; return true; } }
         self.bin.take().is_some()
     }
@@ -183,7 +175,7 @@ fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Win>, look: &
     if std::env::var("FLR_NOACTIVATE").is_ok() { b = b.with_active(false); }
     let (mut open, mut body) = (true, Some(body));
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ctx, _| {
-        if ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) { open = false; }
+        if ctx.input(|i| i.viewport().close_requested() || key != "editor" && i.key_pressed(egui::Key::Escape)) { open = false; }
         if win.hwnd == 0 { win.hwnd = crate::chrome::own_window(title, look.main); }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(look.th.window).inner_margin(pad)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -806,66 +798,96 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         if !open { d.help = false; d.help_find.clear(); wins.remove("help"); }
     }
 
-    // ---- What's new (WhatsNewWindow): the releases on the left, the one picked on the right ----
+    // ---- What's new (WhatsNewWindow): every release under its month at the left, the one picked at the right under its month's picture ----
     if d.whats_new {
-        let open = os_window(ctx, &mut wins, &look, "whatsnew", "What's new \u{2014} File Labs", [1240.0, 720.0], Some([700.0, 420.0]), egui::Margin { left: 18, right: 18, top: 16, bottom: 16 }, |ui| {
-            let body = ui.available_rect_before_wrap();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(body.min, egui::vec2(200.0, body.height()))), |ui| {
-                ui.label(RichText::new("Rust build").font(theme::ui_font(11.0)).color(muted(&th)));
-                ui.add_space(4.0);
-                tab_with(ui, &th, None, &format!("{}", crate::VERSION), true, egui::vec2(9.0, 5.0));
+        let all = releases();
+        if d.banner.is_none() {
+            d.banner = image::load_from_memory(include_bytes!("../assets/whatsnew-2026-12.jpg")).ok().map(|img| {
+                let img = img.to_rgba8();
+                ctx.load_texture("whatsnew-2026-12", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR)
             });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(body.left() + 216.0, body.top()), body.max)), |ui| {
-                ui.label(RichText::new(format!("File Labs, Rust build {}", crate::VERSION)).font(theme::semibold(20.0)).color(th.fg));
-                ui.add_space(12.0);
-                for line in ["The same file manager, written again in Rust to see how fast it can be: two panes, tabs, the Ferry copy engine, search, archives, duplicates, multi-rename, Quick View.",
-                             "A comparison build. It does not replace File Labs and does not update itself."] {
-                    ui.horizontal(|ui| { ui.label(RichText::new("\u{2022}").color(th.accent)); ui.add_space(10.0); para(ui, line, 12.0, th.fg, 0.0); });
-                    ui.add_space(6.0);
+        }
+        let (mut on, banner) = (d.wn_on.min(all.len().saturating_sub(1)), d.banner.clone());
+        let open = os_window(ctx, &mut wins, &look, "whatsnew", "What's new \u{2014} File Labs", [1240.0, 720.0], Some([700.0, 420.0]), egui::Margin { left: 18, right: 18, top: 16, bottom: 14 }, |ui| {
+            let (down, up, close) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter)));
+            if down { on = (on + 1).min(all.len() - 1); }
+            if up { on = on.saturating_sub(1); }
+            let body = ui.max_rect();
+            let foot = body.bottom() - 40.0;
+            // the releases, the shown one lit as a Tab
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(body.min, egui::pos2(body.left() + 200.0, foot))), |ui| {
+                egui::ScrollArea::vertical().id_salt("wn-nav").auto_shrink([false, false]).show(ui, |ui| {
+                    let mut month = String::new();
+                    for (i, r) in all.iter().enumerate() {
+                        let m = r.date.format("%B %Y").to_string();
+                        if m != month {
+                            ui.add_space(if month.is_empty() { 0.0 } else { 12.0 });
+                            ui.horizontal(|ui| { ui.add_space(8.0); ui.label(RichText::new(&m).font(theme::ui_font(11.0)).color(muted(&th))); });
+                            ui.add_space(4.0);
+                            month = m;
+                        }
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+                        let resp = resp.on_hover_text(&r.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if i == on || resp.hovered() { ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), rad(&th, 5.0), th.veil(if i == on { 0x1A } else { 0x10 })); }
+                        let ink = if i == on || resp.hovered() { th.veil(0xF0) } else { th.veil(0x80) };
+                        ui.painter().text(egui::pos2(rect.left() + 9.0, rect.center().y), Align2::LEFT_CENTER, &r.version, theme::ui_font(12.0), ink);
+                        let when = if i == 0 { "Latest".to_string() } else { r.date.format("%-d %b").to_string() };
+                        ui.painter().text(egui::pos2(rect.right() - 9.0, rect.center().y), Align2::RIGHT_CENTER, when, theme::ui_font(11.0), muted(&th));
+                        if resp.clicked() { on = i; }
+                    }
+                });
+            });
+            // the picture of its month (960 by 170, smaller in a narrower window), then its notes
+            let Some(r) = all.get(on) else { return };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(body.left() + 216.0, body.top()), egui::pos2(body.right(), foot))), |ui| {
+                if let Some(tex) = &banner {
+                    let w = ui.available_width().min(960.0);
+                    ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(w, w * 170.0 / 960.0)).corner_radius(rad(&th, 10.0)));
+                    ui.add_space(14.0);
                 }
+                egui::ScrollArea::vertical().id_salt(("wn-notes", on)).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 8.0);
+                    ui.label(RichText::new(r.date.format("%-d %B %Y").to_string()).font(theme::ui_font(12.0)).color(muted(&th)));
+                    ui.add_space(8.0);
+                    let (point, para_ink, bold) = if th.light || th.mono { (th.fg, th.fg, th.fg) } else { (theme::hex("#D6DEEA"), theme::hex("#C9D3E0"), Color32::WHITE) };
+                    for l in &r.lines {
+                        let t = l.trim();
+                        if let Some(p) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+                            ui.add_space(3.0);
+                            ui.horizontal_top(|ui| {
+                                ui.add_space(2.0);
+                                ui.label(RichText::new("\u{2022}").font(theme::ui_font(12.0)).color(th.accent));
+                                ui.add_space(10.0);
+                                ui.add(egui::Label::new(rich(p, point, bold)).wrap());
+                            });
+                            ui.add_space(3.0);
+                        } else if t.len() > 4 && t.starts_with("**") && t.ends_with("**") && !t[2..t.len() - 2].contains("**") {
+                            ui.add_space(12.0);
+                            ui.label(RichText::new(&t[2..t.len() - 2]).font(theme::semibold(13.0)).color(th.fg));
+                            ui.add_space(4.0);
+                        } else {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(rich(t, para_ink, bold)).wrap());
+                            ui.add_space(6.0);
+                        }
+                    }
+                });
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(body.left(), foot + 12.0), body.max)), |ui| {
+                if pushes(ui, &th, &["Close"], true).is_some() || close { d.whats_new = false; }
             });
         });
-        if !open { d.whats_new = false; wins.remove("whatsnew"); }
+        d.wn_on = on;
+        if !open { d.whats_new = false; }
+        if !d.whats_new { wins.remove("whatsnew"); }
     }
 
-    // ---- the editor: a window of its own, as File Labs' ----
-    if let Some(e) = &mut d.editor {
-        let changed = e.text != e.saved;
-        let title = format!("{}{}  \u{b7}  {}", name_of(&e.path), if changed { " \u{2022}" } else { "" }, parent_of(&e.path).unwrap_or_default());
-        let open = os_window(ctx, &mut wins, &look, "editor", &title, [1200.0, 800.0], Some([400.0, 300.0]), egui::Margin::symmetric(10, 8), |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-            if !e.note.is_empty() { ui.colored_label(theme::hex("#F87171"), &e.note); }
-            let save = ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S));
-            if e.other.is_none() {
-                ui.horizontal(|ui| {
-                    if (tab_with(ui, &th, Some('\u{E74E}'), "Save (Ctrl+S)", false, egui::vec2(9.0, 4.0)).clicked() || save) && changed && e.note.is_empty() {
-                        match std::fs::write(&e.path, &e.text) { Ok(()) => e.saved = e.text.clone(), Err(err) => e.note = format!("Couldn't save {}: {err}", name_of(&e.path)) }
-                    }
-                    ui.label(dim(format!("{} lines", e.text.lines().count()), &th));
-                });
-                let size = ui.available_size();
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| ui.add_sized(size, egui::TextEdit::multiline(&mut e.text).code_editor()));
-            } else if let Some((other_path, other)) = &e.other {
-                // ponytail: lines are compared by position, not aligned; a real diff when someone compares files that shift
-                let (a, b): (Vec<&str>, Vec<&str>) = (e.text.lines().collect(), other.lines().collect());
-                let differ = (0..a.len().max(b.len())).filter(|&i| a.get(i) != b.get(i)).count();
-                ui.label(dim(format!("{}  \u{2194}  {}   \u{b7}   {} lines differ", name_of(&e.path), name_of(other_path), differ), &th));
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| egui::Grid::new("cmp").num_columns(3).striped(true).show(ui, |ui| for i in 0..a.len().max(b.len()).min(20_000) {
-                    let (l, r) = (a.get(i).copied().unwrap_or(""), b.get(i).copied().unwrap_or(""));
-                    let color = if l == r { th.dim } else { theme::hex("#FBBF24") };
-                    ui.label(dim(format!("{}", i + 1), &th));
-                    ui.label(RichText::new(l).color(color).monospace());
-                    ui.label(RichText::new(r).color(color).monospace());
-                    ui.end_row();
-                }));
-            }
-        });
-        if !open && (!changed || e.note.is_empty()) { d.editor = None; wins.remove("editor"); }
-    }
+    // ---- the editor (EditorWindow): a tab per file ----
+    if let Some(e) = &mut d.editor { if !editor::draw(e, ctx, &mut wins, &look) { d.editor = None; } }
 
     // a window closed some other way (Esc in the main window, its job done) forgets where it was
     let open = [("prompt", d.prompt.is_some()), ("confirm", d.confirm.is_some()), ("checksum", d.checksum.is_some()), ("newfile", d.newfile.is_some()), ("multirename", d.rename.is_some()),
-        ("dupes", d.dupes.is_some()), ("bin", d.bin.is_some()), ("transfers", d.transfers), ("history", d.history), ("help", d.help), ("whatsnew", d.whats_new), ("editor", d.editor.is_some())];
+        ("dupes", d.dupes.is_some()), ("bin", d.bin.is_some()), ("transfers", d.transfers), ("history", d.history), ("help", d.help), ("whatsnew", d.whats_new), ("editor", d.editor.is_some()), ("editor-ask", d.editor.is_some())];
     wins.retain(|k, _| open.iter().any(|(n, o)| n == k && *o));
     d.wins = wins;
     app.d = d;
@@ -1141,6 +1163,36 @@ fn selection(th: &theme::Theme) -> (Color32, Color32) {
     let mix = |x: u8, g: u8| (x as f32 * a + g as f32 * (1.0 - a)).round() as u8;
     let fill = Color32::from_rgb(mix(th.accent.r(), 0x18), mix(th.accent.g(), 0x1A), mix(th.accent.b(), 0x20));
     (fill, text(fill))
+}
+
+/// One release of the notes in whatsnew.txt.
+struct Release { version: String, date: chrono::NaiveDate, title: String, lines: Vec<String> }
+
+/// The releases, newest first, read once from the notes built into the exe.
+fn releases() -> &'static [Release] {
+    static ALL: std::sync::OnceLock<Vec<Release>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut list: Vec<Release> = Vec::new();
+        for line in include_str!("whatsnew.txt").lines() {
+            let parts: Vec<&str> = line.strip_prefix("## ").map(|h| h.splitn(3, " | ").collect()).unwrap_or_default();
+            if let [v, d, t] = parts[..] {
+                if let Ok(date) = chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d") { list.push(Release { version: v.trim().into(), date, title: t.trim().into(), lines: Vec::new() }); }
+            } else if !(line.starts_with("# ") || line.trim().is_empty()) {
+                if let Some(r) = list.last_mut() { r.lines.push(line.into()); }
+            }
+        }
+        list
+    })
+}
+
+/// A line of the notes with its **bold** parts semibold and brighter.
+fn rich(text: &str, ink: Color32, bold: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (i, part) in text.split("**").enumerate().filter(|(_, p)| !p.is_empty()) {
+        let (font, color) = if i % 2 == 1 { (theme::semibold(12.0), bold) } else { (theme::ui_font(12.0), ink) };
+        job.append(part, 0.0, egui::TextFormat { font_id: font, color, line_height: Some(18.0), ..Default::default() });
+    }
+    job
 }
 
 /// Text that wraps at the width there is, `indent` in from the left.

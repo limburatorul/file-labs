@@ -181,6 +181,8 @@ pub fn install_fonts(ctx: &egui::Context, th: &Theme, extra: bool) {
     let mut glyphs = chain;
     if icon { glyphs.insert(0, "icons".into()); }
     fonts.families.insert(FontFamily::Name("icons".into()), glyphs);
+    // code (the editor) in Cascadia Mono, as Monaco has it
+    if add(&mut fonts, "code", "CascadiaMono.ttf") { fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "code".into()); }
     ctx.set_fonts(fonts);
 }
 
