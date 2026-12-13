@@ -1,6 +1,10 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.3 | 2026-12-13 | Transfers on the taskbar
+**New**
+- Copies and moves show on File Labs' taskbar button, and on the icon of docks that show it, such as Dock Labs: green as they go, all running transfers as one bar, yellow when they are all paused, red when one failed, until you clear its card.
+
 ## 2.0.2 | 2026-12-13 | Drops land where you meant
 One more thing 1.0 did right, back in 2.0.
 **Fixed**

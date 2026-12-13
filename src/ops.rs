@@ -678,8 +678,28 @@ impl App {
         let clean = jobs.iter().all(|j| j.finished() && j.snapshot().errors.is_empty());
         if ended && clean && self.d.transfers && self.s.transfers_close { self.transfers_done_at = Some(std::time::Instant::now()); }
         if !clean { self.transfers_done_at = None; }
+        self.taskbar_progress(&jobs);
         if self.transfers_done_at.is_some_and(|t| t.elapsed().as_millis() > 1500) { self.d.transfers = false; self.transfers_done_at = None; }
         else if self.transfers_done_at.is_some() { self.bg.ctx.request_repaint_after(std::time::Duration::from_millis(300)); }
+    }
+
+    /// The transfers on the taskbar button, for taskbars and docks: all running jobs as one bar, yellow when all of them
+    /// are paused, a busy bar while they are still being counted; red (full) once they ended and one failed, until its
+    /// card is cleared, as the Transfers button.
+    fn taskbar_progress(&self, jobs: &[ferry::Job]) {
+        let running: Vec<_> = jobs.iter().filter(|j| !j.finished()).map(|j| j.snapshot()).collect();
+        // a job still counting its files has no total yet: it joins the bar once it copies
+        let counted = running.iter().filter(|s| !matches!(s.phase, ferry::Phase::Queued | ferry::Phase::Scanning));
+        let (total, done) = counted.fold((0u64, 0u64), |(t, d), s| (t + s.total_bytes, d + s.done_bytes));
+        let progress = if running.is_empty() {
+            if jobs.iter().any(|j| !j.snapshot().errors.is_empty()) { shell::TaskbarProgress::Error } else { shell::TaskbarProgress::None }
+        } else if total == 0 { shell::TaskbarProgress::Busy }
+        // whole percents: the bar can't show finer, and each change is a call to the taskbar
+        else {
+            let f = (done as f64 / total as f64 * 100.0).floor() / 100.0;
+            if running.iter().all(|s| s.paused) { shell::TaskbarProgress::Paused(f) } else { shell::TaskbarProgress::Running(f) }
+        };
+        shell::taskbar_progress(self.hwnd, progress);
     }
 
     /// A copy or move failed and its card wasn't cleared: the Transfers button shows red.
