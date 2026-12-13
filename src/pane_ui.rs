@@ -65,6 +65,8 @@ pub struct Cx<'a> {
 pub fn drop_folder(p: &Pane, s: &Settings, pt: Pos2) -> Option<String> {
     let (r, w) = p.list_geo;
     if !r.contains(pt) { return None; }
+    // the strip right of the last column is the open folder's, as in 1.0: a drop there doesn't go into the row
+    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(r.min, vec2(r.width() - 10.0, 0.0)), s).x[5] { return None; }
     let grid = Grid::of(p.view, w, row_height(s), p.tile());
     let pos = grid.at(pos2(r.left(), r.top() - p.scroll_y), pt, p.rows().len())?;
     let idx = p.rows()[pos];
