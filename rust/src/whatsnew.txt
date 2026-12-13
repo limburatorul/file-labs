@@ -1,6 +1,11 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.2 | 2026-12-13 | Drops land where you meant
+One more thing 1.0 did right, back in 2.0.
+**Fixed**
+- Files dropped on the empty space right of the columns go into the open folder again. 2.0 counted a folder's row across the whole width, so files dragged out of an archive and let go there landed inside whatever folder was on that row.
+
 ## 2.0.1 | 2026-12-13 | Icons back
 Two things 2.0 lost on the way, put back.
 **Fixed**

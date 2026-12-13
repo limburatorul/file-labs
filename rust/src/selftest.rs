@@ -140,6 +140,13 @@ impl Script {
                 "binfake" => app.d.bin_loaded((0..w[1].parse().unwrap_or(10)).map(|i| shell::BinItem { id: format!("fake-{i}"), name: format!("test-{i:02}.txt"),
                     original: std::path::PathBuf::from(format!(r"C:\test\test-{i:02}.txt")), deleted: std::time::SystemTime::now(), size: 1000 + i as u64, is_dir: false }).collect()),
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                "droptarget" => { // where a drop on row <n> would go: on its name, or in the strip right of the columns
+                    let p = &app.panes[side];
+                    let (r, _) = p.list_geo;
+                    let y = crate::pane_ui::row_center(p, app.pane_rects[side], &app.s, w[2].parse().unwrap_or(0)).y;
+                    let x = if w.get(3) == Some(&"strip") { r.right() - 15.0 } else { r.left() + 40.0 };
+                    let _ = writeln!(self.log, "droptarget {} {}", w.get(3).unwrap_or(&"name"), crate::pane_ui::drop_folder(p, &app.s, egui::pos2(x, y)).unwrap_or_else(|| format!("open folder {}", p.dir())));
+                }
                 "hold" => { // waits for the file <out>\go-<name>, made from outside once the real input is done
                     let go = self.out.join(format!("go-{}", w[1]));
                     let _ = std::fs::write(self.out.join(format!("at-{}", w[1])), ""); // here: a capture from outside may start
