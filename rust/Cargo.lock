@@ -911,8 +911,6 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.31.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41fcc0f5a7c613afd2dee5e4b30c3e6acafb8ad6f0edb06068811f708a67c562"
 dependencies = [
  "ab_glyph",
  "ahash",
@@ -1005,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "filelabs-rs"
-version = "2.0.2"
+version = "2.0.4"
 dependencies = [
  "chrono",
  "eframe",

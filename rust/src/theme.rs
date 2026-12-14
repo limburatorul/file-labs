@@ -139,18 +139,35 @@ thread_local! { static AREA: std::cell::Cell<f32> = const { std::cell::Cell::new
 pub fn area(k: f32) { AREA.with(|a| a.set(k)); }
 pub fn k() -> f32 { AREA.with(|a| a.get()) }
 
+/// A capacity bar: whole screen pixels thick (2 at 100% to 150%, 3 at 200%) and on whole pixels, so it is never smeared over three.
+pub fn thin_bar(ui: &egui::Ui, left: f32, right: f32, y: f32) -> egui::Rect {
+    let ppp = ui.ctx().pixels_per_point();
+    let top = (y * ppp).round() / ppp;
+    egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + (1.5 * ppp).round().max(1.0) / ppp))
+}
+
 pub fn icons(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Name("icons".into())) }
 pub fn ui_font(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Proportional) }
 pub fn semibold(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Name("semibold".into())) }
+
+/// How DirectWrite's coverage becomes ink: 1 as measured, lower is heavier.
+const GLYPH_GAMMA: f32 = 0.6; // matched by eye against 1.0.81 on the same folder
 
 /// Windows' own fonts instead of egui's: Segoe UI for text, Segoe Fluent Icons for glyphs. Read from C:\Windows\Fonts.
 pub fn install_fonts(ctx: &egui::Context, th: &Theme, extra: bool) {
     let mono = th.mono;
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
     let mut fonts = egui::FontDefinitions::default();
+    // letters as crisp as 1.0's: DirectWrite's coverage (egui's painter raises coverage to 0.55, undone here)
+    let _ = egui::epaint::text::GLYPH_RASTER.set(|name, id, em| shell::glyph(name, id, em)
+        .map(|(l, t, w, h, c)| (l, t, w, h, c.into_iter().map(|v| v.powf(GLYPH_GAMMA / 0.55)).collect())));
     let add = |fonts: &mut egui::FontDefinitions, key: &str, file: &str| -> bool {
         match std::fs::read(format!("{dir}{file}")) {
-            Ok(bytes) => { fonts.font_data.insert(key.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes))); true }
+            Ok(bytes) => {
+                fonts.font_data.insert(key.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+                if key != "emoji" { shell::glyph_font(key, &format!("{dir}{file}")); } // drawn by DirectWrite; colour emoji stay egui's
+                true
+            }
             Err(_) => false,
         }
     };
@@ -223,8 +240,8 @@ pub fn apply(ctx: &egui::Context, th: &Theme, s: &crate::settings::Settings) {
         s.interaction.tooltip_delay = tip_delay;
         s.animation_time = if animations { 1.0 / 12.0 } else { 0.0 };
         for (_, f) in s.text_styles.iter_mut() { f.size = (f.size * 0.95).max(11.0); }
-        s.text_styles.insert(egui::TextStyle::Body, FontId::new(12.5, FontFamily::Proportional));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::new(12.5, FontFamily::Proportional));
+        s.text_styles.insert(egui::TextStyle::Body, FontId::new(12.0, FontFamily::Proportional));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::new(12.0, FontFamily::Proportional));
         s.text_styles.insert(egui::TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
         s.text_styles.insert(egui::TextStyle::Heading, FontId::new(16.0, FontFamily::Name("semibold".into())));
     });

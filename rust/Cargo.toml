@@ -1,6 +1,6 @@
 [package]
 name = "filelabs-rs"
-version = "2.0.2"
+version = "2.0.4"
 edition = "2021"
 description = "File Labs: a dual-pane file manager for Windows"
 license = "MIT"
@@ -36,3 +36,7 @@ codegen-units = 1
 inherits = "dist"
 debug = "line-tables-only"
 strip = false
+
+# epaint with one hook: glyphs drawn by DirectWrite, as WPF drew 1.0 (vendor/epaint/src/text/font.rs, GLYPH_RASTER)
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }

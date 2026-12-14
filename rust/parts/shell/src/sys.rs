@@ -400,3 +400,34 @@ unsafe fn picked(dlg: &IFileOpenDialog, owner: isize) -> Option<PathBuf> {
     CoTaskMemFree(Some(name.0 as _));
     path.map(PathBuf::from)
 }
+
+/// What the window's taskbar button shows of the transfers (ITaskbarList3), as taskbars and docks draw it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TaskbarProgress { None, Busy, Running(f64), Paused(f64), Error }
+
+/// Sets the taskbar button's progress bar; only when it changes, as this runs every frame. On the UI thread (STA).
+pub fn taskbar_progress(h: isize, progress: TaskbarProgress) {
+    thread_local! {
+        static BAR: std::cell::RefCell<(Option<ITaskbarList3>, Option<TaskbarProgress>)> = const { std::cell::RefCell::new((None, None)) };
+    }
+    BAR.with_borrow_mut(|(bar, last)| {
+        if *last == Some(progress) { return; }
+        if bar.is_none() {
+            *bar = unsafe { CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) }.ok().filter(|b| unsafe { b.HrInit() }.is_ok());
+        }
+        let Some(b) = bar else { return };
+        let window = crate::hwnd(h);
+        let (state, value) = match progress {
+            TaskbarProgress::None => (TBPF_NOPROGRESS, None),
+            TaskbarProgress::Busy => (TBPF_INDETERMINATE, None),
+            TaskbarProgress::Running(f) => (TBPF_NORMAL, Some(f)),
+            TaskbarProgress::Paused(f) => (TBPF_PAUSED, Some(f)),
+            TaskbarProgress::Error => (TBPF_ERROR, Some(1.0)),
+        };
+        unsafe {
+            let _ = b.SetProgressState(window, state);
+            if let Some(f) = value { let _ = b.SetProgressValue(window, (f.clamp(0.0, 1.0) * 10000.0) as u64, 10000); }
+        }
+        *last = Some(progress);
+    });
+}

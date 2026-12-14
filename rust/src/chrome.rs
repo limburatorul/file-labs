@@ -145,9 +145,11 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let drop_pt = ui.input(|i| !i.raw.hovered_files.is_empty()).then(|| app.client_cursor(ui.ctx()));
     for side in 0..if single { 1 } else { 2 } {
         let chrome = !app.s.preview && side == if single { 0 } else { 1 };
+        // the tabs show each folder's own icon, as in 1.0 (read once per folder, as the sidebar's)
+        let tab_icons: Vec<Option<egui::TextureHandle>> = app.panes[side].tabs.clone().iter().map(|t| side_icon(&mut app.side_icons, &app.bg, t)).collect();
         let [left, right] = &mut app.panes;
         let (pane, other) = if side == 0 { (left, &*right) } else { (right, &*left) };
-        let mut cx = Cx { th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt, cut: &app.cut, single,
+        let mut cx = Cx { tab_icons: &tab_icons, th: &app.th, s: &mut app.s, icons: &icons, active: app.active == side, now, acts, chrome, maximized: app.maximized, typing, drop_pt, cut: &app.cut, single,
             undo: app.undo.last().map(|e| e.what.as_str()), other_dir: other.dir(), ext: app.menu_ext.as_ref() };
         // the second pane fades in when it is turned on (rather than growing, which would relayout both every frame)
         let k = if side == 1 { pane_ui::entering(ui, Id::new("pane2fade"), 0, 180.0, app.started_shown) } else { 1.0 };
@@ -471,14 +473,13 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                     // File Labs' drive row: "C:  Label        used / total GB", a thin usage bar under it; drives not ready are left out
                     for d in app.drives.iter().filter(|d| d.ready && d.total > 0) {
                         let root = d.root.to_string_lossy().into_owned();
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0 * theme::k()), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0 * theme::k()), Sense::click()); // 1.0's 33 px at the sidebar's usual size
                         let resp = resp.on_hover_text(format!("{}  ·  {} free", root, fmt_size(d.free as i64)));
-                        let on = here.starts_with(&root.to_lowercase());
-                        if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
+                        if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
                         let net = d.kind == shell::DriveKind::Network;
                         let glyph = if net { '\u{E968}' } else { '\u{EDA2}' };
-                        let top = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top() + 4.0 * theme::k()), pos2(rect.right() - 8.0, rect.top() + 21.0 * theme::k()));
-                        draw_icon(ui, pos2(rect.left() + 18.0, top.center().y), side_icon(&mut app.side_icons, &app.bg, &root), glyph, th.dim);
+                        let top = Rect::from_min_max(pos2(rect.left() + 30.0, rect.top() + 4.0 * theme::k()), pos2(rect.right() - 8.0, rect.top() + 21.0 * theme::k()));
+                        draw_icon(ui, pos2(rect.left() + 14.0, top.center().y), side_icon(&mut app.side_icons, &app.bg, &root), glyph, th.dim);
                         let gb = |b: u64| group((b as f64 / 1e9).round() as usize);
                         let used = d.total - d.free;
                         let tw = text_in(ui, top, Align2::RIGHT_CENTER, &format!(" / {} GB", gb(d.total)), theme::ui_font(12.0), th.dim);
@@ -488,13 +489,11 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                         let label = if net && !d.unc.is_empty() { format!("({})", d.unc) } else { d.label.clone() };
                         text_in(ui, Rect::from_min_max(pos2(name_r.left() + lw, name_r.top()), name_r.max), Align2::LEFT_CENTER, &label, theme::ui_font(12.0), th.dim);
                         let part = used as f32 / d.total as f32;
-                        let bar = Rect::from_min_max(pos2(top.left(), top.bottom() + 4.0), pos2(top.right(), top.bottom() + 6.0));
+                        let bar = theme::thin_bar(ui, top.left(), top.right(), top.bottom() + 5.0);
                         ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x1A));
                         let fill = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
-                        if part > 0.9 { // almost full: a bright red that glows a little
-                            for k in 1..=3 { ui.painter().rect_filled(fill.expand(k as f32 * 1.5), CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xFF, 0x33, 0x47, 40 / k)); }
-                            ui.painter().rect_filled(fill, CornerRadius::ZERO, theme::hex("#FF3347"));
-                        } else { ui.painter().rect_filled(fill, CornerRadius::ZERO, th.accent); }
+                        // almost full: the same thin bar in red, as 1.0
+                        ui.painter().rect_filled(fill, CornerRadius::ZERO, if part > 0.9 { theme::hex("#FF3347") } else { th.accent });
                         if resp.clicked() { acts.push(Act::Navigate(side, root.clone())); }
                         if resp.middle_clicked() { acts.push(Act::NewTab(side, root.clone(), false)); }
                         if resp.secondary_clicked() { // Windows' own menu for the drive (Properties, Eject, Format, BitLocker…)

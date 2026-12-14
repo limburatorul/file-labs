@@ -1,6 +1,18 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.4 | 2026-12-14 | Easy on the eyes again
+A user wrote that 2.0 had become harder to read than 1.0. They were right, so 1.0's look is back.
+**Fixed**
+- Text is drawn by Windows again, at 1.0's size: sharp, thin letters instead of soft, heavy ones, so rows read as they did.
+- Capacity bars are thin and sharp at any display scale, and a nearly full drive's red bar is no thicker than the others.
+- Tabs show each folder's own icon and the close button on the active tab, and the active tab runs into the list below it, as in 1.0.
+- The drive list has 1.0's spacing back, without the highlight on the open drive.
+
+## 2.0.3 | 2026-12-13 | Transfers on the taskbar
+**New**
+- Copies and moves show on File Labs' taskbar button, and on the icon of docks that show it, such as Dock Labs: green as they go, all running transfers as one bar, yellow when they are all paused, red when one failed, until you clear its card.
+
 ## 2.0.2 | 2026-12-13 | Drops land where you meant
 One more thing 1.0 did right, back in 2.0.
 **Fixed**
