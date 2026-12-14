@@ -283,7 +283,9 @@ impl FontImpl {
             ab_glyph::Point { x: 0.0, y: 0.0 },
         );
 
-        let em = self.em_in_pixels;
+        // whole pixels, as Windows draws them: grid-fitted letters exist only at whole sizes, so a 10.8 px font drawn at 11
+        // but spaced at 10.8 came out crowded (a sidebar or list set to 90%)
+        let em = self.em_in_pixels.round().max(1.0);
         let mut step = None;
         let platform = GLYPH_RASTER.get().and_then(|f| f(&self.name, glyph_id.0, em)).map(|(left, top, w, h, cov, adv)| {
             step = Some(adv);

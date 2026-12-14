@@ -39,7 +39,7 @@ pub struct Settings {
     pub smooth_scroll: bool,
     pub autoscroll: bool,     // middle-click on the list's empty space scrolls by moving the mouse
     pub autoscroll_x: bool,   // ... sideways too
-    pub scale: [f32; 4],      // per area, on top of text_scale: sidebar, tabs, path bar, file list (0.8–1.5)
+    pub scale: [f32; 4],      // per area, on top of text_scale: sidebar, tabs, path bar, file list (0.7–1.5)
     pub single_pane: bool,
     pub preview: bool,
     pub preview_width: f32,
@@ -147,7 +147,7 @@ impl Settings {
                 "autoscroll" => s.autoscroll = v == "1",
                 "autoscrollx" => s.autoscroll_x = v != "0",
                 "scale.sidebar" | "scale.tabs" | "scale.path" | "scale.list" => if let Some(x) = num(v) {
-                    s.scale[["scale.sidebar", "scale.tabs", "scale.path", "scale.list"].iter().position(|a| *a == k).unwrap_or(0)] = x.clamp(0.8, 1.5) },
+                    s.scale[["scale.sidebar", "scale.tabs", "scale.path", "scale.list"].iter().position(|a| *a == k).unwrap_or(0)] = x.clamp(0.7, 1.5) },
                 "tipdelay" => if let Ok(x) = v.parse::<u32>() { s.tip_delay = x.min(3000) },
                 "quicklook" => s.quicklook = v == "1",
                 "deletesound" => s.delete_sound = v == "1",

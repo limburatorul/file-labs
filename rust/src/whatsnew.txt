@@ -1,6 +1,15 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.6 | 2026-12-14 | Games, drags and laptops
+Things you noticed on a laptop and in your game folders, fixed the same day.
+**Fixed**
+- Hold Shift while dragging and the cursor shows a move again, Ctrl shows a copy, and with no key you see what will happen: a move on the same drive, a copy to another.
+- Folders and programs of games in your Shelf library show the game's cover in place of their icon again.
+- In a narrow pane the scrollbar no longer covers the last column: the rows stop where it starts.
+- Text in an area set smaller than 100% is drawn cleanly down to 70%, and 70% is now the smallest the sliders go.
+- After an update, pinned taskbar icons show File Labs' icon straight away instead of a blank one.
+
 ## 2.0.5 | 2026-12-14 | Every pixel where 1.0 had it
 2.0.4 brought 1.0's letters back. This one puts the rest of the window back where 1.0 had it, measured side by side.
 **Fixed**

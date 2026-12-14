@@ -157,9 +157,89 @@ pub fn line(f: &ReelFile) -> (String, String) {
     (name, state)
 }
 
+// ---- Shelf's games (1.0's Sisters.ShelfLibraryIn): the cover a game has in Shelf, shown in place of the icon of its
+// install folder and of its exe (or ROM). Shelf\Library\library.json, [{exePath, installDir, coverPath, source}];
+// a cover counts only from Shelf's own covers folder, and a folder two games share has none.
+struct Covers { by_exe: HashMap<String, PathBuf>, by_dir: HashMap<String, PathBuf> }
+
+fn shelf_parse(json: &[u8], covers: &Path) -> Covers {
+    let mut c = Covers { by_exe: HashMap::new(), by_dir: HashMap::new() };
+    let Some(J::Arr(games)) = (Parser { b: json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json), i: 0 }.value(0)) else { return c };
+    let root = covers.to_string_lossy().to_lowercase();
+    let mut dirs: HashMap<String, u32> = HashMap::new();
+    for g in &games {
+        let J::Obj(g) = g else { continue };
+        let cover = text(g, "coverPath", 1024).filter(|p| local(p) && !p.contains("..") && p.to_lowercase().starts_with(&root))
+            .filter(|p| ["jpg", "jpeg", "png", "webp"].iter().any(|e| p.to_lowercase().ends_with(&format!(".{e}")))).map(PathBuf::from);
+        if let Some(exe) = text(g, "exePath", 1024).filter(|p| Path::new(p).is_absolute()) {
+            if let Some(cv) = &cover { c.by_exe.entry(exe.to_lowercase()).or_insert(cv.clone()); }
+        }
+        // an emulated game's folder is the console's, with all its ROMs in it
+        if text(g, "source", 40).as_deref() == Some("emulation") { continue; }
+        if let Some(dir) = text(g, "installDir", 1024).filter(|p| Path::new(p).is_absolute()) {
+            let k = dir.trim_end_matches('\\').to_lowercase();
+            *dirs.entry(k.clone()).or_default() += 1;
+            if let Some(cv) = cover { c.by_dir.entry(k).or_insert(cv); }
+        }
+    }
+    c.by_dir.retain(|k, _| dirs.get(k) == Some(&1));
+    c
+}
+
+static SHELF: Mutex<Option<(SystemTime, u64, Arc<Covers>)>> = Mutex::new(None);
+
+/// The cover Shelf has for the game at this folder (its install folder) or file (its exe or ROM), or None. The
+/// library is read again only when its time or size changed.
+pub fn shelf_cover(path: &str, dir: bool) -> Option<PathBuf> {
+    if !crate::ops::sister_installed("shelf") { return None; }
+    let shelf = root().join("Shelf");
+    let file = shelf.join("Library").join("library.json");
+    let meta = std::fs::metadata(&file).ok()?;
+    if meta.len() > 64 << 20 { return None; }
+    let stamp = (meta.modified().ok()?, meta.len());
+    let covers = {
+        let mut c = SHELF.lock().ok()?;
+        match c.as_ref() {
+            Some((t, n, m)) if (*t, *n) == stamp => m.clone(),
+            _ => {
+                let m = Arc::new(std::fs::read(&file).map(|b| shelf_parse(&b, &shelf.join("Game Data").join("covers").join(""))).unwrap_or(Covers { by_exe: HashMap::new(), by_dir: HashMap::new() }));
+                *c = Some((stamp.0, stamp.1, m.clone()));
+                m
+            }
+        }
+    };
+    (if dir { &covers.by_dir } else { &covers.by_exe }).get(&path.trim_end_matches('\\').to_lowercase()).cloned()
+}
+
+/// A cover as a square picture of `size`, whole and centred (a box is taller than wide).
+pub fn cover_image(path: &Path, size: u32) -> Option<shell::Image> {
+    if std::fs::metadata(path).ok()?.len() >= 10 << 20 { return None; }
+    let img = image::open(path).ok()?.thumbnail(size, size).to_rgba8();
+    let mut sq = image::RgbaImage::new(size, size);
+    image::imageops::overlay(&mut sq, &img, ((size - img.width()) / 2) as i64, ((size - img.height()) / 2) as i64);
+    Some(shell::Image { width: size, height: size, rgba: sq.into_raw() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shelf_covers_by_folder_and_exe() {
+        let json = br#"[
+            {"exePath":"D:\\G\\a\\a.exe","installDir":"D:\\G\\a\\","coverPath":"C:\\S\\covers\\a.jpg","source":"steam"},
+            {"exePath":"D:\\G\\b\\b.exe","installDir":"D:\\G\\b","coverPath":"C:\\elsewhere\\b.jpg"},
+            {"exePath":"D:\\G\\s\\one.exe","installDir":"D:\\G\\s","coverPath":"C:\\S\\covers\\s1.png"},
+            {"exePath":"D:\\G\\s\\two.exe","installDir":"D:\\G\\s","coverPath":"C:\\S\\covers\\s2.png"},
+            {"exePath":"E:\\roms\\x.iso","installDir":"E:\\roms","coverPath":"C:\\S\\covers\\x-box.png","source":"emulation"}]"#;
+        let c = shelf_parse(json, Path::new(r"C:\S\covers\"));
+        assert_eq!(c.by_dir.get(r"d:\g\a"), Some(&PathBuf::from(r"C:\S\covers\a.jpg")));
+        assert!(!c.by_dir.contains_key(r"d:\g\b")); // a cover outside Shelf's folder doesn't count
+        assert!(!c.by_dir.contains_key(r"d:\g\s")); // two games in one folder: neither's cover
+        assert_eq!(c.by_exe.get(r"d:\g\s\two.exe"), Some(&PathBuf::from(r"C:\S\covers\s2.png")));
+        assert!(!c.by_dir.contains_key(r"e:\roms")); // the console's folder
+        assert!(c.by_exe.contains_key(r"e:\roms\x.iso"));
+    }
     #[test]
     fn reels_list_is_read_with_every_field_checked() {
         let posters = [PathBuf::from(r"C:\P\")];
