@@ -114,8 +114,8 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
     if grip.hovered() || grip.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
     if grip.dragged() { app.s.sidebar_width = (sw + grip.drag_delta().x).clamp(160.0, 600.0); app.s.dirty = true; }
 
-    let right = Rect::from_min_max(pos2(full.left() + sw + 4.0, full.top() + 6.0), pos2(full.right() - 8.0, full.bottom()));
-    let cards_space = if app.s.stats > 0 { cards_h(app.s.stats) + if app.s.stats == 2 { 10.0 } else { 8.0 } } else { 0.0 };
+    let right = Rect::from_min_max(pos2(full.left() + sw + 10.0, full.top() + 8.0), pos2(full.right() - 10.0, full.bottom())); // 1.0's margins
+    let cards_space = if app.s.stats > 0 { cards_h(app.s.stats) + if app.s.stats == 2 { 18.0 } else { 8.0 } } else { 0.0 };
     // Settings → Transfers → Under the panes: a card per copy or move still on the list
     // (a finished one leaves; one that failed stays until Clear finished in the Transfers window)
     let jobs: Vec<_> = if app.s.transfers == "bottom" { app.engine.jobs().into_iter().filter(|j| !j.finished() || !j.snapshot().errors.is_empty()).collect() } else { Vec::new() };
@@ -183,7 +183,7 @@ pub fn layout(app: &mut App, ui: &mut Ui, acts: &mut Vec<Act>) {
         ui.set_opacity(was);
         y += h + 8.0;
     }
-    if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), y - 8.0 + if app.s.stats == 2 { 10.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
+    if app.s.stats > 0 { cards(app, ui, Rect::from_min_size(pos2(right.left(), y - 8.0 + if app.s.stats == 2 { 14.0 } else { 8.0 }), vec2(right.width(), cards_h(app.s.stats)))); }
     bottom(app, ui, Rect::from_min_max(pos2(right.left(), right.bottom() - BAR_H), right.max), acts);
 }
 
@@ -219,7 +219,8 @@ fn background(app: &App, ui: &Ui, full: Rect) {
 // ---- the sidebar ----
 
 fn row(ui: &mut Ui, th: &Theme, icon: Option<egui::TextureHandle>, glyph: char, color: Color32, text: &str, on: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0 * theme::k()), Sense::click());
+    // 25 + the 1 px between items: 1.0's 26 px rows
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0 * theme::k()), Sense::click());
     if on { ui.painter().rect_filled(rect, CornerRadius::same(5), th.accent_a(46)); } else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
     draw_icon(ui, pos2(rect.left() + 18.0, rect.center().y), icon, glyph, color);
     text_in(ui, Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom())), Align2::LEFT_CENTER, text, theme::ui_font(12.0), th.fg);
@@ -228,7 +229,7 @@ fn row(ui: &mut Ui, th: &Theme, icon: Option<egui::TextureHandle>, glyph: char, 
 
 /// A section's heading, as File Labs draws it; true when it is open. A click folds it; dragged, it moves the section.
 fn section(ui: &mut Ui, th: &Theme, s: &mut crate::settings::Settings, key: &str, name: &str) -> (bool, Response) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0 * theme::k()), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0 * theme::k()), Sense::click_and_drag());
     resp.dnd_set_drag_payload(key.to_string());
     let open = !s.sidebar_collapsed.contains(key);
     if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
@@ -386,13 +387,14 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         Some(t)
     });
     draw_icon(ui, pos2(rect.left() + lx + 24.0, title.center().y + 2.0), logo, '\u{EC50}', th.accent);
-    ui.painter().text(pos2(rect.left() + lx + 44.0, title.center().y + 2.0), Align2::LEFT_CENTER, "File Labs", theme::semibold(15.0), th.fg);
-    ui.painter().text(pos2(rect.left() + lx + 116.0, title.center().y + 4.0), Align2::LEFT_CENTER, format!("Rust {}", crate::VERSION), theme::ui_font(11.0), th.faint);
+    let name = ui.painter().text(pos2(rect.left() + lx + 44.0, title.center().y + 2.0), Align2::LEFT_CENTER, "File Labs", theme::semibold(15.0), th.fg);
+    // the version right after the name, as 1.0 shows it
+    ui.painter().text(pos2(name.right() + 7.0, title.center().y + 3.0), Align2::LEFT_CENTER, crate::VERSION, theme::ui_font(11.0), th.dim);
 
     let mut foot = 84.0;
     let k = pane_ui::entering(ui, Id::new("binfade"), app.d.dropbin as u64, 180.0, false);
     if app.d.dropbin { let was = ui.opacity(); ui.multiply_opacity(k); foot += drop_bin(app, ui, &th, rect.x_range(), rect.bottom() - foot); ui.set_opacity(was); }
-    let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom()), pos2(rect.right() - 6.0, rect.bottom() - foot));
+    let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - foot)); // 1.0's first heading, 4 px lower
     let mut child = ui.new_child(UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical().id_salt("side").show(&mut child, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
@@ -413,7 +415,10 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                 app.quick_rows.clear();
                 if open {
                     let pins = app.s.pins().clone();
-                    if pins.is_empty() { ui.horizontal(|ui| { ui.add_space(6.0); ui.label(egui::RichText::new("Ctrl+D pins a folder here, or drag one in").font(theme::ui_font(11.0)).color(th.faint)); }); }
+                    if pins.is_empty() { // as tall as 1.0's hint
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0 * theme::k()), Sense::hover());
+                        text_in(ui, Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 2.0), pos2(r.right(), r.bottom() + 2.0)), Align2::LEFT_CENTER, "Ctrl+D pins a folder here, or drag one in", theme::ui_font(11.0), th.faint);
+                    }
                     let mut rows: Vec<Rect> = Vec::new();
                     let mut dropped_pin: Option<usize> = None;
                     for (i, pin) in pins.iter().enumerate() {
@@ -478,7 +483,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                         if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(5), th.veil(16)); }
                         let net = d.kind == shell::DriveKind::Network;
                         let glyph = if net { '\u{E968}' } else { '\u{EDA2}' };
-                        let top = Rect::from_min_max(pos2(rect.left() + 30.0, rect.top() + 4.0 * theme::k()), pos2(rect.right() - 8.0, rect.top() + 21.0 * theme::k()));
+                        let top = Rect::from_min_max(pos2(rect.left() + 30.0, rect.top() + 3.0 * theme::k()), pos2(rect.right() - 8.0, rect.top() + 20.0 * theme::k()));
                         draw_icon(ui, pos2(rect.left() + 14.0, top.center().y), side_icon(&mut app.side_icons, &app.bg, &root), glyph, th.dim);
                         let gb = |b: u64| group((b as f64 / 1e9).round() as usize);
                         let used = d.total - d.free;
@@ -489,7 +494,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
                         let label = if net && !d.unc.is_empty() { format!("({})", d.unc) } else { d.label.clone() };
                         text_in(ui, Rect::from_min_max(pos2(name_r.left() + lw, name_r.top()), name_r.max), Align2::LEFT_CENTER, &label, theme::ui_font(12.0), th.dim);
                         let part = used as f32 / d.total as f32;
-                        let bar = theme::thin_bar(ui, top.left(), top.right(), top.bottom() + 5.0);
+                        let bar = theme::thin_bar(ui, top.left(), top.right(), top.bottom() + 5.0, 1.5);
                         ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x1A));
                         let fill = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
                         // almost full: the same thin bar in red, as 1.0
@@ -639,7 +644,7 @@ fn drop_bin(app: &mut App, ui: &mut Ui, th: &Theme, x: egui::Rangef, bottom: f32
 // ---- the three cards under the panes (File Labs' StatCard: icon, small label, big figure, small line, bar) ----
 
 /// How tall the cards row is: full (2) or compact (1, the label and the figure only).
-fn cards_h(stats: i32) -> f32 { if stats == 1 { 50.0 } else { 86.0 } }
+fn cards_h(stats: i32) -> f32 { if stats == 1 { 50.0 } else { 78.0 } }
 
 fn card(ui: &Ui, rect: Rect, th: &Theme, icon: Option<(char, Color32)>) -> Rect {
     let r = th.radius.min(10.0) as u8;
@@ -676,15 +681,16 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
     let th = &app.th;
     let p = &app.panes[app.active];
     let full = app.s.stats != 1;
-    let w = (rect.width() - 20.0) / 3.0;
-    let at = |i: usize| Rect::from_min_size(pos2(rect.left() + i as f32 * (w + 10.0), rect.top()), vec2(w, rect.height()));
+    let w = (rect.width() - 20.0) / 3.25; // 1.0's columns: the drive's card 1.25, the other two 1
+    let at = |i: usize| Rect::from_min_size(pos2(rect.left() + if i == 0 { 0.0 } else { 1.25 * w + 10.0 + (i - 1) as f32 * (w + 10.0) }, rect.top()), vec2(if i == 0 { 1.25 * w } else { w }, rect.height()));
     let sub = |ui: &Ui, r: Rect, text: &str, color: Color32| text_in(ui, r, Align2::LEFT_CENTER, text, theme::ui_font(11.0), color);
-    // the lines' heights: label 15, figure 27, line 15, bar 4 after 5
-    let rows = |r: Rect| {
-        let h = if full { 15.0 + 27.0 + 15.0 + 9.0 } else { 15.0 + 27.0 };
+    // the lines' heights: label 15, figure 27, line 15 (not on the drive's card), bar 4 after 5
+    let rows = |r: Rect, line3: bool| {
+        let l3 = if line3 { 15.0 } else { 0.0 };
+        let h = if full { 15.0 + 27.0 + l3 + 9.0 } else { 15.0 + 27.0 };
         let top = r.center().y - h / 2.0;
         (Rect::from_min_size(pos2(r.left(), top), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 15.0), vec2(r.width(), 27.0)),
-         Rect::from_min_size(pos2(r.left(), top + 42.0), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 62.0), vec2(r.width(), 4.0)))
+         Rect::from_min_size(pos2(r.left(), top + 42.0), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 47.0 + l3), vec2(r.width(), 4.0)))
     };
 
     // the drive the folder is on
@@ -693,7 +699,7 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
         let used = (d.total - d.free) as f32 / d.total as f32;
         let colour = if used > 0.9 { theme::hex("#FF3347") } else { th.accent };
         let r = card(ui, at(0), th, full.then_some(('\u{EDA2}', colour)));
-        let (l1, l2, _, bar) = rows(r);
+        let (l1, l2, _, bar) = rows(r, false);
         let pct = format!("{:.0}% full", used * 100.0);
         let pw = text_in(ui, l1, Align2::RIGHT_CENTER, &pct, theme::ui_font(11.0), if used > 0.9 { colour } else { th.dim });
         let name = format!("{}{}", d.root.trim_end_matches('\\'), if d.label.is_empty() { String::new() } else { format!("  {}", d.label) });
@@ -706,7 +712,7 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
 
     // this folder: how much, how many, and what it is made of
     let r = card(ui, at(1), th, full.then_some(('\u{E8B7}', theme::hex("#60A5FA"))));
-    let (l1, l2, l3, bar) = rows(r);
+    let (l1, l2, l3, bar) = rows(r, true);
     let st = &p.stats;
     let folders: i64 = p.listing.entries.iter().filter(|e| e.is_dir).map(|e| e.size().max(0)).sum();
     sub(ui, l1, "This folder", th.dim);
@@ -745,7 +751,7 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
         ('\u{E823}', "Latest change".to_string(), newest.map_or("—".to_string(), |e| ago(e.modified(), crate::entry::now_filetime())), newest.map(|e| e.name.to_string()).unwrap_or_default())
     };
     let r = card(ui, at(2), th, full.then_some((glyph, th.dim)));
-    let (l1, l2, l3, _) = rows(r);
+    let (l1, l2, l3, _) = rows(r, true);
     sub(ui, l1, &title, th.dim);
     text_in(ui, l2, Align2::LEFT_CENTER, &value, theme::semibold(20.0), th.fg);
     if full { sub(ui, l3, &line, th.dim); }

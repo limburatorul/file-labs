@@ -19,8 +19,9 @@ pub fn glyph_font(name: &str, path: &str) {
     FILES.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.to_string(), path.to_string());
 }
 
-/// The glyph's box from the pen on the baseline (left, top, width, height) and its coverage, row by row.
-pub fn glyph(name: &str, id: u16, em: f32) -> Option<(i32, i32, usize, usize, Vec<f32>)> {
+/// The glyph's box from the pen on the baseline (left, top, width, height), its coverage row by row, and its advance
+/// at the em asked for, unrounded (WPF's ideal widths: GDI's rounded ones made 11 px text 6% wider than 1.0).
+pub fn glyph(name: &str, id: u16, em: f32) -> Option<(i32, i32, usize, usize, Vec<f32>, f32)> {
     let path = FILES.lock().unwrap().as_ref()?.get(name)?.clone();
     DW.with(|dw| unsafe {
         let mut dw = dw.borrow_mut();
@@ -33,6 +34,10 @@ pub fn glyph(name: &str, id: u16, em: f32) -> Option<(i32, i32, usize, usize, Ve
             if !ok.as_bool() { return None; }
             factory.CreateFontFace(face_kind, &[Some(file)], 0, DWRITE_FONT_SIMULATIONS_NONE).ok()
         }).clone()?;
+        let (mut fm, mut gm) = (DWRITE_FONT_METRICS::default(), DWRITE_GLYPH_METRICS::default());
+        face.GetMetrics(&mut fm);
+        face.GetDesignGlyphMetrics(&id, 1, &mut gm, false).ok()?;
+        let step = gm.advanceWidth as f32 * em / fm.designUnitsPerEm.max(1) as f32;
         let (advance, offset) = (0.0f32, DWRITE_GLYPH_OFFSET::default());
         let run = DWRITE_GLYPH_RUN { fontFace: std::mem::ManuallyDrop::new(Some(face)), fontEmSize: em, glyphCount: 1, glyphIndices: &id,
             glyphAdvances: &advance, glyphOffsets: &offset, isSideways: BOOL(0), bidiLevel: 0 };
@@ -42,9 +47,9 @@ pub fn glyph(name: &str, id: u16, em: f32) -> Option<(i32, i32, usize, usize, Ve
         let analysis = analysis.ok()?;
         let r = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1).ok()?;
         let (w, h) = ((r.right - r.left).max(0) as usize, (r.bottom - r.top).max(0) as usize);
-        if w == 0 || h == 0 { return Some((0, 0, 0, 0, Vec::new())); }
+        if w == 0 || h == 0 { return Some((0, 0, 0, 0, Vec::new(), step)); }
         let mut buf = vec![0u8; w * h];
         analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &r, &mut buf).ok()?;
-        Some((r.left, r.top, w, h, buf.iter().map(|&v| v as f32 / 255.0).collect()))
+        Some((r.left, r.top, w, h, buf.iter().map(|&v| v as f32 / 255.0).collect(), step))
     })
 }

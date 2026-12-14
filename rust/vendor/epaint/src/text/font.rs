@@ -64,8 +64,8 @@ impl Default for GlyphInfo {
 
 /// File Labs: glyphs drawn by the platform (DirectWrite) instead of ab_glyph, for text as crisp as Windows' own.
 /// Called with the font's name, the glyph and the em size in pixels; returns the glyph's box relative to the pen on the
-/// baseline (left, top, width, height) and its coverage (0..=1, row by row), or None to fall back to ab_glyph.
-pub type GlyphRaster = fn(&str, u16, f32) -> Option<(i32, i32, usize, usize, Vec<f32>)>;
+/// baseline (left, top, width, height), its coverage (0..=1, row by row) and its advance in pixels, or None to fall back to ab_glyph.
+pub type GlyphRaster = fn(&str, u16, f32) -> Option<(i32, i32, usize, usize, Vec<f32>, f32)>;
 pub static GLYPH_RASTER: std::sync::OnceLock<GlyphRaster> = std::sync::OnceLock::new();
 
 /// A specific font with a size.
@@ -76,6 +76,9 @@ pub struct FontImpl {
 
     /// Maximum character height
     scale_in_pixels: u32,
+
+    /// The em asked for, before the rounding above: what GLYPH_RASTER draws at (File Labs)
+    em_in_pixels: f32,
 
     height_in_points: f32,
 
@@ -121,6 +124,7 @@ impl FontImpl {
 
         // Round to an even number of physical pixels to get even kerning.
         // See https://github.com/emilk/egui/issues/382
+        let em_in_pixels = scale_in_pixels * ab_glyph_font.units_per_em().unwrap_or(1.0) / ab_glyph_font.height_unscaled();
         let scale_in_pixels = scale_in_pixels.round() as u32;
 
         // Round to closest pixel:
@@ -130,6 +134,7 @@ impl FontImpl {
             name,
             ab_glyph_font,
             scale_in_pixels,
+            em_in_pixels,
             height_in_points: ascent - descent + line_gap,
             y_offset_in_points,
             ascent: ascent + baseline_offset,
@@ -278,8 +283,10 @@ impl FontImpl {
             ab_glyph::Point { x: 0.0, y: 0.0 },
         );
 
-        let em = self.scale_in_pixels as f32 * self.ab_glyph_font.units_per_em().unwrap_or(1.0) / self.ab_glyph_font.height_unscaled();
-        let platform = GLYPH_RASTER.get().and_then(|f| f(&self.name, glyph_id.0, em)).map(|(left, top, w, h, cov)| {
+        let em = self.em_in_pixels;
+        let mut step = None;
+        let platform = GLYPH_RASTER.get().and_then(|f| f(&self.name, glyph_id.0, em)).map(|(left, top, w, h, cov, adv)| {
+            step = Some(adv);
             if w == 0 || h == 0 { return UvRect::default(); }
             let glyph_pos = {
                 let atlas = &mut self.atlas.lock();
@@ -330,10 +337,10 @@ impl FontImpl {
         }) };
         let uv_rect = uv_rect.unwrap_or_default();
 
-        let advance_width_in_points = self
+        let advance_width_in_points = step.unwrap_or_else(|| self
             .ab_glyph_font
             .as_scaled(self.scale_in_pixels as f32)
-            .h_advance(glyph_id)
+            .h_advance(glyph_id))
             / self.pixels_per_point;
 
         GlyphInfo {

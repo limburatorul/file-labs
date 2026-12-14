@@ -67,7 +67,7 @@ pub fn drop_folder(p: &Pane, s: &Settings, pt: Pos2) -> Option<String> {
     let (r, w) = p.list_geo;
     if !r.contains(pt) { return None; }
     // the strip right of the last column is the open folder's, as in 1.0: a drop there doesn't go into the row
-    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(r.min, vec2(r.width() - 10.0, 0.0)), s).x[5] { return None; }
+    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(pos2(r.left() + 4.0, r.top()), vec2(r.width() - 14.0, 0.0)), s).x[5] { return None; }
     let grid = Grid::of(p.view, w, row_height(s), p.tile());
     let pos = grid.at(pos2(r.left(), r.top() - p.scroll_y), pt, p.rows().len())?;
     let idx = p.rows()[pos];
@@ -191,7 +191,8 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         header(ui, &cols, p, cx);
         y += header_h;
     }
-    let list_rect = Rect::from_min_max(pos2(x0, y), pos2(x0 + w, rect.bottom() - FOOTER_H - 4.0));
+    // 4 px from the card's edge as 1.0's list (Margin 4); the columns stay where the headings are
+    let list_rect = Rect::from_min_max(pos2(x0 - 4.0, y), pos2(x0 + w, rect.bottom() - FOOTER_H - 4.0));
     // a folder or a view that has just come fades in from 0.45 (FadeInList)
     let key = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (p.dir(), p.view as u8).hash(&mut h); h.finish() };
     let k = entering(ui, Id::new(("listfade", p.side)), key, 140.0, false);
@@ -264,14 +265,16 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
             ui.painter().line_segment([pos2(x, tr.top() + 8.0), pos2(x, tr.bottom() - 6.0)], Stroke::new(1.0_f32, th.veil(0x2E)));
         }
         let at = pos2(tr.left() + 16.0, tr.center().y);
-        match cx.tab_icons.get(i).cloned().flatten() { // the folder's own icon, as 1.0; drawn until it is read, and for a pinned tab the pin
-            Some(tex) if !p.pinned[i] => { ui.painter().image(tex.id(), Rect::from_center_size(at, vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-            _ => { ui.painter().text(at, Align2::CENTER_CENTER, if p.pinned[i] { '\u{E718}' } else { '\u{E8B7}' }, theme::icons(14.0), theme::hex("#FACC15")); }
+        match cx.tab_icons.get(i).cloned().flatten() { // the folder's own icon, as 1.0; drawn until it is read
+            Some(tex) => { ui.painter().image(tex.id(), Rect::from_center_size(at, vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+            None => { ui.painter().text(at, Align2::CENTER_CENTER, '\u{E8B7}', theme::icons(14.0), theme::hex("#FACC15")); }
         }
+        // pinned: a small faint pin at the right end, where the (x) would be (1.0: 10 px, 70%)
+        let pin_w = if p.pinned[i] { ui.painter().text(pos2(tr.right() - 10.0, tr.center().y), Align2::CENTER_CENTER, '\u{E718}', theme::icons(10.0), th.fg.gamma_multiply(0.7)); 20.0 } else { 0.0 };
         let close = Rect::from_center_size(pos2(tr.right() - 13.0, tr.center().y), vec2(18.0, 18.0));
         // the (x) on the active tab and on hover, as 1.0
         let show_close = !p.pinned[i] && n > 1 && (on || resp.hovered() || ui.rect_contains_pointer(tr));
-        let label = Rect::from_min_max(pos2(tr.left() + 30.0, tr.top()), pos2(tr.right() - if show_close { 24.0 } else { 6.0 }, tr.bottom()));
+        let label = Rect::from_min_max(pos2(tr.left() + 30.0, tr.top()), pos2(tr.right() - if show_close { 24.0 } else { 6.0 } - pin_w, tr.bottom()));
         text_in(ui, label, Align2::LEFT_CENTER, &title_of(&p.tabs[i]), if on { theme::semibold(12.0) } else { theme::ui_font(12.0) }, if on { th.fg } else if th.dark_strip { theme::hex("#D0FFFFFF") } else { th.dim });
         if show_close && glyph_btn(ui, close, ("tabx", p.side, i), '\u{E711}', 9.0, th.dim, th, "").clicked() { cx.acts.push(Act::CloseTab(p.side, i)); }
         else if resp.clicked() && !on { cx.acts.push(Act::SwitchTab(p.side, i)); }
@@ -534,10 +537,10 @@ fn strip(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     if ui.interact(rect, Id::new(("strip", p.side)), Sense::click()).clicked() { p.clear_selection(); } // as File Labs' drive strip: a click there lets go of the selection
     let text = if let Some((zip, _)) = &p.archive { format!("Inside {}", name_of(zip)) } else { format!("{} free of {}", fmt_size(d.free as i64), fmt_size(d.total as i64)) };
     let w = text_in(ui, rect, Align2::RIGHT_CENTER, &text, theme::ui_font(11.0), th.dim);
-    let bar = theme::thin_bar(ui, rect.left() + 2.0, rect.right() - w - 12.0, rect.center().y);
-    ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(22));
+    let bar = theme::thin_bar(ui, rect.left() + 2.0, rect.right() - w - 12.0, rect.center().y - 4.0, 3.0); // 1.0: 3 px, rounded ends
+    ui.painter().rect_filled(bar, CornerRadius::same(1), th.veil(0x1A));
     let used = 1.0 - d.free as f32 / d.total as f32;
-    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::ZERO, th.accent);
+    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::same(1), th.accent);
 }
 
 // ---- Details: the columns ----
@@ -954,7 +957,7 @@ fn icon_at(ui: &Ui, r: Rect, e: &Entry, cx: &Cx, big: bool) {
 
 fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: &Cx, th: &Theme) {
     let m = e.modified();
-    if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 4.0, cell.top() + 3.0), vec2(3.0, cell.height() - 6.0)), CornerRadius::same(1), age_color(m, cx.now)); }
+    if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 2.0, cell.top() + 3.0), vec2(4.0, cell.height() - 6.0)), CornerRadius::same(2), age_color(m, cx.now)); } // 1.0's age bar: 4 px
     icon_at(ui, Rect::from_center_size(pos2(cell.left() + 19.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
     let col = |i: usize, pad: f32| Rect::from_min_max(pos2(cols.x[i] + pad, cell.top()), pos2(cols.x[i + 1] - 6.0, cell.bottom()));
     if !renaming {
@@ -966,7 +969,7 @@ fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: 
     if !v.is_empty() { text_in(ui, col(1, 8.0), Align2::LEFT_CENTER, v, theme::ui_font(12.0), th.dim); }
     let ext = e.ext();
     if !ext.is_empty() { text_in(ui, col(2, 8.0), Align2::LEFT_CENTER, &ext, theme::ui_font(12.0), th.dim); }
-    text_in(ui, col(3, 4.0), Align2::RIGHT_CENTER, &size_text(e.size()), theme::ui_font(12.0), th.dim);
+    text_in(ui, col(3, 4.0).with_max_x(cols.x[4] - 11.0), Align2::RIGHT_CENTER, &size_text(e.size()), theme::ui_font(12.0), th.dim); // 1.0: 11 px before the line
     if m != 0 {
         let mut x = cols.x[4] + 8.0;
         if cx.s.age_badges {
