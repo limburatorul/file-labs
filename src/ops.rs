@@ -969,8 +969,11 @@ impl App {
     }
 
     /// The mouse, in the window's points: during a drag egui's own pointer stands still.
-    pub fn client_cursor(&self, ctx: &egui::Context) -> egui::Pos2 {
-        let mut pt = { let (x, y) = cursor_screen(); [x, y] };
+    pub fn client_cursor(&self, ctx: &egui::Context) -> egui::Pos2 { self.to_client(ctx, cursor_screen()) }
+
+    /// A point on the screen (pixels), in the window's points.
+    pub fn to_client(&self, ctx: &egui::Context, (x, y): (i32, i32)) -> egui::Pos2 {
+        let mut pt = [x, y];
         unsafe { ScreenToClient(self.hwnd, &mut pt) };
         egui::pos2(pt[0] as f32, pt[1] as f32) / ctx.pixels_per_point()
     }
@@ -1021,7 +1024,8 @@ impl App {
     pub fn dropped(&mut self, ctx: &egui::Context) {
         let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if files.is_empty() { return; }
-        let at = self.client_cursor(ctx);
+        // where they were let go, not where the mouse is by now: moved on at once, it would pick the row it went to
+        let at = match self.drop_at.take() { Some(pt) => self.to_client(ctx, pt), None => self.client_cursor(ctx) };
         if self.bin_rect.contains(at) { return self.to_drop_bin(files); }
         if self.quick_rect.contains(at) { // folders (or shortcuts to them) dropped on Quick access are pinned where they are let go
             let dirs: Vec<String> = files.iter().filter_map(|f| if f.is_dir() { Some(f.clone()) } else if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) { shell::shortcut_target(f).filter(|t| t.1).map(|t| t.0) } else { None })
