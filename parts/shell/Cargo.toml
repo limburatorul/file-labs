@@ -13,6 +13,7 @@ features = [
   "Foundation",
   "Storage",
   "Storage_Streams",
+  "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Imaging",
   "Win32_Media_MediaFoundation",

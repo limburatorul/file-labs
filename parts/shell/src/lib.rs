@@ -3,6 +3,7 @@
 //! `com_init_sta()`.
 
 mod bin;
+mod glyphs;
 mod clip;
 mod host;
 mod img;
@@ -11,6 +12,7 @@ mod sys;
 mod preview;
 
 pub use bin::*;
+pub use glyphs::*;
 pub use clip::*;
 pub use host::*;
 pub use img::*;

@@ -36,3 +36,7 @@ codegen-units = 1
 inherits = "dist"
 debug = "line-tables-only"
 strip = false
+
+# epaint with one hook: glyphs drawn by DirectWrite, as WPF drew 1.0 (vendor/epaint/src/text/font.rs, GLYPH_RASTER)
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }

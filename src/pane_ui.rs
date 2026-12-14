@@ -59,6 +59,7 @@ pub struct Cx<'a> {
     pub undo: Option<&'a str>, // what Ctrl+Z would take back, for the menu
     pub other_dir: &'a str,    // the other pane's folder
     pub ext: Option<&'a shell::Extensions>, // Windows' extensions for the right-click menu's items, once read
+    pub tab_icons: &'a [Option<TextureHandle>], // each tab's folder icon, once read
 }
 
 /// The folder a drop at `pt` goes into: a folder's row (or a shortcut to a folder) under it, else none.
@@ -168,6 +169,9 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         for (pt, c) in [(band.left_top(), c0), (band.right_top(), c1), (band.right_bottom(), c2), (band.left_bottom(), c3)] { m.colored_vertex(pt, c); }
         m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
         ui.painter().add(m);
+    } else { // 1.0's tab band: a little darker than the card, the active tab cut out of it in the card's own colour
+        let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 4.0 + strip_h(p, cx.s) - 2.0)).shrink(1.0);
+        ui.painter().rect_filled(band, CornerRadius { nw: r.nw, ne: r.ne, sw: 0, se: 0 }, Color32::from_black_alpha(if th.light { 0x0F } else { 0x2E }));
     }
     let x0 = rect.left() + 8.0;
     let w = rect.width() - 16.0;
@@ -248,15 +252,27 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
                 p.move_tab(i, to, cx.s);
             }
         } }
+        let last_row = i / per_row == rows - 1;
         if on && th.strip.is_some() { ui.painter().rect_filled(tr, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, if th.own_field { th.field } else { th.window }); } // the active tab: the pane's own ground
-        else if on { ui.painter().rect_filled(tr, CornerRadius::same(6), th.veil(20)); }
+        else if on && last_row { // as 1.0: it runs on into the card below
+            ui.painter().rect_filled(Rect::from_min_max(tr.min, pos2(tr.right(), rect.bottom() + 1.0)), CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, th.card(cx.active));
+        }
+        else if on { ui.painter().rect_filled(tr, CornerRadius::same(8), th.card(cx.active)); } // in an upper row: a pill of the card's colour
         else if resp.hovered() { ui.painter().rect_filled(tr, CornerRadius::same(6), if th.dark_strip { Color32::from_white_alpha(0x18) } else { th.veil(10) }); }
-        let glyph = if p.pinned[i] { '\u{E718}' } else { '\u{E8B7}' };
-        ui.painter().text(pos2(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, glyph, theme::icons(14.0), theme::hex("#FACC15"));
+        if th.strip.is_none() && !on && i + 1 != p.tab && i + 1 < n && (i + 1) % per_row != 0 { // 1.0's thin line between tabs
+            let x = (tr.right() + 2.0).round();
+            ui.painter().line_segment([pos2(x, tr.top() + 8.0), pos2(x, tr.bottom() - 6.0)], Stroke::new(1.0_f32, th.veil(0x2E)));
+        }
+        let at = pos2(tr.left() + 16.0, tr.center().y);
+        match cx.tab_icons.get(i).cloned().flatten() { // the folder's own icon, as 1.0; drawn until it is read, and for a pinned tab the pin
+            Some(tex) if !p.pinned[i] => { ui.painter().image(tex.id(), Rect::from_center_size(at, vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+            _ => { ui.painter().text(at, Align2::CENTER_CENTER, if p.pinned[i] { '\u{E718}' } else { '\u{E8B7}' }, theme::icons(14.0), theme::hex("#FACC15")); }
+        }
         let close = Rect::from_center_size(pos2(tr.right() - 13.0, tr.center().y), vec2(18.0, 18.0));
-        let show_close = !p.pinned[i] && n > 1 && (resp.hovered() || ui.rect_contains_pointer(tr));
+        // the (x) on the active tab and on hover, as 1.0
+        let show_close = !p.pinned[i] && n > 1 && (on || resp.hovered() || ui.rect_contains_pointer(tr));
         let label = Rect::from_min_max(pos2(tr.left() + 30.0, tr.top()), pos2(tr.right() - if show_close { 24.0 } else { 6.0 }, tr.bottom()));
-        text_in(ui, label, Align2::LEFT_CENTER, &title_of(&p.tabs[i]), if on { theme::semibold(12.5) } else { theme::ui_font(12.5) }, if on { th.fg } else if th.dark_strip { theme::hex("#D0FFFFFF") } else { th.dim });
+        text_in(ui, label, Align2::LEFT_CENTER, &title_of(&p.tabs[i]), if on { theme::semibold(12.0) } else { theme::ui_font(12.0) }, if on { th.fg } else if th.dark_strip { theme::hex("#D0FFFFFF") } else { th.dim });
         if show_close && glyph_btn(ui, close, ("tabx", p.side, i), '\u{E711}', 9.0, th.dim, th, "").clicked() { cx.acts.push(Act::CloseTab(p.side, i)); }
         else if resp.clicked() && !on { cx.acts.push(Act::SwitchTab(p.side, i)); }
         if resp.middle_clicked() { cx.acts.push(Act::CloseTab(p.side, i)); }
@@ -322,7 +338,7 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
 
     if let Some(text) = &mut p.edit_path {
         let id = Id::new(("path", p.side));
-        let resp = ui.put(path_rect.shrink2(vec2(0.0, 3.0)), egui::TextEdit::singleline(text).id(id).lock_focus(true).font(theme::ui_font(12.5)).desired_width(path_rect.width()));
+        let resp = ui.put(path_rect.shrink2(vec2(0.0, 3.0)), egui::TextEdit::singleline(text).id(id).lock_focus(true).font(theme::ui_font(12.0)).desired_width(path_rect.width()));
         if p.edit_focus { resp.request_focus(); p.edit_focus = false; }
         // suggestions: the folders that start with what is typed after the last backslash (a server's shares after \\server\);
         // Up and Down pick one, Tab completes it, Enter goes to it
@@ -380,7 +396,7 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         let dir = p.dir().to_string();
         let parts: Vec<(String, String)> = if dir == THIS_PC { vec![("This PC".into(), dir.clone())] } else { path_parts(&dir) };
         // when the path is too long for the row, its start is left out
-        let font = theme::ui_font(12.5);
+        let font = theme::ui_font(12.0);
         let widths: Vec<f32> = parts.iter().map(|(n, _)| ui.fonts(|f| f.layout_no_wrap(n.clone(), font.clone(), th.fg).size().x) + 26.0).collect();
         let mut first = 0;
         while first + 1 < parts.len() && widths[first..].iter().sum::<f32>() > path_rect.width() { first += 1; }
@@ -518,10 +534,10 @@ fn strip(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     if ui.interact(rect, Id::new(("strip", p.side)), Sense::click()).clicked() { p.clear_selection(); } // as File Labs' drive strip: a click there lets go of the selection
     let text = if let Some((zip, _)) = &p.archive { format!("Inside {}", name_of(zip)) } else { format!("{} free of {}", fmt_size(d.free as i64), fmt_size(d.total as i64)) };
     let w = text_in(ui, rect, Align2::RIGHT_CENTER, &text, theme::ui_font(11.0), th.dim);
-    let bar = Rect::from_min_max(pos2(rect.left() + 2.0, rect.center().y - 1.0), pos2(rect.right() - w - 12.0, rect.center().y + 1.0));
-    ui.painter().rect_filled(bar, CornerRadius::same(1), th.veil(22));
+    let bar = theme::thin_bar(ui, rect.left() + 2.0, rect.right() - w - 12.0, rect.center().y);
+    ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(22));
     let used = 1.0 - d.free as f32 / d.total as f32;
-    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::same(1), th.accent);
+    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::ZERO, th.accent);
 }
 
 // ---- Details: the columns ----
@@ -710,7 +726,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             ViewMode::List => { if e.modified() != 0 { painter.rect_filled(Rect::from_min_size(pos2(cell.left() + 3.0, cell.top() + 3.0), vec2(3.0, cell.height() - 6.0)), CornerRadius::same(1), age_color(e.modified(), cx.now)); }
                 icon_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
                 badge_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), || p.path_at(idx), cx);
-                if !renaming { text_in(ui, Rect::from_min_max(pos2(cell.left() + 30.0, cell.top()), pos2(cell.right() - 6.0, cell.bottom())), Align2::LEFT_CENTER, &e.name, theme::ui_font(12.5), th.fg); } }
+                if !renaming { text_in(ui, Rect::from_min_max(pos2(cell.left() + 30.0, cell.top()), pos2(cell.right() - 6.0, cell.bottom())), Align2::LEFT_CENTER, &e.name, theme::ui_font(12.0), th.fg); } }
             _ => {
                 let t = p.tile();
                 if e.modified() != 0 { painter.rect_filled(Rect::from_center_size(pos2(cell.center().x, cell.top() + t + 8.0), vec2(t.min(48.0), 2.0)), CornerRadius::same(1), age_color(e.modified(), cx.now)); }
@@ -734,7 +750,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
                 _ => Rect::from_min_max(pos2(cell.left() + 4.0, cell.top() + tile + 8.0), pos2(cell.right() - 4.0, cell.top() + tile + 8.0 + row_h)),
             };
             let id = Id::new(("rename", p.side));
-            let out = egui::TextEdit::singleline(&mut r.text).id(id).font(theme::ui_font(12.5)).desired_width(er.width()).show(&mut ui.new_child(egui::UiBuilder::new().max_rect(er)));
+            let out = egui::TextEdit::singleline(&mut r.text).id(id).font(theme::ui_font(12.0)).desired_width(er.width()).show(&mut ui.new_child(egui::UiBuilder::new().max_rect(er)));
             if r.focus {
                 r.focus = false;
                 out.response.request_focus();
@@ -943,7 +959,7 @@ fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: 
     let col = |i: usize, pad: f32| Rect::from_min_max(pos2(cols.x[i] + pad, cell.top()), pos2(cols.x[i + 1] - 6.0, cell.bottom()));
     if !renaming {
         let name = Rect::from_min_max(pos2(cell.left() + 34.0, cell.top()), pos2(cols.x[1] - 6.0, cell.bottom()));
-        let w = text_in(ui, name, Align2::LEFT_CENTER, &e.name, theme::ui_font(12.5), th.fg);
+        let w = text_in(ui, name, Align2::LEFT_CENTER, &e.name, theme::ui_font(12.0), th.fg);
         if !e.location.is_empty() { text_in(ui, Rect::from_min_max(pos2(name.left() + w + 8.0, name.top()), name.max), Align2::LEFT_CENTER, &format!("in {}", e.location), theme::ui_font(11.5), th.faint); }
     }
     let v = e.version();

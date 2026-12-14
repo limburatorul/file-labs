@@ -1735,7 +1735,7 @@ fn window_ui(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui) {
     let (fill, on_ink) = selection(&th);
     let mut y = full.top() + 16.0;
     for (i, (sign, name)) in PAGES.iter().enumerate() {
-        let name_g = ui.painter().layout_no_wrap(name.to_string(), theme::ui_font(12.5), Color32::PLACEHOLDER);
+        let name_g = ui.painter().layout_no_wrap(name.to_string(), theme::ui_font(12.0), Color32::PLACEHOLDER);
         let row = egui::Rect::from_min_size(egui::pos2(full.left() + 12.0, y), egui::vec2(152.0, name_g.size().y.max(17.0) + 12.0));
         let resp = ui.interact(row, egui::Id::new(("settings-nav", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = d.settings_win.page == i;

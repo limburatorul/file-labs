@@ -418,7 +418,7 @@ pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     match current(app) {
         Some(path) => {
             if path != app.qv.side.path { let qv = &mut app.qv; qv.side.stop(); QuickView::load(&mut qv.side, &mut qv.next, &path, &app.bg); }
-            text_in(ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 4.0), pos2(rect.right() - 196.0, rect.top() + 34.0)), Align2::LEFT_CENTER, &name_of(&path), theme::semibold(12.5), th.fg);
+            text_in(ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 4.0), pos2(rect.right() - 196.0, rect.top() + 34.0)), Align2::LEFT_CENTER, &name_of(&path), theme::semibold(12.0), th.fg);
             let body = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 42.0), rect.max - vec2(12.0, 12.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(body));
             child.set_clip_rect(body);
@@ -426,7 +426,7 @@ pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
             let host = if app.qv.open { 0 } else { app.hwnd };
             if !live(&mut child, &mut app.qv.side, host, &th, false) { show(&mut child, &app.qv.side.shown, &th); }
         }
-        None => { ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Select a file to preview it", theme::ui_font(12.5), th.faint); }
+        None => { ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Select a file to preview it", theme::ui_font(12.0), th.faint); }
     }
     let _ = Color32::WHITE;
 }
