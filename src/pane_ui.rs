@@ -554,6 +554,8 @@ fn columns(rect: Rect, s: &Settings) -> Cols {
     let w: Vec<f32> = (1..5).map(|i| s.column_widths.get(COL_NAMES[i]).copied().unwrap_or(COL_DEFAULT[i])).collect();
     let others: f32 = w.iter().sum();
     // Name takes what is left, less a strip kept right of the last column to click on (File Labs' FitName: scrollbar 14, padding 14, gutter 110)
+    // in a narrow pane the strip goes first; Name keeps at least 120, and what doesn't fit is cut before the scrollbar
+    // (1.0 scrolled sideways there; 2.0 doesn't)
     let name = s.column_widths.get("Name").copied().unwrap_or((rect.width() - others - 14.0 - 14.0 - 110.0 + 26.0).max(120.0));
     let mut x = [0.0; 6];
     x[0] = rect.left();
@@ -684,7 +686,8 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     let last = ((((p.scroll_y + rect.height()) / grid.cell.y).ceil() as usize) * grid.cols).min(n);
     let hover = ui.input(|i| i.pointer.hover_pos()).filter(|pt| rect.contains(*pt) && pt.x < rect.right() - sb).and_then(|pt| grid.at(origin, pt, n));
 
-    let painter = ui.painter_at(rect);
+    let rows_rect = rect.with_max_x(rect.right() - sb + 2.0); // rows stop where the scrollbar's track starts
+    let painter = ui.painter_at(rows_rect);
     let clip_ui = ui.clip_rect();
     // files dragged in from another app: the folder they would go into is outlined, and the list scrolls at its edges
     if let Some(pt) = cx.drop_pt.filter(|pt| rect.contains(*pt)) {
@@ -695,7 +698,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         if pt.y > rect.bottom() - 24.0 { p.scroll_y += 10.0; } else if pt.y < rect.top() + 24.0 { p.scroll_y -= 10.0; }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
-    ui.set_clip_rect(rect.intersect(clip_ui));
+    ui.set_clip_rect(rows_rect.intersect(clip_ui));
     let on_accent = th.on_accent();
     let lit = Theme { dim: th.fg, ..th.clone() }; // a selected row's quieter columns come up to the text colour
     for pos in first..last {
