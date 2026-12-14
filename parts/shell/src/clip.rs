@@ -91,24 +91,27 @@ pub fn clipboard_set_files(paths: &[PathBuf], cut: bool) -> bool {
 
 /// The files on the clipboard (from Explorer or anywhere), and whether they were cut.
 pub fn clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
-    use std::os::windows::ffi::OsStringExt;
     let _c = Clipboard::open()?;
     unsafe {
         let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
-        let drop = HDROP(h.0);
-        let count = DragQueryFileW(drop, u32::MAX, None);
-        let mut files = vec![];
-        for i in 0..count {
-            let len = DragQueryFileW(drop, i, None) as usize;
-            let mut buf = vec![0u16; len + 1];
-            let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
-            files.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..got])));
-        }
+        let files = hdrop_files(HDROP(h.0));
         let cut = get(RegisterClipboardFormatW(w!("Preferred DropEffect")))
             .filter(|b| b.len() >= 4)
             .is_some_and(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) & 2 != 0);
         (!files.is_empty()).then_some((files, cut))
     }
+}
+
+/// The paths in a CF_HDROP block (the clipboard's, or a drop's).
+pub(crate) unsafe fn hdrop_files(drop: HDROP) -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+    (0..count).map(|i| {
+        let len = unsafe { DragQueryFileW(drop, i, None) } as usize;
+        let mut buf = vec![0u16; len + 1];
+        let got = unsafe { DragQueryFileW(drop, i, Some(&mut buf)) } as usize;
+        PathBuf::from(std::ffi::OsString::from_wide(&buf[..got]))
+    }).collect()
 }
 
 pub fn clipboard_set_text(text: &str) -> bool {

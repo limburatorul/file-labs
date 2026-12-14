@@ -102,6 +102,8 @@ impl Passes {
                 let e = &l.entries[i as usize];
                 if e.icon.get().is_some() { continue; }
                 let path = path_of(&l.dir, e);
+                // a game Shelf has: its cover in place of the folder's or exe's icon
+                if let Some(img) = crate::reel::shelf_cover(&path, e.is_dir).and_then(|c| crate::reel::cover_image(&c, 32)) { let _ = e.icon.set(texture(&ctx, &path, img)); continue; }
                 match shared_icon(e) {
                     Some(ext) => {
                         if by_ext.lock().unwrap().contains_key(&ext) { continue; }
@@ -142,7 +144,8 @@ impl Passes {
                     let e = &l.entries[todo[k] as usize];
                     if e.thumb.get().is_some() { continue; }
                     let path = path_of(&l.dir, e);
-                    if let Some(img) = shell::icon(Path::new(&path), size, false) { let _ = e.thumb.set(texture(&ctx, &path, img)); ctx.request_repaint(); }
+                    let cover = crate::reel::shelf_cover(&path, e.is_dir).and_then(|c| crate::reel::cover_image(&c, size));
+                    if let Some(img) = cover.or_else(|| shell::icon(Path::new(&path), size, false)) { let _ = e.thumb.set(texture(&ctx, &path, img)); ctx.request_repaint(); }
                 }
             });
         }

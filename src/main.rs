@@ -58,6 +58,7 @@ pub struct App {
     pub cut: Vec<String>,
     pub v_down: bool,
     pub drop_keys: Option<(bool, bool, std::time::Instant)>, // Ctrl, Shift when our own drag was let go
+    pub drops: std::sync::Arc<std::sync::Mutex<shell::Drops>>,
     pub done_jobs: std::collections::HashSet<u64>,
     pub asked_jobs: std::collections::HashSet<u64>,
     pub pane_rects: [egui::Rect; 2],
@@ -123,7 +124,8 @@ fn main() -> eframe::Result {
     let crash = s.dir.join("crash.txt"); // there is no console: a panic leaves its message and where it happened here
     std::panic::set_hook(Box::new(move |info| { let _ = std::fs::write(&crash, format!("{info}\n{}", std::backtrace::Backtrace::force_capture())); }));
     let mut viewport = egui::ViewportBuilder::default().with_title("File Labs").with_decorations(false).with_transparent(true).with_min_inner_size([760.0, 420.0])
-        .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized && !tray_start).with_visible(!tray_start);
+        .with_inner_size(s.window.map(|w| [w[2], w[3]]).unwrap_or([1400.0, 900.0])).with_maximized(s.maximized && !tray_start).with_visible(!tray_start)
+        .with_drag_and_drop(false); // our own drop target (shell::take_drops): winit's always shows "copy"
     // the place it had, only while it is still on a connected screen
     if let Some(w) = s.window.filter(|w| on_screen(*w)) { viewport = viewport.with_position([w[0], w[1]]); }
     // --tray: eframe shows the window after its first frame whatever it was told, so it starts off-screen and is
@@ -159,6 +161,9 @@ impl App {
         engine.set_journal_dir(ops::journal_dir(&s.dir));
         let hwnd = chrome::hwnd_of(cc);
         chrome::hide_system_caption(hwnd);
+        let drops = std::sync::Arc::new(std::sync::Mutex::new(shell::Drops::default()));
+        let wake = ctx.clone();
+        shell::take_drops(hwnd, drops.clone(), Box::new(move || wake.request_repaint()));
         chrome::backdrop(hwnd, theme::backdrop_kind(&th, &s), &th);
         if let Some(h) = &host {
             h.set_window(hwnd);
@@ -168,7 +173,7 @@ impl App {
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
-            cut: Vec::new(), v_down: false, drop_keys: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            cut: Vec::new(), v_down: false, drop_keys: None, drops, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, update_asked: String::new(), tray_start, s,
         };
         // the first launch after an update: its release notes (a fresh install has none to show)
@@ -608,6 +613,7 @@ impl eframe::App for App {
         self.background();
         self.quicklook_follow();
         if let Some(b) = &mut self.bench { b.frame(self.frame_start); }
+        self.drag_hover(ctx);
         self.dropped(ctx);
         self.poll_jobs();
         self.keys(ctx);
@@ -630,6 +636,14 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.made_up);
+        // drops come from our own drop target (shell::take_drops), not winit's
+        let mut d = self.drops.lock().unwrap();
+        raw.hovered_files.extend(d.hovered.iter().map(|p| egui::HoveredFile { path: Some(p.clone()), ..Default::default() }));
+        if !d.dropped.is_empty() {
+            self.drop_keys = Some((d.keys.0, d.keys.1, Instant::now())); // as they were at the drop
+            raw.dropped_files.extend(d.dropped.drain(..).map(|p| egui::DroppedFile { path: Some(p), ..Default::default() }));
+        }
+        drop(d);
         if let Some(mut t) = self.test.take() { t.feed(self, raw); self.test = Some(t); }
     }
 

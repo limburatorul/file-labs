@@ -996,6 +996,28 @@ impl App {
         self.say(if n == 0 { "Only folders are pinned".to_string() } else { format!("Pinned {}", plural(n, "folder")) });
     }
 
+    /// Where files let go at `at` land: the pane under it and the folder (a folder's row, else the one shown); None
+    /// where nothing can be written.
+    fn drop_dest(&self, files: &[PathBuf], at: egui::Pos2) -> Option<(usize, String)> {
+        let side = (0..2).find(|&i| self.pane_rects[i].contains(at)).unwrap_or(self.active);
+        let p = &self.panes[side];
+        // on a folder's row it goes into that folder (not into one of the dragged folders themselves)
+        let into = crate::pane_ui::drop_folder(p, &self.s, at).filter(|d| !files.iter().any(|f| f.to_string_lossy().eq_ignore_ascii_case(d)));
+        if into.is_none() && !p.can_write() && p.archive.is_none() { return None; }
+        Some((side, into.unwrap_or_else(|| p.dir().to_string())))
+    }
+
+    /// While files are dragged over the window: tells the drop target what `dropped` would do there with no key held,
+    /// so Windows shows a move or a copy (Shift and Ctrl change it as they do the drop).
+    pub fn drag_hover(&self, ctx: &egui::Context) {
+        let mut d = self.drops.lock().unwrap();
+        let Some(first) = d.hovered.first().cloned() else { return };
+        let at = self.client_cursor(ctx);
+        let dest = if self.bin_rect.contains(at) || self.quick_rect.contains(at) { None } else { self.drop_dest(&d.hovered, at) };
+        d.can_move = dest.is_some() && !first.starts_with(drag_dir());
+        d.default_move = dest.is_some_and(|(_, dest)| pane::drive_root(&first.to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest)));
+    }
+
     pub fn dropped(&mut self, ctx: &egui::Context) {
         let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if files.is_empty() { return; }
@@ -1006,12 +1028,7 @@ impl App {
                 .map(|f| f.to_string_lossy().into_owned()).collect();
             return self.pin_at(dirs, at);
         }
-        let side = (0..2).find(|&i| self.pane_rects[i].contains(at)).unwrap_or(self.active);
-        let p = &self.panes[side];
-        // on a folder's row it goes into that folder (not into one of the dragged folders themselves)
-        let into = crate::pane_ui::drop_folder(p, &self.s, at).filter(|d| !files.iter().any(|f| f.to_string_lossy().eq_ignore_ascii_case(d)));
-        if into.is_none() && !p.can_write() && p.archive.is_none() { return; }
-        let dest = into.unwrap_or_else(|| p.dir().to_string());
+        let Some((side, dest)) = self.drop_dest(&files, at) else { return };
         let (ctrl, shift) = match self.drop_keys.take() { Some((c, s, at)) if at.elapsed().as_secs() < 2 => (c, s), _ => (key_down(0x11), key_down(0x10)) };
         // dropped back where they are: nothing, unless Ctrl asks for a copy beside them ("name - Copy")
         if !ctrl && files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }

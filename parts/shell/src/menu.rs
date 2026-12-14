@@ -213,6 +213,74 @@ pub fn drag_out(paths: &[PathBuf], copy_only: bool) -> DropEffect {
     }
 }
 
+/// Files dragged over the window, for the app to read each frame. `default_move` (set by the app from where the
+/// cursor is: same drive, not out of an archive) is the effect shown with no key held; Shift shows a move, Ctrl a copy.
+#[derive(Default)]
+pub struct Drops { pub hovered: Vec<PathBuf>, pub dropped: Vec<PathBuf>, pub keys: (bool, bool), pub default_move: bool, pub can_move: bool }
+
+#[windows::core::implement(windows::Win32::System::Ole::IDropTarget)]
+struct Target { drops: std::sync::Arc<std::sync::Mutex<Drops>>, wake: Box<dyn Fn() + Send + Sync> }
+
+impl Target {
+    // (Ctrl, Shift) from the drag's key state: MK_CONTROL 8, MK_SHIFT 4
+    fn effect(&self, keys: u32, allowed: windows::Win32::System::Ole::DROPEFFECT) -> windows::Win32::System::Ole::DROPEFFECT {
+        let d = self.drops.lock().unwrap();
+        let want = if keys & 8 == 0 && d.can_move && (keys & 4 != 0 || d.default_move) { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+        if allowed & want == want { want } else { allowed & DROPEFFECT_COPY }
+    }
+}
+
+impl windows::Win32::System::Ole::IDropTarget_Impl for Target_Impl {
+    fn DragEnter(&self, data: windows::core::Ref<'_, IDataObject>, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _pt: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+        let files = data.as_ref().map(|d| unsafe { drop_files(d) }).unwrap_or_default();
+        self.drops.lock().unwrap().hovered = files;
+        unsafe { *effect = self.effect(keys.0, *effect) };
+        (self.wake)();
+        Ok(())
+    }
+    fn DragOver(&self, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _pt: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+        unsafe { *effect = self.effect(keys.0, *effect) };
+        (self.wake)();
+        Ok(())
+    }
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        self.drops.lock().unwrap().hovered.clear();
+        (self.wake)();
+        Ok(())
+    }
+    fn Drop(&self, data: windows::core::Ref<'_, IDataObject>, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _pt: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+        let files = data.as_ref().map(|d| unsafe { drop_files(d) }).unwrap_or_default();
+        { let mut d = self.drops.lock().unwrap(); d.hovered.clear(); d.dropped = files; d.keys = (keys.0 & 8 != 0, keys.0 & 4 != 0); }
+        // the source is always told "copied", as before: the app moves the files itself, later, on its own; a source
+        // told "moved" (Explorer) would delete the originals while they are still being copied to another drive
+        unsafe { *effect = DROPEFFECT_COPY };
+        (self.wake)();
+        Ok(())
+    }
+}
+
+unsafe fn drop_files(data: &IDataObject) -> Vec<PathBuf> {
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    let fmt = FORMATETC { cfFormat: windows::Win32::System::Ole::CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    unsafe {
+        let Ok(mut medium) = data.GetData(&fmt) else { return vec![] };
+        let files = crate::clip::hdrop_files(HDROP(medium.u.hGlobal.0));
+        windows::Win32::System::Ole::ReleaseStgMedium(&mut medium);
+        files
+    }
+}
+
+/// Makes the window take drops itself (in place of winit's, which always shows "copy"): what is dragged over it and
+/// dropped lands in `drops`, and `wake` is called on each change. Call on the window's thread.
+pub fn take_drops(window: isize, drops: std::sync::Arc<std::sync::Mutex<Drops>>, wake: Box<dyn Fn() + Send + Sync>) {
+    use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop};
+    unsafe {
+        let _ = OleInitialize(None); // drags out of the app need it too (winit did it when it took the drops)
+        let target: IDropTarget = Target { drops, wake }.into();
+        let _ = RegisterDragDrop(hwnd(window), &target);
+    }
+}
+
 /// Ejects a drive (a USB stick, a mounted disk image) with the shell's own "eject" verb, as its right-click menu does.
 pub fn eject(drive_root: &Path) -> bool {
     let Some((ctx, _pidls)) = items_menu(HWND::default(), &[drive_root.to_path_buf()]) else { return false };
@@ -447,5 +515,29 @@ pub fn follow_system_theme() {
             std::mem::transmute::<_, unsafe extern "system" fn(i32) -> i32>(set)(1);
             std::mem::transmute::<_, unsafe extern "system" fn()>(flush)();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Ole::{IDropTarget, DROPEFFECT};
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+
+    #[test]
+    fn shift_shows_a_move_and_ctrl_a_copy() {
+        let drops = std::sync::Arc::new(std::sync::Mutex::new(Drops { can_move: true, ..Default::default() }));
+        let t: IDropTarget = Target { drops: drops.clone(), wake: Box::new(|| {}) }.into();
+        let over = |keys: u32, allowed: DROPEFFECT| { let mut e = allowed; unsafe { t.DragOver(MODIFIERKEYS_FLAGS(keys), Default::default(), &mut e).unwrap() }; e };
+        let all = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        assert_eq!(over(0, all), DROPEFFECT_COPY); // another drive
+        assert_eq!(over(4, all), DROPEFFECT_MOVE); // Shift
+        assert_eq!(over(4 | 8, all), DROPEFFECT_COPY); // Ctrl wins, as in `dropped`
+        assert_eq!(over(4, DROPEFFECT_COPY), DROPEFFECT_COPY); // the source allows no move
+        drops.lock().unwrap().default_move = true; // same drive
+        assert_eq!(over(0, all), DROPEFFECT_MOVE);
+        assert_eq!(over(8, all), DROPEFFECT_COPY);
+        drops.lock().unwrap().can_move = false; // out of an archive, or nowhere to drop
+        assert_eq!(over(4, all), DROPEFFECT_COPY);
     }
 }
