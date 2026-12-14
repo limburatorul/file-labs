@@ -37,6 +37,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 
+; Tells Explorer to drop its cached icons when setup ends (SHCNE_ASSOCCHANGED): a taskbar pin or shortcut otherwise
+; keeps the blank icon it cached for 2.0.0, which had none in the exe.
+ChangesAssociations=yes
 CloseApplications=force
 RestartApplications=no
 
