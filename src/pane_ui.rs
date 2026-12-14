@@ -536,10 +536,10 @@ fn strip(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     if ui.interact(rect, Id::new(("strip", p.side)), Sense::click()).clicked() { p.clear_selection(); } // as File Labs' drive strip: a click there lets go of the selection
     let text = if let Some((zip, _)) = &p.archive { format!("Inside {}", name_of(zip)) } else { format!("{} free of {}", fmt_size(d.free as i64), fmt_size(d.total as i64)) };
     let w = text_in(ui, rect, Align2::RIGHT_CENTER, &text, theme::ui_font(11.0), th.dim);
-    let bar = theme::thin_bar(ui, rect.left() + 2.0, rect.right() - w - 12.0, rect.center().y);
-    ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(22));
+    let bar = theme::thin_bar(ui, rect.left() + 2.0, rect.right() - w - 12.0, rect.center().y - 4.0, 3.0); // 1.0: 3 px, rounded ends
+    ui.painter().rect_filled(bar, CornerRadius::same(1), th.veil(0x1A));
     let used = 1.0 - d.free as f32 / d.total as f32;
-    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::ZERO, th.accent);
+    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), CornerRadius::same(1), th.accent);
 }
 
 // ---- Details: the columns ----
@@ -956,7 +956,7 @@ fn icon_at(ui: &Ui, r: Rect, e: &Entry, cx: &Cx, big: bool) {
 
 fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: &Cx, th: &Theme) {
     let m = e.modified();
-    if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 4.0, cell.top() + 3.0), vec2(3.0, cell.height() - 6.0)), CornerRadius::same(1), age_color(m, cx.now)); }
+    if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 2.0, cell.top() + 3.0), vec2(5.0, cell.height() - 6.0)), CornerRadius::same(2), age_color(m, cx.now)); } // 1.0's age bar: 5 px
     icon_at(ui, Rect::from_center_size(pos2(cell.left() + 19.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
     let col = |i: usize, pad: f32| Rect::from_min_max(pos2(cols.x[i] + pad, cell.top()), pos2(cols.x[i + 1] - 6.0, cell.bottom()));
     if !renaming {

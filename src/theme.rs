@@ -139,11 +139,11 @@ thread_local! { static AREA: std::cell::Cell<f32> = const { std::cell::Cell::new
 pub fn area(k: f32) { AREA.with(|a| a.set(k)); }
 pub fn k() -> f32 { AREA.with(|a| a.get()) }
 
-/// A capacity bar: whole screen pixels thick (2 at 100% to 150%, 3 at 200%) and on whole pixels, so it is never smeared over three.
-pub fn thin_bar(ui: &egui::Ui, left: f32, right: f32, y: f32) -> egui::Rect {
+/// A capacity bar `h` points thick from `y`, on whole screen pixels so it is never smeared over one more.
+pub fn thin_bar(ui: &egui::Ui, left: f32, right: f32, y: f32, h: f32) -> egui::Rect {
     let ppp = ui.ctx().pixels_per_point();
     let top = (y * ppp).round() / ppp;
-    egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + (1.5 * ppp).round().max(1.0) / ppp))
+    egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + (h * ppp).round().max(1.0) / ppp))
 }
 
 pub fn icons(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Name("icons".into())) }
@@ -160,7 +160,7 @@ pub fn install_fonts(ctx: &egui::Context, th: &Theme, extra: bool) {
     let mut fonts = egui::FontDefinitions::default();
     // letters as crisp as 1.0's: DirectWrite's coverage (egui's painter raises coverage to 0.55, undone here)
     let _ = egui::epaint::text::GLYPH_RASTER.set(|name, id, em| shell::glyph(name, id, em)
-        .map(|(l, t, w, h, c)| (l, t, w, h, c.into_iter().map(|v| v.powf(GLYPH_GAMMA / 0.55)).collect())));
+        .map(|(l, t, w, h, c, step)| (l, t, w, h, c.into_iter().map(|v| v.powf(GLYPH_GAMMA / 0.55)).collect(), step)));
     let add = |fonts: &mut egui::FontDefinitions, key: &str, file: &str| -> bool {
         match std::fs::read(format!("{dir}{file}")) {
             Ok(bytes) => {
