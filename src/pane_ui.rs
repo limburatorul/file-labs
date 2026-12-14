@@ -264,14 +264,16 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
             ui.painter().line_segment([pos2(x, tr.top() + 8.0), pos2(x, tr.bottom() - 6.0)], Stroke::new(1.0_f32, th.veil(0x2E)));
         }
         let at = pos2(tr.left() + 16.0, tr.center().y);
-        match cx.tab_icons.get(i).cloned().flatten() { // the folder's own icon, as 1.0; drawn until it is read, and for a pinned tab the pin
-            Some(tex) if !p.pinned[i] => { ui.painter().image(tex.id(), Rect::from_center_size(at, vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-            _ => { ui.painter().text(at, Align2::CENTER_CENTER, if p.pinned[i] { '\u{E718}' } else { '\u{E8B7}' }, theme::icons(14.0), theme::hex("#FACC15")); }
+        match cx.tab_icons.get(i).cloned().flatten() { // the folder's own icon, as 1.0; drawn until it is read
+            Some(tex) => { ui.painter().image(tex.id(), Rect::from_center_size(at, vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+            None => { ui.painter().text(at, Align2::CENTER_CENTER, '\u{E8B7}', theme::icons(14.0), theme::hex("#FACC15")); }
         }
+        // pinned: a small faint pin at the right end, where the (x) would be (1.0: 10 px, 70%)
+        let pin_w = if p.pinned[i] { ui.painter().text(pos2(tr.right() - 10.0, tr.center().y), Align2::CENTER_CENTER, '\u{E718}', theme::icons(10.0), th.fg.gamma_multiply(0.7)); 20.0 } else { 0.0 };
         let close = Rect::from_center_size(pos2(tr.right() - 13.0, tr.center().y), vec2(18.0, 18.0));
         // the (x) on the active tab and on hover, as 1.0
         let show_close = !p.pinned[i] && n > 1 && (on || resp.hovered() || ui.rect_contains_pointer(tr));
-        let label = Rect::from_min_max(pos2(tr.left() + 30.0, tr.top()), pos2(tr.right() - if show_close { 24.0 } else { 6.0 }, tr.bottom()));
+        let label = Rect::from_min_max(pos2(tr.left() + 30.0, tr.top()), pos2(tr.right() - if show_close { 24.0 } else { 6.0 } - pin_w, tr.bottom()));
         text_in(ui, label, Align2::LEFT_CENTER, &title_of(&p.tabs[i]), if on { theme::semibold(12.0) } else { theme::ui_font(12.0) }, if on { th.fg } else if th.dark_strip { theme::hex("#D0FFFFFF") } else { th.dim });
         if show_close && glyph_btn(ui, close, ("tabx", p.side, i), '\u{E711}', 9.0, th.dim, th, "").clicked() { cx.acts.push(Act::CloseTab(p.side, i)); }
         else if resp.clicked() && !on { cx.acts.push(Act::SwitchTab(p.side, i)); }
