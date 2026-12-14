@@ -67,7 +67,7 @@ pub fn drop_folder(p: &Pane, s: &Settings, pt: Pos2) -> Option<String> {
     let (r, w) = p.list_geo;
     if !r.contains(pt) { return None; }
     // the strip right of the last column is the open folder's, as in 1.0: a drop there doesn't go into the row
-    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(r.min, vec2(r.width() - 10.0, 0.0)), s).x[5] { return None; }
+    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(pos2(r.left() + 4.0, r.top()), vec2(r.width() - 14.0, 0.0)), s).x[5] { return None; }
     let grid = Grid::of(p.view, w, row_height(s), p.tile());
     let pos = grid.at(pos2(r.left(), r.top() - p.scroll_y), pt, p.rows().len())?;
     let idx = p.rows()[pos];
@@ -191,7 +191,8 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         header(ui, &cols, p, cx);
         y += header_h;
     }
-    let list_rect = Rect::from_min_max(pos2(x0, y), pos2(x0 + w, rect.bottom() - FOOTER_H - 4.0));
+    // 4 px from the card's edge as 1.0's list (Margin 4); the columns stay where the headings are
+    let list_rect = Rect::from_min_max(pos2(x0 - 4.0, y), pos2(x0 + w, rect.bottom() - FOOTER_H - 4.0));
     // a folder or a view that has just come fades in from 0.45 (FadeInList)
     let key = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (p.dir(), p.view as u8).hash(&mut h); h.finish() };
     let k = entering(ui, Id::new(("listfade", p.side)), key, 140.0, false);
@@ -956,7 +957,7 @@ fn icon_at(ui: &Ui, r: Rect, e: &Entry, cx: &Cx, big: bool) {
 
 fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: &Cx, th: &Theme) {
     let m = e.modified();
-    if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 2.0, cell.top() + 3.0), vec2(5.0, cell.height() - 6.0)), CornerRadius::same(2), age_color(m, cx.now)); } // 1.0's age bar: 5 px
+    if m != 0 { ui.painter().rect_filled(Rect::from_min_size(pos2(cell.left() + 2.0, cell.top() + 3.0), vec2(4.0, cell.height() - 6.0)), CornerRadius::same(2), age_color(m, cx.now)); } // 1.0's age bar: 4 px
     icon_at(ui, Rect::from_center_size(pos2(cell.left() + 19.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
     let col = |i: usize, pad: f32| Rect::from_min_max(pos2(cols.x[i] + pad, cell.top()), pos2(cols.x[i + 1] - 6.0, cell.bottom()));
     if !renaming {
@@ -968,7 +969,7 @@ fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: 
     if !v.is_empty() { text_in(ui, col(1, 8.0), Align2::LEFT_CENTER, v, theme::ui_font(12.0), th.dim); }
     let ext = e.ext();
     if !ext.is_empty() { text_in(ui, col(2, 8.0), Align2::LEFT_CENTER, &ext, theme::ui_font(12.0), th.dim); }
-    text_in(ui, col(3, 4.0), Align2::RIGHT_CENTER, &size_text(e.size()), theme::ui_font(12.0), th.dim);
+    text_in(ui, col(3, 4.0).with_max_x(cols.x[4] - 11.0), Align2::RIGHT_CENTER, &size_text(e.size()), theme::ui_font(12.0), th.dim); // 1.0: 11 px before the line
     if m != 0 {
         let mut x = cols.x[4] + 8.0;
         if cx.s.age_badges {
