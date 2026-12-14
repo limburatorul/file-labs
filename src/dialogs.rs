@@ -1894,7 +1894,7 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 for (i, name) in ["Sidebar", "Tabs", "Path bar", "File list"].into_iter().enumerate() {
                     if i > 0 { ui.add_space(6.0); }
                     let mut pct = (s.scale[i] * 100.0).round();
-                    if slider_row(ui, th, name, 70.0, 12.0, &mut pct, (80.0, 150.0, 5.0, 100.0), &|v| format!("{v:.0}%"), true) { s.scale[i] = pct / 100.0; }
+                    if slider_row(ui, th, name, 70.0, 12.0, &mut pct, (70.0, 150.0, 5.0, 100.0), &|v| format!("{v:.0}%"), true) { s.scale[i] = pct / 100.0; }
                 }
                 hint(ui, th, "Each area on its own, on top of the size above: a bigger file list with a compact sidebar, for example.");
                 switch(ui, th, &mut s.single_pane, "One pane", true, 0.0);

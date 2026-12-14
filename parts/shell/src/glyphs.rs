@@ -20,7 +20,7 @@ pub fn glyph_font(name: &str, path: &str) {
 }
 
 /// The glyph's box from the pen on the baseline (left, top, width, height), its coverage row by row, and its advance
-/// at the em asked for, unrounded (WPF's ideal widths: GDI's rounded ones made 11 px text 6% wider than 1.0).
+/// unrounded from 11 px up (WPF's ideal widths: GDI's rounded ones made 11 px text 6% wider than 1.0), GDI's below.
 pub fn glyph(name: &str, id: u16, em: f32) -> Option<(i32, i32, usize, usize, Vec<f32>, f32)> {
     let path = FILES.lock().unwrap().as_ref()?.get(name)?.clone();
     DW.with(|dw| unsafe {
@@ -36,7 +36,10 @@ pub fn glyph(name: &str, id: u16, em: f32) -> Option<(i32, i32, usize, usize, Ve
         }).clone()?;
         let (mut fm, mut gm) = (DWRITE_FONT_METRICS::default(), DWRITE_GLYPH_METRICS::default());
         face.GetMetrics(&mut fm);
-        face.GetDesignGlyphMetrics(&id, 1, &mut gm, false).ok()?;
+        // below 11 px the grid-fitted letters only space evenly on GDI's whole-pixel widths (an area set to 70-90%);
+        // above, the unrounded widths keep a line as long as WPF made it
+        if em < 10.5 { face.GetGdiCompatibleGlyphMetrics(em, 1.0, None, false, &id, 1, &mut gm, false).ok()?; }
+        else { face.GetDesignGlyphMetrics(&id, 1, &mut gm, false).ok()?; }
         let step = gm.advanceWidth as f32 * em / fm.designUnitsPerEm.max(1) as f32;
         let (advance, offset) = (0.0f32, DWRITE_GLYPH_OFFSET::default());
         let run = DWRITE_GLYPH_RUN { fontFace: std::mem::ManuallyDrop::new(Some(face)), fontEmSize: em, glyphCount: 1, glyphIndices: &id,
