@@ -1,6 +1,15 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.5 | 2026-12-14 | Every pixel where 1.0 had it
+2.0.4 brought 1.0's letters back. This one puts the rest of the window back where 1.0 had it, measured side by side.
+**Fixed**
+- Small text is no longer a little wider than in 1.0: the status line, the shortcuts and the cards read as they did.
+- The sidebar's sections, rows and headings sit at 1.0's spacing, with the version right after the name.
+- The panes, the cards below them and the list rows have 1.0's margins; the drive's card is wider again and its bar sits under the free space.
+- The bar under the path and the age marks on the rows are as thick as in 1.0.
+- A pinned tab keeps its folder's icon, with 1.0's small faint pin at its end.
+
 ## 2.0.4 | 2026-12-14 | Easy on the eyes again
 A user wrote that 2.0 had become harder to read than 1.0. They were right, so 1.0's look is back.
 **Fixed**
