@@ -1,6 +1,11 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.7 | 2026-12-15 | Drops land where you let go
+A drag dropped in the empty space right of the columns could end up in the folder on that row.
+**Fixed**
+- Files dropped beside the columns, or anywhere off a folder's name, go into the folder you have open, as they should. Only a drop on a folder's name goes into that folder.
+
 ## 2.0.6 | 2026-12-14 | Games, drags and laptops
 Things you noticed on a laptop and in your game folders, fixed the same day.
 **Fixed**
