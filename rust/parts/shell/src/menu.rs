@@ -216,7 +216,7 @@ pub fn drag_out(paths: &[PathBuf], copy_only: bool) -> DropEffect {
 /// Files dragged over the window, for the app to read each frame. `default_move` (set by the app from where the
 /// cursor is: same drive, not out of an archive) is the effect shown with no key held; Shift shows a move, Ctrl a copy.
 #[derive(Default)]
-pub struct Drops { pub hovered: Vec<PathBuf>, pub dropped: Vec<PathBuf>, pub keys: (bool, bool), pub default_move: bool, pub can_move: bool }
+pub struct Drops { pub hovered: Vec<PathBuf>, pub dropped: Vec<PathBuf>, pub keys: (bool, bool), pub at: (i32, i32), pub default_move: bool, pub can_move: bool }
 
 #[windows::core::implement(windows::Win32::System::Ole::IDropTarget)]
 struct Target { drops: std::sync::Arc<std::sync::Mutex<Drops>>, wake: Box<dyn Fn() + Send + Sync> }
@@ -248,9 +248,9 @@ impl windows::Win32::System::Ole::IDropTarget_Impl for Target_Impl {
         (self.wake)();
         Ok(())
     }
-    fn Drop(&self, data: windows::core::Ref<'_, IDataObject>, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _pt: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+    fn Drop(&self, data: windows::core::Ref<'_, IDataObject>, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, pt: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
         let files = data.as_ref().map(|d| unsafe { drop_files(d) }).unwrap_or_default();
-        { let mut d = self.drops.lock().unwrap(); d.hovered.clear(); d.dropped = files; d.keys = (keys.0 & 8 != 0, keys.0 & 4 != 0); }
+        { let mut d = self.drops.lock().unwrap(); d.hovered.clear(); d.dropped = files; d.keys = (keys.0 & 8 != 0, keys.0 & 4 != 0); d.at = (pt.x, pt.y); }
         // the source is always told "copied", as before: the app moves the files itself, later, on its own; a source
         // told "moved" (Explorer) would delete the originals while they are still being copied to another drive
         unsafe { *effect = DROPEFFECT_COPY };

@@ -59,6 +59,7 @@ pub struct App {
     pub v_down: bool,
     pub drop_keys: Option<(bool, bool, std::time::Instant)>, // Ctrl, Shift when our own drag was let go
     pub drops: std::sync::Arc<std::sync::Mutex<shell::Drops>>,
+    pub drop_at: Option<(i32, i32)>, // where on the screen the last drop was let go
     pub done_jobs: std::collections::HashSet<u64>,
     pub asked_jobs: std::collections::HashSet<u64>,
     pub pane_rects: [egui::Rect; 2],
@@ -173,7 +174,7 @@ impl App {
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
-            cut: Vec::new(), v_down: false, drop_keys: None, drops, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, update_asked: String::new(), tray_start, s,
         };
         // the first launch after an update: its release notes (a fresh install has none to show)
@@ -641,6 +642,7 @@ impl eframe::App for App {
         raw.hovered_files.extend(d.hovered.iter().map(|p| egui::HoveredFile { path: Some(p.clone()), ..Default::default() }));
         if !d.dropped.is_empty() {
             self.drop_keys = Some((d.keys.0, d.keys.1, Instant::now())); // as they were at the drop
+            self.drop_at = Some(d.at);
             raw.dropped_files.extend(d.dropped.drain(..).map(|p| egui::DroppedFile { path: Some(p), ..Default::default() }));
         }
         drop(d);
