@@ -1,6 +1,11 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.8 | 2026-12-16 | Starts on every Windows
+2.0 needed Microsoft's Visual C++ runtime, which a fresh Windows doesn't have, so on some PCs it wouldn't open at all.
+**Fixed**
+- File Labs now carries everything it needs inside FileLabs.exe and starts on any Windows 10 or 11, with nothing else to install.
+
 ## 2.0.7 | 2026-12-15 | Drops land where you let go
 A drag dropped in the empty space right of the columns could end up in the folder on that row.
 **Fixed**
