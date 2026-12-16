@@ -1,0 +1,4 @@
+# The C runtime goes inside FileLabs.exe: a clean Windows has no VCRUNTIME140.dll, and 2.0 would not start there
+# (winget's install test failed on it, 13.12). One exe, nothing to install beside it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
