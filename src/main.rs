@@ -140,7 +140,8 @@ fn main() -> eframe::Result {
     viewport = viewport.with_icon(icon());
     // no vsync: AMD's OpenGL driver waited forever in SwapBuffers for a refresh that never came when the screen woke
     // for a remote session (17.12); update() paces the frames instead
-    let mut options = eframe::NativeOptions { viewport, persist_window: false, vsync: false, ..Default::default() };
+    // renderer: eframe's default is wgpu once both are built in, and OpenGL must stay OpenGL (see-through)
+    let mut options = eframe::NativeOptions { viewport, persist_window: false, vsync: false, renderer: eframe::Renderer::Glow, ..Default::default() };
     // DirectX or Vulkan when picked in Settings and the PC has a GPU for it; OpenGL otherwise
     let backends = match s.renderer.as_str() { "directx" => Some(wgpu::Backends::DX12), "vulkan" => Some(wgpu::Backends::VULKAN), _ => None }
         .filter(|&b| !wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: b, ..Default::default() }).enumerate_adapters(b).is_empty());
