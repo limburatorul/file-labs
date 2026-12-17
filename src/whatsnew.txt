@@ -1,6 +1,13 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.9 | 2026-12-17 | Pick what draws the window
+On some PCs File Labs could freeze when the screen woke up, for example when someone connected remotely, or come back from sleep pale and unreadable.
+**New**
+- Settings → Appearance → Graphics: OpenGL, DirectX or Vulkan draws File Labs' windows. If the window misbehaves after the PC wakes, try another one; it takes effect the next time File Labs starts. Blur and Tint need OpenGL, so with DirectX or Vulkan the window is solid.
+**Fixed**
+- File Labs no longer waits on the screen's refresh before drawing, which froze it when the screen woke for a remote session. Animations still run at your screen's refresh rate.
+
 ## 2.0.8 | 2026-12-16 | Starts on every Windows
 2.0 needed Microsoft's Visual C++ runtime, which a fresh Windows doesn't have, so on some PCs it wouldn't open at all.
 **Fixed**
