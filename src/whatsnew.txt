@@ -5,6 +5,8 @@
 File Labs works with Archive Labs, the new archive app from Protagonist Labs.
 **New**
 - With Archive Labs installed, right-click files or folders → Archive Labs: Add to archive…, Compress to .7z…, Compress to .zip…, each asking where and how first. On archives (7z, ZIP, RAR, TAR, GZ, ISO and more) also Open with Archive Labs, Extract here and Extract to folder.
+**Fixed**
+- Blur and Tint are back: in 2.0.9 the window came out solid even with OpenGL picked under Graphics.
 
 ## 2.0.9 | 2026-12-17 | Pick what draws the window
 On some PCs File Labs could freeze when the screen woke up, for example when someone connected remotely, or come back from sleep pale and unreadable.
