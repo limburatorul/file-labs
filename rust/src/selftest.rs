@@ -129,7 +129,7 @@ impl Script {
             match w[0] {
                 "setpage" => app.d.settings_win.page = w[1].parse().unwrap_or(0),
                 "open" => match w[1] { // a window the sidebar's buttons open; close: the one on top, as Esc
-                    "help" => app.d.help = true, "whatsnew" => app.d.whats_new = true, "transfers" => app.d.transfers = true,
+                    "help" => app.d.help = true, "settings" => app.d.settings = true, "whatsnew" => app.d.whats_new = true, "transfers" => app.d.transfers = true,
                     "history" => { app.d.history = true; app.d.history_at = ctx.screen_rect().right_top() + egui::vec2(-150.0, 44.0); } "bin" => app.d.open_bin(&app.bg), "dropbin" => app.d.dropbin = true,
                     _ => { app.d.close_top(); }
                 },

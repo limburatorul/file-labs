@@ -1792,6 +1792,11 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 slider_row(ui, th, "Opacity", 70.0, 12.0, &mut s.opacity, (30.0, 100.0, 1.0, 70.0), &|v| format!("{v:.0}%"), s.backdrop != 1);
                 hint(ui, th, "How dark the layer over the backdrop is. Stops at 30% so text stays readable on bright wallpapers.");
 
+                label(ui, th, "Graphics");
+                const R: [&str; 3] = ["opengl", "directx", "vulkan"];
+                if let Some(i) = segs(ui, th, &["OpenGL", "DirectX", "Vulkan"], R.iter().position(|r| *r == s.renderer), &[]) { s.renderer = R[i].to_string(); }
+                hint(ui, th, "What draws File Labs' windows; the change takes effect the next time File Labs starts. Try another if the window stays blank or pale after the PC wakes. Blur and Tint need OpenGL: DirectX and Vulkan draw the window solid. A PC without a driver for the one picked keeps OpenGL.");
+
                 label(ui, th, "Background image");
                 let has = !s.bg_image.is_empty();
                 let tip = if has { s.bg_image.clone() } else { "Pick a picture".to_string() };

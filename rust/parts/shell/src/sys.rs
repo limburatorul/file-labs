@@ -431,3 +431,17 @@ pub fn taskbar_progress(h: isize, progress: TaskbarProgress) {
         *last = Some(progress);
     });
 }
+
+/// How long one refresh of the screen the window is on lasts; 60 Hz when Windows does not say.
+pub fn refresh_interval(hwnd: isize) -> std::time::Duration {
+    use windows::Win32::Graphics::Gdi::*;
+    let hz = unsafe {
+        let mon = MonitorFromWindow(windows::Win32::Foundation::HWND(hwnd as _), MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if GetMonitorInfoW(mon, &mut mi as *mut _ as *mut MONITORINFO).as_bool()
+            && EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 0 }
+    };
+    std::time::Duration::from_secs_f64(1.0 / if hz > 1 { hz } else { 60 } as f64)
+}

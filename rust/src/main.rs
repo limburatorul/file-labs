@@ -67,6 +67,7 @@ pub struct App {
     test: Option<selftest::Script>,
     pub started: Instant,
     pub frame_start: Instant,
+    refresh: (Instant, std::time::Duration), // when the screen's refresh was looked up, and one refresh
     frames: u64,
     pub full_fonts: bool,
     last_save: Instant,
@@ -89,6 +90,8 @@ pub struct App {
 static BG: std::sync::OnceLock<Bg> = std::sync::OnceLock::new();
 /// Quit chosen by the icon by the clock: the close is not turned into hiding.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// false when DirectX or Vulkan draws: the window is then solid, whatever the backdrop setting says
+pub static SEE_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The exe, for the registry values that start it.
 pub fn exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() }
@@ -135,7 +138,18 @@ fn main() -> eframe::Result {
     // a test copy must not take the focus from whoever is working
     if std::env::var("FLR_NOACTIVATE").is_ok() { viewport = viewport.with_active(false); }
     viewport = viewport.with_icon(icon());
-    let options = eframe::NativeOptions { viewport, persist_window: false, ..Default::default() };
+    // no vsync: AMD's OpenGL driver waited forever in SwapBuffers for a refresh that never came when the screen woke
+    // for a remote session (17.12); update() paces the frames instead
+    let mut options = eframe::NativeOptions { viewport, persist_window: false, vsync: false, ..Default::default() };
+    // DirectX or Vulkan when picked in Settings and the PC has a GPU for it; OpenGL otherwise
+    let backends = match s.renderer.as_str() { "directx" => Some(wgpu::Backends::DX12), "vulkan" => Some(wgpu::Backends::VULKAN), _ => None }
+        .filter(|&b| !wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: b, ..Default::default() }).enumerate_adapters(b).is_empty());
+    if let Some(backends) = backends {
+        options.renderer = eframe::Renderer::Wgpu;
+        options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
+            instance_descriptor: wgpu::InstanceDescriptor { backends, ..Default::default() }, ..Default::default() });
+        SEE_THROUGH.store(false, std::sync::atomic::Ordering::Relaxed); // their swapchains on Windows are opaque
+    }
     eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))))
 }
 
@@ -174,7 +188,7 @@ impl App {
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
-            cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), frames: 0, full_fonts: false,
+            cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, update_asked: String::new(), tray_start, s,
         };
         // the first launch after an update: its release notes (a fresh install has none to show)
@@ -571,6 +585,10 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { if self.th.solid { self.th.window.to_normalized_gamma_f32() } else { [0.0; 4] } } // see-through: Windows' backdrop shows
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // without vsync an animation would draw as fast as the GPU goes: one frame per refresh of the window's screen,
+        // looked up again every 2 s (a move to another screen); a frame after a quiet spell is not held back
+        if self.refresh.0.elapsed().as_secs() >= 2 { self.refresh = (Instant::now(), shell::refresh_interval(self.hwnd)); }
+        if let Some(wait) = self.refresh.1.checked_sub(self.frame_start.elapsed()) { std::thread::sleep(wait); }
         self.frame_start = Instant::now();
         self.frames += 1;
         if self.frames == 1 { bench::trace("first frame"); self.first_frame_ms = self.started.elapsed().as_millis(); }
