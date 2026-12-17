@@ -36,6 +36,7 @@ pub struct Settings {
     pub row_pad: f32,
     pub text_scale: f32,
     pub animations: bool,
+    pub renderer: String,     // what draws the windows: "opengl", "directx", "vulkan"; read at start
     pub smooth_scroll: bool,
     pub autoscroll: bool,     // middle-click on the list's empty space scrolls by moving the mouse
     pub autoscroll_x: bool,   // ... sideways too
@@ -111,7 +112,7 @@ impl Settings {
     pub fn defaults() -> Settings {
         Settings {
             dir: data_dir(), theme: "default".into(), backdrop: 3, opacity: 70.0, bg_image: String::new(), bg_opacity: 40.0, bg_blur: 0.0, bg_bright: 0.0,
-            accent: "#4C8DFF".into(), accent_strength: 1.0, row_pad: 3.0, text_scale: 1.0, animations: true,
+            accent: "#4C8DFF".into(), accent_strength: 1.0, row_pad: 3.0, text_scale: 1.0, animations: true, renderer: "opengl".into(),
             smooth_scroll: false, autoscroll: false, autoscroll_x: true, scale: [1.0; 4], tip_delay: 1500, quicklook: false, delete_sound: true, missing_apps: true,
             transfers: "button".into(), transfers_close: true, take_win_e: true, close_to_tray: false,
             single_pane: false, preview: false, preview_width: 380.0, stats: 2, item_tips: true, verify: false, parallel_copy: true,
@@ -160,6 +161,7 @@ impl Settings {
                 "rowpad" => if let Some(x) = num(v) { s.row_pad = x.clamp(0.0, 8.0) },
                 "textscale" => if let Some(x) = num(v) { s.text_scale = x.clamp(1.0, 1.6) },
                 "animations" => s.animations = v == "1",
+                "renderer" => if ["opengl", "directx", "vulkan"].contains(&v) { s.renderer = v.to_string() },
                 "singlepane" => s.single_pane = v == "1",
                 "preview" => s.preview = v == "1",
                 "previewwidth" => if let Some(x) = num(v) { s.preview_width = x.clamp(200.0, 1600.0) },
@@ -245,7 +247,7 @@ impl Settings {
             format!("tipdelay={}", self.tip_delay), format!("quicklook={}", b(self.quicklook)), format!("deletesound={}", b(self.delete_sound)),
             format!("missingapps={}", b(self.missing_apps)), format!("transfers={}", self.transfers), format!("transfersclose={}", b(self.transfers_close)),
             format!("wine={}", b(self.take_win_e)), format!("tray={}", b(self.close_to_tray)),
-            format!("textscale={}", self.text_scale), format!("animations={}", b(self.animations)), format!("singlepane={}", b(self.single_pane)),
+            format!("textscale={}", self.text_scale), format!("animations={}", b(self.animations)), format!("renderer={}", self.renderer), format!("singlepane={}", b(self.single_pane)),
             format!("preview={}", b(self.preview)), format!("previewwidth={}", self.preview_width), format!("stats={}", self.stats),
             format!("itemtips={}", b(self.item_tips)), format!("verify={}", b(self.verify)), format!("parallel={}", b(self.parallel_copy)),
             format!("searchlimit={}", self.search_limit), format!("internaleditor={}", b(self.internal_editor)), format!("hidden={}", b(self.show_hidden)),

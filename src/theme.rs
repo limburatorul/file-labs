@@ -122,10 +122,11 @@ pub fn look(s: &crate::settings::Settings) -> Theme {
     t.accent_k = s.accent_strength;
     if !t.solid {
         let c = t.window;
-        let a = if s.backdrop == 1 { 255 } else { (s.opacity / 100.0 * 255.0).round() as u8 };
+        let solid = s.backdrop == 1 || !crate::SEE_THROUGH.load(std::sync::atomic::Ordering::Relaxed);
+        let a = if solid { 255 } else { (s.opacity / 100.0 * 255.0).round() as u8 };
         let un = |v: u8| if c.a() == 0 { 0 } else { (v as u16 * 255 / c.a() as u16).min(255) as u8 }; // the colour without its own alpha
         t.window = over(Color32::from_rgb(un(c.r()), un(c.g()), un(c.b())), a);
-        t.solid = s.backdrop == 1;
+        t.solid = solid;
     }
     t
 }

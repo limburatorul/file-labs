@@ -10,7 +10,8 @@ name = "FileLabs"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "wgpu", "default_fonts", "accesskit"] }
+wgpu = { version = "24", default-features = false, features = ["dx12"] } # eframe's wgpu brings Vulkan only; this adds DirectX 12
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
 ferry = { path = "parts/ferry" }

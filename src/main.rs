@@ -90,6 +90,8 @@ pub struct App {
 static BG: std::sync::OnceLock<Bg> = std::sync::OnceLock::new();
 /// Quit chosen by the icon by the clock: the close is not turned into hiding.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// false when DirectX or Vulkan draws: the window is then solid, whatever the backdrop setting says
+pub static SEE_THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The exe, for the registry values that start it.
 pub fn exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() }
@@ -138,7 +140,16 @@ fn main() -> eframe::Result {
     viewport = viewport.with_icon(icon());
     // no vsync: AMD's OpenGL driver waited forever in SwapBuffers for a refresh that never came when the screen woke
     // for a remote session (17.12); update() paces the frames instead
-    let options = eframe::NativeOptions { viewport, persist_window: false, vsync: false, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, persist_window: false, vsync: false, ..Default::default() };
+    // DirectX or Vulkan when picked in Settings and the PC has a GPU for it; OpenGL otherwise
+    let backends = match s.renderer.as_str() { "directx" => Some(wgpu::Backends::DX12), "vulkan" => Some(wgpu::Backends::VULKAN), _ => None }
+        .filter(|&b| !wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: b, ..Default::default() }).enumerate_adapters(b).is_empty());
+    if let Some(backends) = backends {
+        options.renderer = eframe::Renderer::Wgpu;
+        options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
+            instance_descriptor: wgpu::InstanceDescriptor { backends, ..Default::default() }, ..Default::default() });
+        SEE_THROUGH.store(false, std::sync::atomic::Ordering::Relaxed); // their swapchains on Windows are opaque
+    }
     eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))))
 }
 
