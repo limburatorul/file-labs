@@ -15,6 +15,7 @@ pub enum Cmd {
     NewFolder, NewFile, CopyOther, MoveOther, CopyTo, MoveTo, Group, Zip, ExtractHere, ExtractTo, ExtractToFolder, Mount, Checksum, Shortcut,
     RunAdmin, Duplicates, CompareEditor, Terminal, ShowInExplorer, NativeMenu, Properties, Refresh, SelectAll, Invert,
     SelectPattern, DeselectPattern, Pin, ToDropBin, ComparePanes, Undo, ToggleHidden, GroupDates, SpaceScan, AddShelf, AddReel, Backup,
+    ArchiveLabs(&'static str), // its switch ("" opens), for the selection
     OpenOther, OpenLocation, MapDrive, DisconnectDrive, OpenBackup, NotepadPP, DupesWithOther, ShowArchive, SearchRegex, SearchContent, SearchSize, SearchDates,
 }
 
@@ -1069,9 +1070,11 @@ pub fn view_menu(ui: &mut Ui, side: usize, view: ViewMode, acts: &mut Vec<Act>) 
 pub struct MenuState { on_row: bool, count: usize, one: bool, dir: bool, archive: bool, image: bool, lnk: bool, exe: bool, writable: bool, in_search: bool, in_archive: bool,
     destinations: Vec<(String, String, String)>, view: ViewMode, sort: Sort, grouped: bool, missing_apps: bool, stem: String,
     drives: bool, network: bool, path: String, undo: Option<String>, hidden: bool,
-    any_file: bool, any_dir: bool, dirs: usize, shelf_ok: bool, reel_ok: bool, npp: bool, can_zip: bool, other_ok: bool, other_dupes: bool,
+    any_file: bool, any_dir: bool, dirs: usize, shelf_ok: bool, reel_ok: bool, npp: bool, can_zip: bool, other_ok: bool, other_dupes: bool, archives: bool,
     paths: Vec<std::path::PathBuf>, backup: Option<(&'static str, &'static str)> }
 const REEL_VIDEO: [&str; 11] = ["mkv", "mp4", "avi", "mov", "wmv", "m4v", "ts", "m2ts", "mpg", "mpeg", "webm"];
+// what Archive Labs opens (its installer registers the same)
+const ARCHIVE_LABS: [&str; 21] = ["7z", "zip", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2", "zst", "lz", "lzma", "cab", "iso", "wim", "arj", "z", "cpio", "rpm", "deb"];
 impl MenuState {
     fn of(ui: &Ui, p: &Pane, on_row: bool, s: &Settings, undo: Option<&str>, other_dir: &str) -> MenuState {
         let sel = p.selected();
@@ -1102,6 +1105,7 @@ impl MenuState {
             path, undo: undo.map(str::to_string), hidden: s.show_hidden,
             any_file: sel.iter().any(|&i| !p.entry(i).is_dir), any_dir: sel.iter().any(|&i| p.entry(i).is_dir), dirs: sel.iter().filter(|&&i| p.entry(i).is_dir).count(),
             shelf_ok: sel.iter().all(|&i| p.entry(i).is_dir || ext_of(i) == "exe"), reel_ok: sel.iter().all(|&i| p.entry(i).is_dir || REEL_VIDEO.contains(&ext_of(i).as_str())),
+            archives: !sel.is_empty() && sel.iter().all(|&i| !p.entry(i).is_dir && ARCHIVE_LABS.contains(&ext_of(i).as_str())),
             npp: crate::ops::notepad_pp().is_some(), can_zip: p.archive.as_ref().is_some_and(|(z, _)| z.to_lowercase().ends_with(".zip")),
             other_ok: !s.single_pane && !other_dir.is_empty() && !is_virtual(other_dir),
             other_dupes: !s.single_pane && !other_dir.is_empty() && other_dir != THIS_PC && !other_dir.eq_ignore_ascii_case(p.dir()),
@@ -1215,6 +1219,20 @@ fn menu(ui: &mut Ui, side: usize, m: &MenuState, ext: Option<&shell::Extensions>
         if m.image && m.one { mi(ui, acts, side, "Mount", "", Cmd::Mount, true); }
         ext_items(ui, ext, "7-zip", acts);
         ext_items(ui, ext, "winrar", acts);
+        // Archive Labs (sister app): its Explorer commands, only once it is on this PC (it has no page to send anyone to)
+        if !m.paths.is_empty() && crate::ops::sister_installed("archivelabs") {
+            ui.menu_button("Archive Labs", |ui| {
+                if m.archives {
+                    if m.one { mi(ui, acts, side, "Open with Archive Labs", "", Cmd::ArchiveLabs(""), true); }
+                    mi(ui, acts, side, "Extract here", "", Cmd::ArchiveLabs("--extract-here"), true);
+                    mi(ui, acts, side, "Extract to folder", "", Cmd::ArchiveLabs("--extract-folder"), true);
+                    ui.separator();
+                }
+                mi(ui, acts, side, "Add to archive…", "", Cmd::ArchiveLabs("--add"), true);
+                mi(ui, acts, side, "Compress to .7z…", "", Cmd::ArchiveLabs("--add-7z"), true);
+                mi(ui, acts, side, "Compress to .zip…", "", Cmd::ArchiveLabs("--add-zip"), true);
+            });
+        }
         if m.one && !m.dir { mi(ui, acts, side, "Checksum (SHA-256)", "", Cmd::Checksum, true); }
         mi(ui, acts, side, "Create shortcut", "", Cmd::Shortcut, m.writable);
         ui.separator();

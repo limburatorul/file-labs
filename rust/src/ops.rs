@@ -319,6 +319,7 @@ fn sister_exe_now(id: &str) -> Option<String> {
     let key = match id {
         "shelf" => "93869666-a03d-5775-ba3a-19dde48e73bc", "reel" => "95693626-e8c4-5132-9e4f-6f4a12169be6",
         "backuplabs" => "{3B9E6A12-8C4D-4F7B-A1E5-6D2F0B8C9E34}_is1", "spacescan" => "{5B7F3C21-9D4A-4E86-B0C7-2A9E6F1D8B53}_is1",
+        "archivelabs" => "{5C0E2D41-8B7A-4F63-9E1D-3A2B7C9F4E85}_is1",
         _ => return None,
     };
     let exists = |e: String| { let e = e.split(',').next().unwrap_or("").trim_matches('"').to_string(); (crate::reel::local(&e) && Path::new(&e).is_file()).then_some(e) };
@@ -561,6 +562,11 @@ impl App {
                     None => { shell::open(Path::new(&sister_page(id))); } // not on this PC: its page
                 }
             }
+            // Archive Labs takes the switch and every path on one command line, as from Explorer's menu
+            Cmd::ArchiveLabs(switch) => match sister_exe("archivelabs") {
+                Some(exe) => if let Err(e) = std::process::Command::new(exe).args((!switch.is_empty()).then_some(switch)).args(&paths).spawn() { self.say(format!("Can't start Archive Labs: {e}")); },
+                None => self.say("Archive Labs isn't on this PC any more".to_string()),
+            },
         }
         let _ = ctx;
     }

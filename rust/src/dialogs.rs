@@ -1251,6 +1251,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Add to Shelf", "Folders and games (.exe) into Shelf's library"),
         ("Add to Reel", "Folders and videos into Reel"),
         ("Back up with Backup Labs", "The selection, or the folder you are in"),
+        ("Archive Labs", "Open, extract and make 7z, ZIP, RAR and TAR archives. Shows once Archive Labs is installed"),
         ("Lume", "Your Quick access folders show up in Lume's search"),
         ("Not installed?", "Each of these opens the app's page instead. Settings → Works with lists them"),
     ]),
