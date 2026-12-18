@@ -727,7 +727,10 @@ impl App {
             let mut roots: std::collections::HashMap<String, bool> = Default::default();
             paths.iter().cloned().partition(|p| { let r = pane::drive_root(&p.to_string_lossy()).to_lowercase(); !*roots.entry(r.clone()).or_insert_with(|| shell::recycle_bin_enabled(Path::new(&r))) })
         };
-        if !on.is_empty() { self.recycle_undoably(on); }
+        if !on.is_empty() && self.s.confirm_recycle && off.is_empty() {
+            let what = if let [one] = &on[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", on.len()) };
+            self.d.confirm(format!("Send {what} to the Recycle Bin?\nCtrl+Z brings {} back.", if on.len() == 1 { "it" } else { "them" }), Confirmed::Recycle(on));
+        } else if !on.is_empty() { self.recycle_undoably(on); }
         if !off.is_empty() {
             let what = if let [one] = &off[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", off.len()) };
             let paths = off;

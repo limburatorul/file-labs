@@ -51,6 +51,7 @@ pub struct App {
     pub bin_rect: egui::Rect,
     pub started_shown: bool, // the first frame is drawn: a second pane there from the start doesn't fade in
     pub made_up: Vec<egui::Event>, // input the app gives itself next frame (the right click after a right-button rectangle)
+    tab_keys: Vec<egui::Modifiers>, // Tab pressed while the list had the keyboard, kept from egui (it would hand the focus to a button)
     pub quick_rows: Vec<egui::Rect>, // where each pin of Quick access is drawn: a drop goes between them
     pub quick_rect: egui::Rect, // Quick access's card: folders dropped there are pinned // the Drop bin, or its button: files dropped there go in
     pub tree: chrome::Tree,
@@ -189,7 +190,7 @@ impl App {
         let mut app = App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
-            cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
+            cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), tab_keys: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, update_asked: String::new(), tray_start, s,
         };
         // the first launch after an update: its release notes (a fresh install has none to show)
@@ -477,18 +478,20 @@ impl App {
         let typing = ctx.memory(|m| m.focused().is_some()) || self.d.modal();
         let side = self.active;
         let pasted = self.ctrl_v();
+        let tabs = std::mem::take(&mut self.tab_keys);
         // a menu is open: the keys are its own (Esc closes it, the list underneath stays still)
         if ctx.is_context_menu_open() || ctx.memory(|m| m.any_popup_open()) { return; }
         // the modifiers must be exactly these: Ctrl+T is not Ctrl+Shift+T
         let hit = |m: M, k: Key| ctx.input_mut(|i| i.modifiers.ctrl == m.ctrl && i.modifiers.shift == m.shift && i.modifiers.alt == m.alt && i.consume_key(m, k));
         let cs = M::CTRL | M::SHIFT;
+        let tab = |m: M| tabs.iter().any(|t| t.ctrl == m.ctrl && t.shift == m.shift && !t.alt) || hit(m, Key::Tab);
 
         // work everywhere, a text box included
         if hit(M::CTRL, Key::T) { let dir = self.panes[side].dir().to_string(); self.panes[side].new_tab(&dir, true, &mut self.s, &self.bg); }
         if hit(cs, Key::T) { if let Some(dir) = (!self.s.closed_tabs.is_empty()).then(|| self.s.closed_tabs.remove(0)) { self.panes[side].new_tab(&dir, true, &mut self.s, &self.bg); } }
         if hit(M::CTRL, Key::W) { let at = self.panes[side].tab; self.act(Act::CloseTab(side, at), ctx); }
-        if hit(cs, Key::Tab) { let p = &self.panes[side]; let to = (p.tab + p.tabs.len() - 1) % p.tabs.len(); self.panes[side].switch_tab(to, &mut self.s, &self.bg); }
-        if hit(M::CTRL, Key::Tab) { let p = &self.panes[side]; let to = (p.tab + 1) % p.tabs.len(); self.panes[side].switch_tab(to, &mut self.s, &self.bg); }
+        if tab(cs) { let p = &self.panes[side]; let to = (p.tab + p.tabs.len() - 1) % p.tabs.len(); self.panes[side].switch_tab(to, &mut self.s, &self.bg); }
+        if tab(M::CTRL) { let p = &self.panes[side]; let to = (p.tab + 1) % p.tabs.len(); self.panes[side].switch_tab(to, &mut self.s, &self.bg); }
         if hit(M::CTRL, Key::L) { let p = &mut self.panes[side]; p.edit_path = Some(if p.dir() == pane::THIS_PC { String::new() } else { p.dir().to_string() }); p.edit_focus = true; }
         if hit(M::CTRL, Key::F) { self.panes[side].filter_focus = true; }
         if hit(M::CTRL, Key::P) { self.s.single_pane = !self.s.single_pane; self.s.dirty = true; if self.s.single_pane { self.active = 0; } }
@@ -535,7 +538,7 @@ impl App {
         if typing { return; }
 
         // the list has the keyboard
-        if hit(M::NONE, Key::Tab) && !self.s.single_pane { self.active = 1 - side; return; }
+        if (tab(M::NONE) || tab(M::SHIFT)) && !self.s.single_pane { self.active = 1 - side; return; }
         let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
         let p = &mut self.panes[side];
         let page = p.page_lines.max(1) as isize;
@@ -654,7 +657,7 @@ impl eframe::App for App {
         if self.drives_at.elapsed().as_secs() >= 10 { self.drives_at = Instant::now(); let bg = self.bg.clone(); std::thread::spawn(move || bg.send(Msg::Drives(shell::drives()))); }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.made_up);
         // drops come from our own drop target (shell::take_drops), not winit's
         let mut d = self.drops.lock().unwrap();
@@ -666,6 +669,9 @@ impl eframe::App for App {
         }
         drop(d);
         if let Some(mut t) = self.test.take() { t.feed(self, raw); self.test = Some(t); }
+        if ctx.memory(|m| m.focused().is_none()) && !self.d.modal() {
+            raw.events.retain(|e| match e { egui::Event::Key { key: egui::Key::Tab, pressed, modifiers, .. } => { if *pressed { self.tab_keys.push(*modifiers); } false } _ => true });
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
