@@ -1957,6 +1957,8 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 let mut ms = s.tip_delay as f32;
                 if slider_row(ui, th, "Tooltip delay", 90.0, 12.0, &mut ms, (0.0, 3000.0, 100.0, 1500.0), &|v| format!("{:.1} s", v / 1000.0), true) { s.tip_delay = ms as u32; }
                 hint(ui, th, "How long the pointer rests on something before its tooltip shows, for every tooltip in File Labs, the next one too: running the pointer down a list no longer pops one on every row. 1.5 s unless you change it.");
+                switch(ui, th, &mut s.confirm_recycle, "Ask before deleting to the Recycle Bin", true, 0.0);
+                hint(ui, th, "Delete, F8 and Delete in the menu ask first, as Shift+Delete does. Off: they go to the Recycle Bin at once, and Ctrl+Z brings them back.");
                 switch(ui, th, &mut s.delete_sound, "Play a sound when deleting permanently", true, 0.0);
                 hint(ui, th, "Shift+Delete: the warning when it asks, and Windows' recycle sound when it deletes. Off: both are silent.");
                 label(ui, th, "Search in subfolders stops after");
