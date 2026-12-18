@@ -1,7 +1,7 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
-## 2.0.10 | 2026-12-17 | Archive Labs in the right-click menu
+## 2.0.10 | 2026-12-18 | Archive Labs in the right-click menu
 File Labs works with Archive Labs, the new archive app from Protagonist Labs.
 **New**
 - With Archive Labs installed, right-click files or folders → Archive Labs: Add to archive…, Compress to .7z…, Compress to .zip…, each asking where and how first. On archives (7z, ZIP, RAR, TAR, GZ, ISO and more) also Open with Archive Labs, Extract here and Extract to folder.
