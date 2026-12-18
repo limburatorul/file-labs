@@ -1,6 +1,13 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.11 | 2026-12-18 | Tab and the keyboard, back in the list
+Thanks to a user who wrote in with these.
+**New**
+- Settings → Files → Ask before deleting to the Recycle Bin: Delete, F8 and Delete in the menu ask first, as Shift+Delete does. Off unless you turn it on.
+**Fixed**
+- Tab switches between the panes both ways again, Shift+Tab too. Before, Tab could hand the keyboard to a button: the second Tab did nothing, the arrows and Delete stopped working until you clicked the list, and Enter pressed that button.
+
 ## 2.0.10 | 2026-12-18 | Archive Labs in the right-click menu
 File Labs works with Archive Labs, the new archive app from Protagonist Labs.
 **New**
