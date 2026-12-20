@@ -1,6 +1,14 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.12 | 2026-12-20 | Bigger pictures in the icon views
+Extra large icons showed a small preview in the middle of a big empty square. Now the picture fills it.
+**New**
+- Huge icons, a sixth view for photo and video folders: View menu or Ctrl+Shift+6.
+- Ctrl+mouse wheel now grows the icons up to 384 px; the view switches to the nearest size when you let go.
+**Improved**
+- In Large, Extra large and Huge icons, pictures and videos fill the width of their square, and File Labs fetches a sharper preview for big tiles instead of stretching a small one.
+
 ## 2.0.11 | 2026-12-18 | Tab and the keyboard, back in the list
 Thanks to a user who wrote in with these.
 **New**

@@ -1227,7 +1227,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Edit with Notepad++", "When Notepad++ is installed"),
     ]),
     ("View", &[
-        ("Ctrl+Shift+1…5", "Details, List, icons M, L, XL"),
+        ("Ctrl+Shift+1…6", "Details, List, icons M, L, XL, huge"),
         ("Ctrl+wheel", "Zoom through the views"),
         ("Right-click empty space → View", "The same five views, from the menu"),
         ("Click a column header", "Sort; the selected file stays in sight. Each folder remembers its own order"),

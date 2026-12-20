@@ -97,6 +97,10 @@ impl Script {
                         for k in 1..=8 { self.frames.push_back(Frame { events: vec![Event::PointerMoved(from + (to - from) * (k as f32 / 8.0))], mods: m }); }
                         self.frames.push_back(Frame { events: vec![Event::PointerButton { pos: to, button, pressed: false, modifiers: m }], mods: m });
                     }
+                    "zoom" => { // Ctrl+wheel over a pane: zoom <L|R> <factor>, above 1 bigger
+                        self.frames.push_back(Frame { events: vec![Event::PointerMoved(app.pane_rects[side(1)].center())], mods: Modifiers::NONE });
+                        self.frames.push_back(Frame { events: vec![Event::Zoom(num(2))], mods: Modifiers::NONE });
+                    }
                     "scroll" => {
                         let at = app.pane_rects[side(1)].center();
                         self.frames.push_back(Frame { events: vec![Event::PointerMoved(at)], mods: Modifiers::NONE });

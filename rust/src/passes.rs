@@ -129,10 +129,12 @@ impl Passes {
         });
     }
 
-    /// Thumbnails for the icon views: three workers (the shell's thumbnailer mostly waits on the disk), the first 3,000 rows.
+    /// Thumbnails for the icon views: three workers (the shell's thumbnailer mostly waits on the disk), the first 3,000 rows (1,000 at 512 px).
     pub fn thumbs(&self, p: &Pane, ctx: &egui::Context) {
-        let size = if p.tile() <= 96.0 { 128 } else { 256 };
-        let todo: Arc<Vec<u32>> = Arc::new(p.rows().iter().copied().take(3000).collect());
+        // pixels the tile needs, to the next of 128, 256, 512: big tiles get sharp pictures, small ones stay light
+        let size = ((p.tile() * ctx.pixels_per_point()).ceil() as u32).next_power_of_two().clamp(128, 512);
+        // ponytail: a row cap instead of loading only what is on screen; 1,000 at 512 px is about as much memory as 3,000 at 256
+        let todo: Arc<Vec<u32>> = Arc::new(p.rows().iter().copied().take(if size > 256 { 1000 } else { 3000 }).collect());
         let next = Arc::new(AtomicUsize::new(0));
         for _ in 0..3 {
             let (l, cancel, ctx, todo, next) = (p.listing.clone(), p.cancel.clone(), ctx.clone(), todo.clone(), next.clone());
@@ -142,10 +144,10 @@ impl Passes {
                     let k = next.fetch_add(1, Relaxed);
                     if k >= todo.len() || cancel.load(Relaxed) { return; }
                     let e = &l.entries[todo[k] as usize];
-                    if e.thumb.get().is_some() { continue; }
+                    if e.thumb.lock().unwrap().as_ref().is_some_and(|(asked, _)| *asked >= size) { continue; }
                     let path = path_of(&l.dir, e);
                     let cover = crate::reel::shelf_cover(&path, e.is_dir).and_then(|c| crate::reel::cover_image(&c, size));
-                    if let Some(img) = cover.or_else(|| shell::icon(Path::new(&path), size, false)) { let _ = e.thumb.set(texture(&ctx, &path, img)); ctx.request_repaint(); }
+                    if let Some(img) = cover.or_else(|| shell::icon(Path::new(&path), size, false)) { *e.thumb.lock().unwrap() = Some((size, texture(&ctx, &path, img))); ctx.request_repaint(); }
                 }
             });
         }

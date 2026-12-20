@@ -461,10 +461,9 @@ impl App {
 
     pub fn set_view(&mut self, side: usize, mode: settings::ViewMode, ctx: &egui::Context) {
         let p = &mut self.panes[side];
-        if p.view == mode { return; }
+        if p.view == mode { if mode.tile() > 0.0 { self.passes.thumbs(p, ctx); } return; } // the glide may have outgrown the thumbnails
         // a view picked anew takes its own icon size; one the Ctrl+wheel glide landed near keeps the size it glided to
-        let near = |px: f32| if px < 88.0 { settings::ViewMode::IconsM } else if px < 152.0 { settings::ViewMode::IconsL } else { settings::ViewMode::IconsXL };
-        if p.icon == 0.0 || mode.tile() == 0.0 || near(p.icon) != mode { p.icon = 0.0; p.icon_target = 0.0; }
+        if p.icon == 0.0 || mode.tile() == 0.0 || settings::ViewMode::near(p.icon) != mode { p.icon = 0.0; p.icon_target = 0.0; }
         p.view = mode;
         let dir = p.dir().to_lowercase();
         if mode == settings::ViewMode::Details { self.s.folder_views.remove(&dir); } else { self.s.folder_views.insert(dir, mode); }
@@ -520,7 +519,7 @@ impl App {
         if hit(M::ALT, Key::ArrowLeft) { self.panes[side].go_back(&mut self.s, &self.bg); }
         if hit(M::ALT, Key::ArrowRight) { self.panes[side].go_forward(&mut self.s, &self.bg); }
         if hit(M::ALT, Key::ArrowUp) { self.panes[side].up(&mut self.s, &self.bg); }
-        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].into_iter().enumerate() {
+        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].into_iter().enumerate() {
             if hit(cs, k) { self.set_view(side, settings::ViewMode::ALL[i], ctx); }
         }
         // the mouse's side buttons: the pane under the pointer

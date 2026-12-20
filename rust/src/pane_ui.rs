@@ -655,13 +655,13 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         let smooth = cx.s.smooth_scroll;
         let (d, zoom) = ui.input(|i| (if smooth { i.smooth_scroll_delta.y } else { i.raw_scroll_delta.y }, i.zoom_delta()));
         let icons = p.view.tile() > 0.0;
-        if zoom != 1.0 && icons && (zoom > 1.0 || p.tile() > 48.0) { // Ctrl+wheel in the icon views: 16 px a notch, 48 to 256, gliding
+        if zoom != 1.0 && icons && (zoom > 1.0 || p.tile() > 48.0) { // Ctrl+wheel in the icon views: 16 px a notch, 48 to 384, gliding
             let from = if p.icon_target > 0.0 { p.icon_target } else { p.tile() };
-            p.icon_target = (from + if zoom > 1.0 { 16.0 } else { -16.0 }).clamp(48.0, 256.0);
+            p.icon_target = (from + if zoom > 1.0 { 16.0 } else { -16.0 }).clamp(48.0, 384.0);
             if p.icon == 0.0 { p.icon = p.tile(); }
         } else if zoom != 1.0 && p.icon_target == 0.0 { // below the smallest icons: on through List and Details, a view a notch
             let at = ViewMode::ALL.iter().position(|m| *m == p.view).unwrap_or(0);
-            let to = if zoom > 1.0 { (at + 1).min(4) } else { at.saturating_sub(1) };
+            let to = if zoom > 1.0 { (at + 1).min(ViewMode::ALL.len() - 1) } else { at.saturating_sub(1) };
             if to != at { cx.acts.push(Act::View(p.side, ViewMode::ALL[to])); }
         } else if d != 0.0 { p.scroll_y -= d; }
     }
@@ -669,9 +669,8 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         let d = p.icon_target - p.icon;
         if d.abs() < 0.5 {
             p.icon = p.icon_target; p.icon_target = 0.0;
-            // the nearest of the three icon views, for the View button, the menus and the next visit
-            let near = if p.icon < 88.0 { ViewMode::IconsM } else if p.icon < 152.0 { ViewMode::IconsL } else { ViewMode::IconsXL };
-            if near != p.view { cx.acts.push(Act::View(p.side, near)); }
+            // the nearest icon view, for the View button, the menus and the next visit; the same view again fetches bigger thumbnails if the glide needs them
+            cx.acts.push(Act::View(p.side, ViewMode::near(p.icon)));
         } else { p.icon += d * 0.3; ui.ctx().request_repaint(); }
     }
     let o = pos2(rect.left(), rect.top() - p.scroll_y);
@@ -737,7 +736,8 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             _ => {
                 let t = p.tile();
                 if e.modified() != 0 { painter.rect_filled(Rect::from_center_size(pos2(cell.center().x, cell.top() + t + 8.0), vec2(t.min(48.0), 2.0)), CornerRadius::same(1), age_color(e.modified(), cx.now)); }
-                icon_at(ui, Rect::from_center_size(pos2(cell.center().x, cell.top() + 6.0 + t / 2.0), vec2(t, t)), e, cx, true);
+                // a picture takes the cell's whole width, not just the tile's square: landscape ones come out wider
+                icon_at(ui, Rect::from_center_size(pos2(cell.center().x, cell.top() + 6.0 + t / 2.0), vec2((cell.width() - 16.0).max(t), t)), e, cx, true);
                 badge_at(ui, Rect::from_center_size(pos2(cell.center().x, cell.top() + 6.0 + t / 2.0), vec2(t.min(64.0), t.min(64.0))), || p.path_at(idx), cx);
                 if !renaming { text_rows(ui, Rect::from_min_max(pos2(cell.left() + 6.0, cell.top() + t + 10.0), pos2(cell.right() - 6.0, cell.bottom() - 2.0)), Align2::CENTER_TOP, &e.name, theme::ui_font(12.0), th.fg, 2); }
             }
@@ -945,17 +945,18 @@ fn badge_at(ui: &Ui, r: Rect, path: impl FnOnce() -> String, cx: &Cx) {
 
 fn icon_at(ui: &Ui, r: Rect, e: &Entry, cx: &Cx, big: bool) {
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    if big { if let Some(t) = e.thumb.get() {
-        // a thumbnail keeps its shape inside the tile
+    if big { if let Some((asked, t)) = e.thumb.lock().unwrap().clone() {
+        // a thumbnail keeps its shape and fills the tile; one smaller than asked for is the picture's own size, not stretched past it
         let sz = t.size_vec2();
-        let k = (r.width() / sz.x).min(r.height() / sz.y).min(1.0);
+        let k = (r.width() / sz.x).min(r.height() / sz.y);
+        let k = if sz.x.max(sz.y) + 1.0 >= asked as f32 { k } else { k.min(1.0) };
         ui.painter().image(t.id(), Rect::from_center_size(r.center(), sz * k), uv, Color32::WHITE);
         return;
     } }
     let tex = e.icon.get().or_else(|| if e.is_dir { None } else { cx.icons.get(&e.ext()) });
     match tex {
-        Some(t) => { let side = r.width().min(if big { 64.0 } else { r.width() }); ui.painter().image(t.id(), Rect::from_center_size(r.center(), vec2(side, side)), uv, Color32::WHITE); }
-        None => { let (glyph, color, _) = kind(&e.name, e.is_dir); ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, theme::icons(if big { r.width() * 0.5 } else { 15.0 }), color); }
+        Some(t) => { let side = r.height().min(if big { 64.0 } else { r.width() }); ui.painter().image(t.id(), Rect::from_center_size(r.center(), vec2(side, side)), uv, Color32::WHITE); }
+        None => { let (glyph, color, _) = kind(&e.name, e.is_dir); ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, theme::icons(if big { r.height() * 0.5 } else { 15.0 }), color); }
     }
 }
 
@@ -1034,7 +1035,7 @@ fn footer(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let title = p.view.title();
     let view_w = 28.0 + ui.fonts(|f| f.layout_no_wrap(title.to_string(), theme::ui_font(11.5), th.fg).size().x);
     let vr = Rect::from_min_max(pos2(sr.left() - view_w - 8.0, sr.top()), pos2(sr.left() - 8.0, sr.bottom()));
-    let resp = ui.interact(vr, Id::new(("viewbtn", p.side)), Sense::click()).on_hover_text("View (Ctrl+Shift+1…5)");
+    let resp = ui.interact(vr, Id::new(("viewbtn", p.side)), Sense::click()).on_hover_text("View (Ctrl+Shift+1…6)");
     if resp.hovered() { ui.painter().rect_filled(vr, CornerRadius::same(4), th.veil(22)); }
     ui.painter().text(pos2(vr.left() + 11.0, vr.center().y), Align2::CENTER_CENTER, match p.view { ViewMode::Details => '\u{E8EF}', ViewMode::List => '\u{E8FD}', _ => '\u{E8B9}' }, theme::icons(11.0), th.fg);
     ui.painter().text(pos2(vr.left() + 22.0, vr.center().y), Align2::LEFT_CENTER, title, theme::ui_font(11.5), th.fg);
