@@ -20,7 +20,7 @@ pub struct Entry {
     pub modified: AtomicI64, // FILETIME: 100 ns since 1601, 0 = none
     pub version: OnceLock<Box<str>>,
     pub icon: OnceLock<TextureHandle>,
-    pub thumb: OnceLock<TextureHandle>,
+    pub thumb: std::sync::Mutex<Option<(u32, TextureHandle)>>, // the icon views' picture and the size it was asked at
     pub lnk_folder: OnceLock<Option<Box<str>>>, // a shortcut's target when it is a folder, read once
     pub location: Box<str>, // search results: the folder it was found in, relative to where the search started
     pub path: Option<Box<str>>, // only where it is not dir + name (drives, search results)
@@ -36,7 +36,7 @@ impl Entry {
             modified: AtomicI64::new(modified),
             version: OnceLock::new(),
             icon: OnceLock::new(),
-            thumb: OnceLock::new(),
+            thumb: Default::default(),
             lnk_folder: OnceLock::new(),
             location: "".into(),
             path: None,

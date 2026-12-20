@@ -6,17 +6,19 @@ use std::path::PathBuf;
 use crate::entry::SortKey;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ViewMode { Details, List, IconsM, IconsL, IconsXL }
+pub enum ViewMode { Details, List, IconsM, IconsL, IconsXL, IconsXXL }
 impl ViewMode {
-    pub const ALL: [ViewMode; 5] = [ViewMode::Details, ViewMode::List, ViewMode::IconsM, ViewMode::IconsL, ViewMode::IconsXL];
+    pub const ALL: [ViewMode; 6] = [ViewMode::Details, ViewMode::List, ViewMode::IconsM, ViewMode::IconsL, ViewMode::IconsXL, ViewMode::IconsXXL];
     pub fn label(self) -> &'static str {
-        match self { ViewMode::Details => "Details", ViewMode::List => "List", ViewMode::IconsM => "IconsM", ViewMode::IconsL => "IconsL", ViewMode::IconsXL => "IconsXL" }
+        match self { ViewMode::Details => "Details", ViewMode::List => "List", ViewMode::IconsM => "IconsM", ViewMode::IconsL => "IconsL", ViewMode::IconsXL => "IconsXL", ViewMode::IconsXXL => "IconsXXL" }
     }
     pub fn title(self) -> &'static str {
-        match self { ViewMode::Details => "Details", ViewMode::List => "List", ViewMode::IconsM => "Medium icons", ViewMode::IconsL => "Large icons", ViewMode::IconsXL => "Extra large icons" }
+        match self { ViewMode::Details => "Details", ViewMode::List => "List", ViewMode::IconsM => "Medium icons", ViewMode::IconsL => "Large icons", ViewMode::IconsXL => "Extra large icons", ViewMode::IconsXXL => "Huge icons" }
     }
+    /// The icon view nearest a size the Ctrl+wheel glide landed on
+    pub fn near(px: f32) -> ViewMode { if px < 88.0 { ViewMode::IconsM } else if px < 152.0 { ViewMode::IconsL } else if px < 240.0 { ViewMode::IconsXL } else { ViewMode::IconsXXL } }
     pub fn parse(s: &str) -> Option<ViewMode> { Self::ALL.into_iter().find(|m| m.label() == s) }
-    pub fn tile(self) -> f32 { match self { ViewMode::IconsM => 64.0, ViewMode::IconsL => 112.0, ViewMode::IconsXL => 192.0, _ => 0.0 } }
+    pub fn tile(self) -> f32 { match self { ViewMode::IconsM => 64.0, ViewMode::IconsL => 112.0, ViewMode::IconsXL => 192.0, ViewMode::IconsXXL => 288.0, _ => 0.0 } }
 }
 
 /// The sidebar's sections, in their first order.
