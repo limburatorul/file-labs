@@ -1174,7 +1174,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Ctrl+drag in the same folder", "Duplicate, as in Explorer: “name - Copy.ext”, then “name - Copy (2).ext”; folders too. Pasting copied files into their own folder does the same"),
         ("F7 / Ctrl+Shift+N", "New folder"),
         ("Ctrl+N", "New file: the types Explorer's New menu offers, plus text, Markdown, JSON, CSV, PowerShell and batch"),
-        ("F8 / Del", "Delete to the Recycle Bin; on a drive with its Recycle Bin turned off, it asks first, since that delete is for good"),
+        ("F8 / Del", "Delete to the Recycle Bin; on a drive with its Recycle Bin turned off, or on the network, it asks first, since that delete is for good"),
         ("Shift+Del, Enter", "Delete permanently; the next file is selected, to carry on from there"),
         ("Ctrl+Z", "Undo the last copy, move, rename, new file or folder, zip, extract or shortcut"),
         ("Ctrl+Shift+C", "Copy the selected paths as text; Copy name is in the right-click menu"),
@@ -2086,7 +2086,8 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
 pub fn settings_changed(app: &mut App, ctx: &egui::Context, look: bool, before: (bool, bool, bool, f32, u8)) {
     if look { app.apply_look(ctx); }
     if app.s.folder_sizes != before.4 { // the folders on screen, measured (or blanked) the new way
-        for p in app.panes.iter().filter(|p| !crate::pane::is_virtual(&p.listing.dir)) { // This PC, servers, archives: never measured
+        for p in app.panes.iter_mut().filter(|p| !crate::pane::is_virtual(&p.listing.dir)) { // This PC, servers, archives: never measured
+            p.stop_measuring();
             for e in p.listing.entries.iter().filter(|e| e.is_dir) { e.size.store(crate::entry::SIZE_PENDING, std::sync::atomic::Ordering::Relaxed); }
             app.passes.measure(p, ctx, app.s.folder_sizes);
         }

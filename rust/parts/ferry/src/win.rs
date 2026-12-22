@@ -45,9 +45,9 @@ unsafe extern "system" fn callback(
 
 const UNBUFFERED_FROM: u64 = 64 * 1024 * 1024; // big files bypass the cache instead of evicting everything else
 
-pub fn copy_file(src: &Path, dst: &Path, size: u64, overwrite: bool, report: &mut dyn FnMut(i64) -> bool) -> io::Result<()> {
+pub fn copy_file(src: &Path, dst: &Path, size: u64, report: &mut dyn FnMut(i64) -> bool) -> io::Result<()> {
     let mut p = Progress { report };
-    let mut flags = if overwrite { 0 } else { COPY_FILE_FAIL_IF_EXISTS.0 };
+    let mut flags = COPY_FILE_FAIL_IF_EXISTS.0;
     if size >= UNBUFFERED_FROM { flags |= COPY_FILE_NO_BUFFERING.0 }
     let (s, d) = (wide(src), wide(dst));
     unsafe {

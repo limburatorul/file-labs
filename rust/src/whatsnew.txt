@@ -1,6 +1,16 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.14 | 2026-12-22 | Undo, Delete and Cancel are safer with your files
+I went through File Labs' own code looking for trouble and found three ways it could lose a file. All three are fixed, so please update.
+**Fixed**
+- Undo after copying a folder, extracting an archive or making a new folder no longer takes away what you added or changed in it since. Such a folder now stays where it is, and the status line says so.
+- Delete on a network share or network drive asks first. Windows has no Recycle Bin there, so the files were deleted for good while File Labs said they had moved to the bin. Find duplicates asks too.
+- Cancel while replacing a file keeps the old one. The new file is now written beside it and takes its place only once it is complete, so for a moment both need room on the drive.
+- Settings → Files → Measure folder sizes: Off, and Local drives only on network folders, stop the measuring already under way instead of letting it finish. F5 no longer starts a second round on top of the first.
+**Good to know**
+- Folder copies made with 2.0.13 or earlier can't be undone after this update: File Labs can't tell whether you changed something in them, so it leaves them alone.
+
 ## 2.0.13 | 2026-12-22 | Folder sizes on network drives
 2.0 left the size of folders on network shares and network drives blank. They are measured again, and you can choose where.
 **New**
