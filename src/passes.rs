@@ -35,24 +35,25 @@ impl Passes {
     }
 
     /// Starts the passes over the folder a pane has just put on screen. They stop when the pane leaves it (`pane.cancel`).
-    pub fn start(&self, p: &Pane, ctx: &egui::Context) {
+    pub fn start(&self, p: &Pane, ctx: &egui::Context, sizes: u8) {
         if p.listing.entries.is_empty() { return; }
         let virtual_dir = crate::pane::is_virtual(&p.listing.dir) && !p.in_search();
         if !virtual_dir || p.listing.dir == crate::pane::THIS_PC {
             self.icons(p, ctx);
         }
         if virtual_dir { return; }
-        self.measure(p, ctx);
+        self.measure(p, ctx, sizes);
         self.versions(p, ctx);
         if !matches!(p.view, ViewMode::Details | ViewMode::List) { self.thumbs(p, ctx); }
     }
 
     /// Folder sizes: from the cache at once, otherwise walked, four folders at a time; each lands in its row as it finishes.
-    pub fn measure(&self, p: &Pane, ctx: &egui::Context) {
+    /// `mode` is Settings::folder_sizes: 0 everywhere, 1 local drives only, 2 never.
+    pub fn measure(&self, p: &Pane, ctx: &egui::Context, mode: u8) {
         let (l, cancel, sizes, ctx) = (p.listing.clone(), p.cancel.clone(), self.sizes.clone(), ctx.clone());
         if !l.entries.iter().any(|e| e.is_dir && e.size() == SIZE_PENDING) { return; }
         std::thread::spawn(move || {
-            if shell::is_remote(Path::new(&l.dir)) { // a walk over the network is a listing per folder: not measured
+            if mode >= 2 || (mode == 1 && shell::is_remote(Path::new(&l.dir))) {
                 for e in l.entries.iter().filter(|e| e.is_dir) { e.size.store(SIZE_NONE, Relaxed); }
                 return ctx.request_repaint();
             }

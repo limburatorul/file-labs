@@ -172,7 +172,7 @@ impl Script {
                     let _ = writeln!(self.log, "== {} | active {} | status: {} | undo {} | jobs {} | dropbin {} | windows: {}", w.get(1).unwrap_or(&""), app.active, app.status, app.undo.len(),
                         app.engine.jobs().iter().map(|j| format!("{:?}", j.snapshot().phase)).collect::<Vec<_>>().join(","), app.dropbin.len(), app.d.describe());
                     for p in &app.panes {
-                        let rows: Vec<String> = p.rows().iter().take(12).map(|&i| format!("{}{}", p.entry(i).name, if p.sel[i as usize] { "*" } else { "" })).collect();
+                        let rows: Vec<String> = p.rows().iter().take(12).map(|&i| { let e = p.entry(i); format!("{}{}{}", e.name, if e.is_dir { format!(" [{}]", e.size()) } else { String::new() }, if p.sel[i as usize] { "*" } else { "" }) }).collect();
                         let _ = writeln!(self.log, "   {} {} | tabs {} | rows {} of {} | sel {} | cursor {} | filter '{}' | {:?} {:?}{} | search {} | rename {} | {}", if p.side == 0 { "L" } else { "R" }, p.dir(), p.tabs.len(),
                             p.rows().len(), p.listing.entries.len(), p.sel_count, p.cursor, p.filter, p.view, p.sort.key, if p.sort.desc { " desc" } else { "" }, p.search.is_some(), p.rename.as_ref().map(|r| r.text.clone()).unwrap_or_default(), rows.join(", "));
                     }

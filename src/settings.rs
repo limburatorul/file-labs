@@ -52,6 +52,7 @@ pub struct Settings {
     pub quicklook: bool,      // Space asks QuickLook when it runs
     pub delete_sound: bool,
     pub confirm_recycle: bool, // Delete asks before the Recycle Bin too
+    pub folder_sizes: u8,     // folders measured: 0 everywhere, 1 local drives only, 2 never
     pub missing_apps: bool,   // right-click items for sister apps that aren't installed (they open the app's page)
     pub transfers: String,    // where copies show: "button", "window", "bottom"
     pub transfers_close: bool,
@@ -116,7 +117,7 @@ impl Settings {
         Settings {
             dir: data_dir(), theme: "default".into(), backdrop: 3, opacity: 70.0, bg_image: String::new(), bg_opacity: 40.0, bg_blur: 0.0, bg_bright: 0.0,
             accent: "#4C8DFF".into(), accent_strength: 1.0, row_pad: 3.0, text_scale: 1.0, animations: true, renderer: "opengl".into(),
-            smooth_scroll: false, autoscroll: false, autoscroll_x: true, scale: [1.0; 4], tip_delay: 1500, quicklook: false, delete_sound: true, confirm_recycle: false, missing_apps: true,
+            smooth_scroll: false, autoscroll: false, autoscroll_x: true, scale: [1.0; 4], tip_delay: 1500, quicklook: false, delete_sound: true, confirm_recycle: false, folder_sizes: 0, missing_apps: true,
             transfers: "button".into(), transfers_close: true, take_win_e: true, close_to_tray: false,
             single_pane: false, preview: false, preview_width: 380.0, stats: 2, item_tips: true, verify: false, parallel_copy: true,
             search_limit: 10_000, internal_editor: true, show_hidden: false, dots_hidden: false, shortcuts_with_folders: false,
@@ -156,6 +157,7 @@ impl Settings {
                 "quicklook" => s.quicklook = v == "1",
                 "deletesound" => s.delete_sound = v == "1",
                 "confirmrecycle" => s.confirm_recycle = v == "1",
+                "foldersizes" => s.folder_sizes = match v { "local" => 1, "off" => 2, _ => 0 },
                 "missingapps" => s.missing_apps = v != "0",
                 "transfers" if ["button", "window", "bottom"].contains(&v) => s.transfers = v.into(),
                 "transfersclose" => s.transfers_close = v != "0",
@@ -248,7 +250,7 @@ impl Settings {
             format!("accent={}", self.accent), format!("accentstrength={}", self.accent_strength), format!("rowpad={}", self.row_pad),
             format!("smoothscroll={}", b(self.smooth_scroll)), format!("autoscroll={}", b(self.autoscroll)), format!("autoscrollx={}", b(self.autoscroll_x)),
             format!("scale.sidebar={}", self.scale[0]), format!("scale.tabs={}", self.scale[1]), format!("scale.path={}", self.scale[2]), format!("scale.list={}", self.scale[3]),
-            format!("tipdelay={}", self.tip_delay), format!("quicklook={}", b(self.quicklook)), format!("deletesound={}", b(self.delete_sound)), format!("confirmrecycle={}", b(self.confirm_recycle)),
+            format!("tipdelay={}", self.tip_delay), format!("quicklook={}", b(self.quicklook)), format!("deletesound={}", b(self.delete_sound)), format!("confirmrecycle={}", b(self.confirm_recycle)), format!("foldersizes={}", ["all", "local", "off"][self.folder_sizes.min(2) as usize]),
             format!("missingapps={}", b(self.missing_apps)), format!("transfers={}", self.transfers), format!("transfersclose={}", b(self.transfers_close)),
             format!("wine={}", b(self.take_win_e)), format!("tray={}", b(self.close_to_tray)),
             format!("textscale={}", self.text_scale), format!("animations={}", b(self.animations)), format!("renderer={}", self.renderer), format!("singlepane={}", b(self.single_pane)),
@@ -294,7 +296,7 @@ impl Settings {
             }
             Group::Files => {
                 self.show_hidden = d.show_hidden; self.dots_hidden = d.dots_hidden; self.shortcuts_with_folders = d.shortcuts_with_folders; self.internal_editor = d.internal_editor;
-                self.quicklook = d.quicklook; self.item_tips = d.item_tips; self.tip_delay = d.tip_delay; self.delete_sound = d.delete_sound; self.confirm_recycle = d.confirm_recycle; self.native_menu = d.native_menu;
+                self.quicklook = d.quicklook; self.item_tips = d.item_tips; self.tip_delay = d.tip_delay; self.delete_sound = d.delete_sound; self.confirm_recycle = d.confirm_recycle; self.folder_sizes = d.folder_sizes; self.native_menu = d.native_menu;
                 self.search_limit = d.search_limit; self.missing_apps = d.missing_apps;
             }
             Group::Transfers => { self.verify = d.verify; self.parallel_copy = d.parallel_copy; self.f5_copies = d.f5_copies; self.transfers = d.transfers; self.transfers_close = d.transfers_close; }
