@@ -134,6 +134,7 @@ pub struct Pane {
     prefetch: Arc<AtomicBool>,
     tab_memory: HashMap<String, (Vec<String>, Option<String>, f32)>,
     pub watch: Option<crate::watch::Watcher>,
+    pub changed: bool, // the folder changed on disk: read again once nothing stands in the way (a read, a name being typed)
     pub d_cols: usize,   // tiles per line in the view on screen, for the arrow keys
     pub list_geo: (egui::Rect, f32),
     pub slow_click: Option<(usize, std::time::Instant)>,
@@ -185,7 +186,7 @@ impl Pane {
             sel_bytes: 0, cursor: 0, anchor: 0, version: 0, loading: false, listed: false, scroll_y: 0.0, scroll_to: None, edit_path: None,
             edit_focus: false, filter_focus: false, rename: None, search: None, archive: None, drive: DriveInfo::default(),
             pending_select: None, sorting: false, group_dates: false, cache: HashMap::new(), clock: 0,
-            cancel: Arc::new(AtomicBool::new(false)), measuring: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None,
+            cancel: Arc::new(AtomicBool::new(false)), measuring: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None, changed: false,
             d_cols: 1, list_geo: (egui::Rect::NOTHING, 0.0), slow_click: None, icon: 0.0, icon_target: 0.0, view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
         }
     }
@@ -248,6 +249,7 @@ impl Pane {
         self.version += 1;
         let version = self.version;
         self.loading = true;
+        self.changed = false; // what comes from here on may be too late for this read
 
         // the rows as we last saw them, immediately; the read below replaces or patches them
         let on_screen = same && self.listing.dir.eq_ignore_ascii_case(&dir) && self.listing.id != 0;
