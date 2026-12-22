@@ -1,6 +1,13 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.13 | 2026-12-22 | Folder sizes on network drives
+2.0 left the size of folders on network shares and network drives blank. They are measured again, and you can choose where.
+**New**
+- Settings → Files → Measure folder sizes: Everywhere, Local drives only or Off. Network folders are slower to measure, so Local drives only leaves them blank, and Off measures nothing. A change applies to the folders on screen at once.
+**Fixed**
+- Folders on network shares and network drives show their size again, as they did in File Labs 1.0.
+
 ## 2.0.12 | 2026-12-20 | Bigger pictures in the icon views
 Extra large icons showed a small preview in the middle of a big empty square. Now the picture fills it.
 **New**

@@ -1710,7 +1710,7 @@ fn settings(app: &mut App, d: &mut Dialogs, ctx: &egui::Context) {
     if std::env::var("FLR_NOACTIVATE").is_ok() { builder = builder.with_active(false); }
     let look = |s: &crate::settings::Settings| (s.theme.clone(), s.accent.clone(), s.accent_strength, s.backdrop, s.opacity, s.tip_delay, s.animations);
     let before = look(&app.s);
-    let before_files = (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders, app.s.text_scale);
+    let before_files = (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders, app.s.text_scale, app.s.folder_sizes);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("settings"), builder, |ctx, _| {
         if ctx.input(|i| i.viewport().close_requested()) { d.settings = false; }
         if d.settings_win.hwnd == 0 { d.settings_win.hwnd = crate::chrome::own_window(SETTINGS_TITLE, app.hwnd); }
@@ -1957,6 +1957,9 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 let mut ms = s.tip_delay as f32;
                 if slider_row(ui, th, "Tooltip delay", 90.0, 12.0, &mut ms, (0.0, 3000.0, 100.0, 1500.0), &|v| format!("{:.1} s", v / 1000.0), true) { s.tip_delay = ms as u32; }
                 hint(ui, th, "How long the pointer rests on something before its tooltip shows, for every tooltip in File Labs, the next one too: running the pointer down a list no longer pops one on every row. 1.5 s unless you change it.");
+                label(ui, th, "Measure folder sizes");
+                if let Some(i) = segs(ui, th, &["Everywhere", "Local drives only", "Off"], Some(s.folder_sizes as usize), &[]) { s.folder_sizes = i as u8; }
+                hint(ui, th, "Folders show their size, measured in the background and remembered. Network shares and network drives are slower to measure: Local drives only leaves them blank, and Off measures nothing.");
                 switch(ui, th, &mut s.confirm_recycle, "Ask before deleting to the Recycle Bin", true, 0.0);
                 hint(ui, th, "Delete, F8 and Delete in the menu ask first, as Shift+Delete does. Off: they go to the Recycle Bin at once, and Ctrl+Z brings them back.");
                 switch(ui, th, &mut s.delete_sound, "Play a sound when deleting permanently", true, 0.0);
@@ -2080,8 +2083,14 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
 }
 
 /// What a change in Settings asks of the rest: the look again, the zoom, the lists read again.
-pub fn settings_changed(app: &mut App, ctx: &egui::Context, look: bool, before: (bool, bool, bool, f32)) {
+pub fn settings_changed(app: &mut App, ctx: &egui::Context, look: bool, before: (bool, bool, bool, f32, u8)) {
     if look { app.apply_look(ctx); }
+    if app.s.folder_sizes != before.4 { // the folders on screen, measured (or blanked) the new way
+        for p in app.panes.iter().filter(|p| !crate::pane::is_virtual(&p.listing.dir)) { // This PC, servers, archives: never measured
+            for e in p.listing.entries.iter().filter(|e| e.is_dir) { e.size.store(crate::entry::SIZE_PENDING, std::sync::atomic::Ordering::Relaxed); }
+            app.passes.measure(p, ctx, app.s.folder_sizes);
+        }
+    }
     if app.s.text_scale != before.3 { ctx.set_zoom_factor(app.s.text_scale); }
     if (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders) != (before.0, before.1, before.2) { app.bg.send(Msg::RefreshAll); }
 }

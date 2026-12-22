@@ -345,7 +345,7 @@ impl App {
                     if version == p.version {
                         p.loading = false; p.listed = true; p.count_selection(); p.apply_pending();
                         // from the cache, the folder is new on screen: icons, sizes, versions and its watcher start now
-                        if cached { self.after_show(side, ctx); } else if remeasure { self.passes.measure(p, ctx); }
+                        if cached { self.after_show(side, ctx); } else if remeasure { self.passes.measure(p, ctx, self.s.folder_sizes); }
                     }
                 }
                 Msg::Sorted { side, listing, sort, order } => self.panes[side].sorted(listing, sort, order),
@@ -357,7 +357,7 @@ impl App {
                 Msg::Drive { side, version, info } => if self.panes[side].version == version { self.panes[side].drive = info; },
                 Msg::Found { side, version, batch, done, paused } => {
                     self.panes[side].found(version, batch, done, paused, &self.bg);
-                    if done || paused { self.passes.start(&self.panes[side], ctx); }
+                    if done || paused { self.passes.start(&self.panes[side], ctx, self.s.folder_sizes); }
                 }
                 Msg::Status(text) => self.status = text,
                 Msg::Error(title, text) => self.inform(title, text),
@@ -402,7 +402,7 @@ impl App {
     /// A new folder is on screen: its passes, its watcher, and the folders around it read ahead.
     fn after_show(&mut self, side: usize, ctx: &egui::Context) {
         let p = &mut self.panes[side];
-        self.passes.start(p, ctx);
+        self.passes.start(p, ctx, self.s.folder_sizes);
         let dir = p.dir().to_string();
         if p.can_write() { if p.watch.as_ref().map(|w| w.dir.as_str()) != Some(dir.as_str()) { p.watch = watch::Watcher::start(&dir, side, &self.bg); } } else { p.watch = None; }
         if self.bench.is_none() { p.start_prefetch(&[], &self.s, &self.bg); }

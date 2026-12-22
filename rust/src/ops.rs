@@ -499,7 +499,7 @@ impl App {
                 self.status.clear();
                 self.passes.sizes.clear();
                 for e in p.listing.entries.iter().filter(|e| e.is_dir && e.size() >= 0) { e.size.store(SIZE_PENDING, std::sync::atomic::Ordering::Relaxed); }
-                self.passes.measure(p, ctx);
+                self.passes.measure(p, ctx, self.s.folder_sizes);
                 p.refresh(&mut self.s, &self.bg);
             }
             Cmd::SelectAll => p.select_all(),
@@ -755,7 +755,7 @@ impl App {
             Confirmed::DeleteList(at) => if at < self.s.quick_lists.len() && self.s.quick_lists.len() > 1 { self.s.quick_lists.remove(at); self.s.quick_list = 0; self.s.dirty = true; },
             Confirmed::Recycle(paths) => self.recycle_undoably(paths), // Duplicates: Ctrl+Z in the main window brings them back
             Confirmed::Reset(groups) => {
-                let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale);
+                let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale, self.s.folder_sizes);
                 for g in groups { self.s.reset(g); }
                 crate::dialogs::settings_changed(self, &self.bg.ctx.clone(), true, before);
             }
