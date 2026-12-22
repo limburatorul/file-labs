@@ -348,3 +348,22 @@ fn waker_is_called_and_progress_samples_exist() {
     assert!(calls.load(std::sync::atomic::Ordering::Relaxed) >= 1);
     assert_eq!(j.snapshot().done_bytes, 40_000_000);
 }
+
+#[test]
+fn cancelled_replace_keeps_the_old_file() {
+    let r = Root::new("cancel_replace");
+    let (src, dst) = (r.dir("src"), r.dir("dst"));
+    fs::write(src.join("x.bin"), vec![7u8; 100 << 20]).unwrap();
+    fs::write(dst.join("x.bin"), "old").unwrap();
+    let e = Engine::new();
+    let j = e.submit(Kind::Copy, vec![src.join("x.bin")], dst.clone(), Options::default(), Some(Policy::Replace));
+    while j.snapshot().done_bytes == 0 { assert!(!j.finished()); std::thread::yield_now(); }
+    j.cancel();
+    finish(&j);
+    assert_eq!(j.snapshot().phase, Phase::Cancelled);
+    assert_eq!(read(dst.join("x.bin")), "old");
+    assert_eq!(fs::read_dir(&dst).unwrap().count(), 1, "nothing half-written left beside it");
+    run(&e, Kind::Copy, vec![src.join("x.bin")], &dst, Options::default(), Some(Policy::Replace));
+    assert_eq!(fs::metadata(dst.join("x.bin")).unwrap().len(), 100 << 20);
+    assert_eq!(fs::read_dir(&dst).unwrap().count(), 1);
+}

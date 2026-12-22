@@ -130,6 +130,7 @@ pub struct Pane {
     cache: HashMap<String, Cached>,
     clock: u64,
     pub cancel: Arc<AtomicBool>, // the passes over the folder on screen stop when it is left
+    pub measuring: Arc<AtomicBool>, // the same for its folder sizes, which F5 and the setting stop too
     prefetch: Arc<AtomicBool>,
     tab_memory: HashMap<String, (Vec<String>, Option<String>, f32)>,
     pub watch: Option<crate::watch::Watcher>,
@@ -184,10 +185,13 @@ impl Pane {
             sel_bytes: 0, cursor: 0, anchor: 0, version: 0, loading: false, listed: false, scroll_y: 0.0, scroll_to: None, edit_path: None,
             edit_focus: false, filter_focus: false, rename: None, search: None, archive: None, drive: DriveInfo::default(),
             pending_select: None, sorting: false, group_dates: false, cache: HashMap::new(), clock: 0,
-            cancel: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None,
+            cancel: Arc::new(AtomicBool::new(false)), measuring: Arc::new(AtomicBool::new(false)), prefetch: Arc::new(AtomicBool::new(false)), tab_memory: HashMap::new(), watch: None,
             d_cols: 1, list_geo: (egui::Rect::NOTHING, 0.0), slow_click: None, icon: 0.0, icon_target: 0.0, view_h: 0.0, page_lines: 20, restore: None, pending_rename: None, shown_at: std::time::Instant::now(), generation: 0,
         }
     }
+
+    /// Ends the folder sizes being measured; the next `Passes::measure` starts afresh.
+    pub fn stop_measuring(&mut self) { self.measuring.store(true, Relaxed); self.measuring = Arc::new(AtomicBool::new(false)); }
 
     pub fn dir(&self) -> &str { &self.tabs[self.tab] }
     pub fn rows(&self) -> &[u32] { self.shown.as_deref().unwrap_or(&self.order) }
@@ -405,6 +409,7 @@ impl Pane {
         let first_selected = self.rows().iter().position(|&i| self.sel[i as usize]);
         self.cancel.store(true, Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
+        self.stop_measuring();
         self.listing = item.listing;
         self.order = item.order;
         self.sort = item.sort;

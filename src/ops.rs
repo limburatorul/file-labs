@@ -31,8 +31,32 @@ pub struct UndoEntry { pub what: String, pub steps: Vec<Step>, pub job: Option<u
 const KINDS: [(StepKind, &str); 5] = [(StepKind::Recycle, "recycle"), (StepKind::Move, "move"), (StepKind::Rename, "rename"), (StepKind::Rmdir, "rmdir"), (StepKind::Restore, "restore")];
 
 /// Something an operation just made: to the Recycle Bin on Undo, while it still looks the same.
-pub fn made(path: &str) -> Step { Step { kind: StepKind::Recycle, path: path.to_string(), to: String::new(), stamp: ferry::stamp(Path::new(path)) } }
+pub fn made(path: &str) -> Step { Step { kind: StepKind::Recycle, path: path.to_string(), to: String::new(), stamp: made_stamp(Path::new(path)) } }
 fn step(kind: StepKind, path: &str, to: &str) -> Step { Step { kind, path: path.to_string(), to: to.to_string(), stamp: ferry::stamp(Path::new(path)) } }
+
+/// What is in a folder, to the last level; links are named, not entered.
+fn walk(dir: &Path, each: &mut dyn FnMut(&Path, &std::fs::Metadata)) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let (path, meta) = { let e = e?; (e.path(), e.metadata()?) };
+        each(&path, &meta);
+        if meta.is_dir() { walk(&path, each)?; }
+    }
+    Ok(())
+}
+
+/// How a made item looks: a folder by all that is in it, since Undo takes it away whole and a file added or edited in
+/// it later must stay. -1 when it can't be read.
+fn made_stamp(path: &Path) -> i64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if !path.is_dir() { return ferry::stamp(path); }
+    let mut sum = 1i64;
+    let r = walk(path, &mut |p, m| {
+        let mut h = DefaultHasher::new();
+        (p.strip_prefix(path).unwrap_or(p), m.is_dir(), if m.is_dir() { 0 } else { ferry::stamp_of(m) }).hash(&mut h);
+        sum = sum.wrapping_add(h.finish() as i64); // the order they are read in doesn't matter
+    });
+    if r.is_ok() { sum } else { -1 }
+}
 
 pub fn journal_dir(dir: &Path) -> PathBuf { dir.join("undo-journal") }
 
@@ -96,10 +120,20 @@ pub fn read_journal(file: &Path, suffix: &str) -> Option<UndoEntry> {
         }
         steps.extend(dirs.iter().map(|d| Step { kind: StepKind::Rmdir, path: d.clone(), to: String::new(), stamp: 0 }));
     } else {
-        // a folder the copy made holds only what it brought: it goes as one item
-        let top: Vec<&String> = dirs.iter().filter(|d| !dirs.iter().any(|o| under(d, o))).collect();
-        steps.extend(top.iter().map(|d| made(d)));
-        steps.extend(items.iter().filter(|(_, _, to, _)| !top.iter().any(|d| under(to, d))).map(|(_, _, to, stamp)| Step { kind: StepKind::Recycle, path: to.clone(), to: String::new(), stamp: *stamp }));
+        // a folder the copy made goes as one item, if it holds only what the copy brought (the journal may be read long
+        // after: File Labs was closed, or somebody worked in the folder meanwhile); else file by file, as they arrived
+        let brought: std::collections::HashMap<String, i64> = items.iter().map(|(_, _, to, stamp)| (to.to_lowercase(), *stamp)).collect();
+        let ours: std::collections::HashSet<String> = dirs.iter().map(|d| d.to_lowercase()).collect();
+        let whole: Vec<&String> = dirs.iter().filter(|d| !dirs.iter().any(|o| under(d, o))).filter(|d| {
+            let mut only = true;
+            walk(Path::new(d), &mut |p, m| {
+                let p = p.to_string_lossy().to_lowercase();
+                only &= if m.is_dir() { ours.contains(&p) } else { brought.get(&p) == Some(&ferry::stamp_of(m)) };
+            }).is_ok() && only
+        }).collect();
+        steps.extend(whole.iter().map(|d| made(d)));
+        steps.extend(items.iter().filter(|(_, _, to, _)| !whole.iter().any(|d| under(to, d))).map(|(_, _, to, stamp)| Step { kind: StepKind::Recycle, path: to.clone(), to: String::new(), stamp: *stamp }));
+        steps.extend(dirs.iter().filter(|d| !whole.iter().any(|w| w == d || under(d, w))).map(|d| Step { kind: StepKind::Rmdir, path: d.clone(), to: String::new(), stamp: 0 }));
     }
     let n = items.len().max(steps.iter().filter(|s| s.kind != StepKind::Rmdir).count());
     if n == 0 { return None; }
@@ -137,7 +171,8 @@ fn run_undo(steps: Vec<Step>) -> (Vec<Step>, usize, usize, Option<String>) {
     let (mut left, mut gone, mut changed, mut error) = (Vec::new(), 0, 0, None::<String>);
     let exists = |p: &str| Path::new(p).exists();
     let ready: Vec<Step> = steps.into_iter().filter(|s| {
-        let moved_on = matches!(s.kind, StepKind::Recycle | StepKind::Move | StepKind::Rename) && s.stamp != 0 && exists(&s.path) && ferry::stamp(Path::new(&s.path)) != s.stamp;
+        let now = |p: &Path| if s.kind == StepKind::Recycle { made_stamp(p) } else { ferry::stamp(p) };
+        let moved_on = matches!(s.kind, StepKind::Recycle | StepKind::Move | StepKind::Rename) && s.stamp != 0 && exists(&s.path) && (s.stamp == -1 || now(Path::new(&s.path)) != s.stamp);
         if moved_on { changed += 1; }
         !moved_on
     }).collect();
@@ -498,6 +533,7 @@ impl App {
                 // F5 reads again and measures the folders again: the saved sizes may be older than the disk
                 self.status.clear();
                 self.passes.sizes.clear();
+                p.stop_measuring();
                 for e in p.listing.entries.iter().filter(|e| e.is_dir && e.size() >= 0) { e.size.store(SIZE_PENDING, std::sync::atomic::Ordering::Relaxed); }
                 self.passes.measure(p, ctx, self.s.folder_sizes);
                 p.refresh(&mut self.s, &self.bg);
@@ -721,13 +757,19 @@ impl App {
             return;
         }
         if !p.can_write() && !p.in_search() { return; }
+        self.to_bin(paths, forever, false);
+    }
+
+    /// To the Recycle Bin where there is one; where there isn't, deleted for good once that was asked. `asked`: the
+    /// Recycle Bin question was answered already.
+    fn to_bin(&mut self, paths: Vec<PathBuf>, forever: bool, asked: bool) {
         let n_all = paths.len();
         // each drive asked on its own: where the Recycle Bin is off, those items are asked about; the rest go to the bin
         let (off, on): (Vec<PathBuf>, Vec<PathBuf>) = if forever { (paths.clone(), Vec::new()) } else {
             let mut roots: std::collections::HashMap<String, bool> = Default::default();
             paths.iter().cloned().partition(|p| { let r = pane::drive_root(&p.to_string_lossy()).to_lowercase(); !*roots.entry(r.clone()).or_insert_with(|| shell::recycle_bin_enabled(Path::new(&r))) })
         };
-        if !on.is_empty() && self.s.confirm_recycle && off.is_empty() {
+        if !on.is_empty() && self.s.confirm_recycle && off.is_empty() && !asked {
             let what = if let [one] = &on[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", on.len()) };
             self.d.confirm(format!("Send {what} to the Recycle Bin?\nCtrl+Z brings {} back.", if on.len() == 1 { "it" } else { "them" }), Confirmed::Recycle(on));
         } else if !on.is_empty() { self.recycle_undoably(on); }
@@ -735,7 +777,8 @@ impl App {
             let what = if let [one] = &off[..] { format!("“{}”", name_of(&one.to_string_lossy())) } else { format!("these {} items", off.len()) };
             let paths = off;
             let rest = if forever || paths.len() == n_all { String::new() } else { format!(" The other {} go to the Recycle Bin.", n_all - paths.len()) };
-            let detail = if forever { "They will not go to the Recycle Bin.".to_string() } else { format!("The Recycle Bin is turned off on this drive, so this can't be undone.{rest}") };
+            let net = paths.iter().all(|p| shell::is_remote(p));
+            let detail = if forever { "They will not go to the Recycle Bin.".to_string() } else { format!("{}, so this can't be undone.{rest}", if net { "Network folders have no Recycle Bin" } else { "The Recycle Bin is turned off on this drive" }) };
             // with the sound on, Windows' own question (Yes the default, as Explorer's); off, File Labs' silent one
             if self.s.delete_sound {
                 let (bg, owner, q) = (self.bg.clone(), self.hwnd, format!("Permanently delete {what}?\n\n{detail}"));
@@ -753,7 +796,7 @@ impl App {
             Confirmed::Gather(sources, dest) => { self.d.gather_ok = true; self.submit(ferry::Kind::Move, sources, dest); }
             Confirmed::FromArchive { zip, inner, names } => work_boxed(&self.bg, "Delete", move || find::archive::delete(Path::new(&zip), &names, &inner).map(|_| format!("{} deleted", plural(names.len(), "item"))).map_err(|e| format!("Can't delete from the archive: {e}"))),
             Confirmed::DeleteList(at) => if at < self.s.quick_lists.len() && self.s.quick_lists.len() > 1 { self.s.quick_lists.remove(at); self.s.quick_list = 0; self.s.dirty = true; },
-            Confirmed::Recycle(paths) => self.recycle_undoably(paths), // Duplicates: Ctrl+Z in the main window brings them back
+            Confirmed::Recycle(paths) => self.to_bin(paths, false, true), // Duplicates too: Ctrl+Z in the main window brings them back
             Confirmed::Reset(groups) => {
                 let before = (self.s.show_hidden, self.s.dots_hidden, self.s.shortcuts_with_folders, self.s.text_scale, self.s.folder_sizes);
                 for g in groups { self.s.reset(g); }
@@ -912,11 +955,11 @@ impl App {
     pub fn undone(&mut self, e: UndoEntry, left: Vec<Step>, gone: usize, changed: usize, error: Option<String>) {
         self.undoing = false;
         let partly = !left.is_empty();
-        let what = e.what.clone();
+        let (what, all) = (e.what.clone(), e.steps.len());
         if partly { self.undo.push(UndoEntry { steps: left, ..e }); }
         self.save_undo(None);
         let notes: Vec<String> = [(gone, "no longer in the Recycle Bin"), (changed, "changed since, left alone")].iter().filter(|(n, _)| *n > 0).map(|(n, t)| format!("{n} {t}")).collect();
-        self.say(format!("{}{}{}", if partly { format!("Partly undone: {what}. Ctrl+Z tries the rest") } else { format!("Undone: {what}") },
+        self.say(format!("{}{}{}", if changed == all { format!("Not undone: {what}") } else if partly { format!("Partly undone: {what}. Ctrl+Z tries the rest") } else { format!("Undone: {what}") },
             if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) }, match (&error, partly) { (Some(e), true) => format!(": {e}"), _ => String::new() }));
         self.bg.send(Msg::RefreshAll);
     }
@@ -1086,6 +1129,30 @@ mod tests {
         // something put in its place since is left alone
         let (left, _, changed, _) = run_undo(back.last().unwrap().steps.clone());
         assert!(left.is_empty() && changed == 1 && Path::new(&p("a.txt")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_of_a_copied_folder_keeps_later_work() {
+        let dir = std::env::temp_dir().join(format!("flr-undo-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        std::fs::create_dir_all(p("proj\\sub")).unwrap();
+        std::fs::write(p("proj\\one.txt"), "a").unwrap();
+        std::fs::write(p("proj\\sub\\two.txt"), "b").unwrap();
+        let line = |n: &str| format!("copied\tX:\\{n}\t{}\t{}\n", p(n), ferry::stamp(Path::new(&p(n))));
+        let journal = dir.join("j.txt");
+        std::fs::write(&journal, format!("copy\t{}\ndir\t{}\ndir\t{}\n{}{}", dir.display(), p("proj"), p("proj\\sub"), line("proj\\one.txt"), line("proj\\sub\\two.txt"))).unwrap();
+        // untouched, the folder goes as one item; a file added in it afterwards keeps it where it is
+        let e = read_journal(&journal, "").unwrap();
+        assert_eq!(e.steps.len(), 1);
+        std::fs::write(p("proj\\sub\\mine.txt"), "later").unwrap();
+        let (left, _, changed, _) = run_undo(e.steps);
+        assert!(left.is_empty() && changed == 1 && Path::new(&p("proj\\one.txt")).exists());
+        // the journal read only after that (File Labs was closed): the copies one by one, never the added file
+        let e = read_journal(&journal, "").unwrap();
+        assert_eq!(e.steps.iter().map(|s| s.kind).collect::<Vec<_>>(), [StepKind::Recycle, StepKind::Recycle, StepKind::Rmdir, StepKind::Rmdir]);
+        assert!(e.steps.iter().all(|s| !s.path.ends_with("mine.txt")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

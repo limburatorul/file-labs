@@ -637,7 +637,10 @@ fn transfer(j: &Inner, plan: &Plan, policy: Policy) -> Result<(), String> {
     Ok(())
 }
 
-/// Err(None): Cancel stopped it midway.
+const ERROR_REQUEST_ABORTED: i32 = 1235;
+
+/// Err(None): Cancel stopped it midway. A file that is replaced stays whole until the new one is complete beside it
+/// (so both need room for a moment): Cancel, a full disk or a lost network leave the old one as it was.
 fn copy_one(j: &Inner, src: &Path, dst: &Path, size: u64, overwrite: bool) -> Result<(), Option<String>> {
     let mut seen = 0i64;
     let mut report = |transferred: i64| {
@@ -646,11 +649,14 @@ fn copy_one(j: &Inner, src: &Path, dst: &Path, size: u64, overwrite: bool) -> Re
         while j.paused() && !j.cancelled() { std::thread::sleep(Duration::from_millis(60)) }
         j.cancelled()
     };
-    match win::copy_file(src, dst, size, overwrite, &mut report) {
-        Ok(()) => Ok(()),
-        Err(_) if j.cancelled() => { let _ = fs::remove_file(dst); Err(None) } // the partial file
-        Err(e) => Err(Some(e.to_string())),
-    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let side = overwrite.then(|| dst.with_file_name(format!("~ferry-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Relaxed))));
+    let r = win::copy_file(src, side.as_deref().unwrap_or(dst), size, &mut report)
+        .and_then(|_| side.as_ref().map_or(Ok(()), |t| win::move_file(t, dst, true)));
+    let Err(e) = r else { return Ok(()) };
+    if let Some(t) = &side { let _ = fs::remove_file(t); }
+    // Windows takes a cancelled copy's partial file away itself; any other error may be about a file that isn't ours
+    if e.raw_os_error() == Some(ERROR_REQUEST_ABORTED) { Err(None) } else { Err(Some(e.to_string())) }
 }
 
 /// Reads both copies back and compares xxHash3 digests. Returns the (normalised) sources that don't match.
@@ -702,13 +708,14 @@ fn remove_empty_tree(root: &Path) {
 
 // ---------------------------------------------------------------- undo
 
-/// What an item looks like now, to tell later whether something else was put in its place: a file by its time and
-/// size, a folder by when it was made. 0 when it isn't there.
 /// Puts a moved item back where it was (another drive included, for a file).
 pub fn move_back(from: &Path, to: &Path) -> std::io::Result<()> { win::move_file(from, to, false) }
 
-pub fn stamp(path: &Path) -> i64 {
-    let Ok(m) = fs::metadata(path) else { return 0 };
+/// What an item looks like now, to tell later whether something else was put in its place: a file by its time and
+/// size, a folder by when it was made. 0 when it isn't there.
+pub fn stamp(path: &Path) -> i64 { fs::metadata(path).map_or(0, |m| stamp_of(&m)) }
+
+pub fn stamp_of(m: &fs::Metadata) -> i64 {
     let ticks = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_nanos() / 100) as i64).unwrap_or(0);
     if m.is_dir() { ticks(m.created()) } else { ticks(m.modified()).wrapping_mul(1_000_003).wrapping_add(m.len() as i64) }
 }

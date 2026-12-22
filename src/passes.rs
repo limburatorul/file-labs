@@ -50,7 +50,7 @@ impl Passes {
     /// Folder sizes: from the cache at once, otherwise walked, four folders at a time; each lands in its row as it finishes.
     /// `mode` is Settings::folder_sizes: 0 everywhere, 1 local drives only, 2 never.
     pub fn measure(&self, p: &Pane, ctx: &egui::Context, mode: u8) {
-        let (l, cancel, sizes, ctx) = (p.listing.clone(), p.cancel.clone(), self.sizes.clone(), ctx.clone());
+        let (l, cancel, sizes, ctx) = (p.listing.clone(), p.measuring.clone(), self.sizes.clone(), ctx.clone());
         if !l.entries.iter().any(|e| e.is_dir && e.size() == SIZE_PENDING) { return; }
         std::thread::spawn(move || {
             if mode >= 2 || (mode == 1 && shell::is_remote(Path::new(&l.dir))) {
@@ -70,7 +70,7 @@ impl Passes {
                         let k = next.fetch_add(1, Relaxed);
                         if k >= todo.len() || cancel.load(Relaxed) { break; }
                         let e = &l.entries[todo[k]];
-                        if let Some(b) = sizes.measure(Path::new(&path_of(&l.dir, e)), &cancel) { e.size.store(b as i64, Relaxed); ctx.request_repaint(); }
+                        if let Some(b) = sizes.measure(Path::new(&path_of(&l.dir, e)), &cancel) { if !cancel.load(Relaxed) { e.size.store(b as i64, Relaxed); ctx.request_repaint(); } }
                     });
                 }
             });

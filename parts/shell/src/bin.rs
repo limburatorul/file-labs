@@ -75,9 +75,10 @@ pub fn delete_forever(paths: &[PathBuf]) -> Result<(), String> {
     error.map_or(Ok(()), Err)
 }
 
-/// False when the drive's Recycle Bin is switched off in Windows (a delete there is for good). Only
-/// what is known: a network drive has no such setting and counts as on.
+/// False when a delete there is for good: the drive's Recycle Bin is switched off in Windows, or it is on the
+/// network, which has none.
 pub fn recycle_bin_enabled(drive_root_path: &Path) -> bool {
+    if crate::is_remote(drive_root_path) { return false; }
     let Some(root) = drive_root(drive_root_path) else { return true };
     let r = wide(&root);
     let mut name = [0u16; 64];

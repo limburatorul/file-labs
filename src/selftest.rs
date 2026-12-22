@@ -168,6 +168,12 @@ impl Script {
                     Some(c) if !BARRED.contains(c) => { let side = app.active; app.cmd(side, *c, ctx); }
                     _ => { let _ = writeln!(self.log, "FAIL cmd {} is unknown or not allowed in a test", w[1]); }
                 },
+                "sizes" => { // Settings → Measure folder sizes: sizes <0 everywhere|1 local|2 off>
+                    let b = (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders, app.s.text_scale, app.s.folder_sizes);
+                    app.s.folder_sizes = w[1].parse().unwrap_or(0);
+                    crate::dialogs::settings_changed(app, ctx, false, b);
+                }
+                "sized" => { let _ = writeln!(self.log, "sized {}", app.panes[0].listing.entries.iter().filter(|e| e.is_dir && e.size() >= 0).count()); }
                 "state" => {
                     let _ = writeln!(self.log, "== {} | active {} | status: {} | undo {} | jobs {} | dropbin {} | windows: {}", w.get(1).unwrap_or(&""), app.active, app.status, app.undo.len(),
                         app.engine.jobs().iter().map(|j| format!("{:?}", j.snapshot().phase)).collect::<Vec<_>>().join(","), app.dropbin.len(), app.d.describe());
