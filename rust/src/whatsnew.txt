@@ -1,6 +1,9 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.16 | 2026-12-23 | Digitally signed
+- File Labs is digitally signed now. Windows names its publisher, Bogdan Tucu, instead of "Unknown publisher". Windows can still show "Windows protected your PC" for a while, until the new certificate has earned its trust: choose More info, then Run anyway.
+
 ## 2.0.15 | 2026-12-23 | Network folders that catch up, and ZIPs that really move
 Four more problems I found by reading File Labs' own code. No files were lost to these, but the list could show you old news.
 **Fixed**
