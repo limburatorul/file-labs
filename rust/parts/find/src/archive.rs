@@ -259,20 +259,59 @@ pub fn compress(paths: &[PathBuf], zip_path: &Path, progress: &dyn Fn(u64, u64))
 /// Adds files and folders (with what is in them) to a ZIP at `inner`; a name already in it is left as it was.
 /// Returns the files added and those left out because the archive already had them.
 pub fn add(zip: &Path, files: &[PathBuf], inner: &str) -> io::Result<(u64, u64)> {
+    put(zip, files, inner).map(|p| (p.files.len() as u64, p.skipped))
+}
+
+/// As `add`, then takes the originals away: each file only once it was read back whole from the archive and is still
+/// as it was when it went in, each folder only once it is empty. Also returns the files that were added but stayed.
+pub fn move_in(zip: &Path, files: &[PathBuf], inner: &str) -> io::Result<(u64, u64, u64)> {
+    let put = put(zip, files, inner)?;
+    // what is behind a link belongs to another place
+    let links: Vec<&PathBuf> = files.iter().filter(|f| fs::symlink_metadata(f).map_or(true, |m| m.is_symlink() || is_reparse(&m))).collect();
+    let ours = |p: &Path| !links.iter().any(|l| p.starts_with(l));
+    let mut z = zip::ZipArchive::new(BufReader::new(File::open(zip)?))?;
+    let mut whole = Vec::new(); // all are read back before the first is deleted
+    for (path, name, was) in &put.files {
+        let len = io::copy(&mut z.by_name(name)?, &mut io::sink())?; // a wrong checksum is an error
+        if len == was.0 { whole.push((path, was)); }
+    }
+    let mut gone = 0;
+    for (path, was) in whole {
+        if ours(path) && look(path).is_ok_and(|now| now == *was) && fs::remove_file(path).is_ok() { gone += 1; }
+    }
+    for dir in put.dirs.iter().rev().filter(|d| ours(d)) { let _ = fs::remove_dir(dir); } // the inner ones come later: they go first
+    Ok((put.files.len() as u64, put.skipped, put.files.len() as u64 - gone))
+}
+
+type Look = (u64, Option<SystemTime>);
+fn look(path: &Path) -> io::Result<Look> { fs::metadata(path).map(|m| (m.len(), m.modified().ok())) }
+
+/// What went into an archive: the files with their names in it and how they looked before, and the folders.
+struct Put { files: Vec<(PathBuf, String, Look)>, dirs: Vec<PathBuf>, skipped: u64 }
+
+fn put(zip: &Path, files: &[PathBuf], inner: &str) -> io::Result<Put> {
     let prefix = prefix_of(inner);
     let (jobs, total) = collect(files)?;
     let file = OpenOptions::new().read(true).write(true).open(zip)?;
     let mut have: HashSet<String> = zip::ZipArchive::new(BufReader::new(&file))?
         .file_names().map(|n| clean(&n.replace('\\', "/")).to_lowercase()).collect();
     let mut w = zip::ZipWriter::new_append(file)?;
-    let (mut done, mut added, mut skipped) = (0, 0u64, 0u64);
-    for j in jobs.iter().filter(|j| !j.is_dir) {
+    let (mut done, mut out) = (0, Put { files: Vec::new(), dirs: Vec::new(), skipped: 0 });
+    for j in jobs {
         let name = format!("{prefix}{}", j.name);
-        if have.insert(name.to_lowercase()) { write_file(&mut w, &j.path, &name, &mut done, total, &|_, _| {})?; added += 1; } else { skipped += 1; }
+        let new = have.insert(clean(&name).to_lowercase());
+        if j.is_dir {
+            if new { w.add_directory(name.as_str(), SimpleFileOptions::default())?; } // keeps empty folders
+            out.dirs.push(j.path);
+        } else if new {
+            let was = look(&j.path)?;
+            write_file(&mut w, &j.path, &name, &mut done, total, &|_, _| {})?;
+            out.files.push((j.path, name, was));
+        } else { out.skipped += 1; }
     }
     w.finish()?;
     forget(zip);
-    Ok((added, skipped))
+    Ok(out)
 }
 
 /// Takes `names` (files or folders in `inner`) out of a ZIP: the rest is copied as it is, compressed, into a
@@ -477,6 +516,35 @@ mod tests {
         assert!(!t.join("s.zip.tmp").exists());
         extract(&z, &s(&["docs"]), "", &t.join("rest")).unwrap();
         assert_eq!(fs::read_to_string(t.join("rest/docs/new/n.txt")).unwrap(), "N");
+    }
+
+    #[test]
+    fn move_in_takes_the_originals_away() {
+        let t = Tmp::new("movein");
+        let z = t.join("s.zip");
+        sample(&z);
+        fs::create_dir_all(t.join("new/sub/hollow")).unwrap();
+        fs::create_dir_all(t.join("other")).unwrap();
+        fs::write(t.join("new/sub/m.txt"), "M").unwrap();
+        fs::write(t.join("a.txt"), "other a").unwrap();
+        fs::write(t.join("other/x.txt"), "X").unwrap();
+        // a.txt is in the archive already: it stays, the folder goes with all that was in it
+        assert_eq!(move_in(&z, &[t.join("new"), t.join("a.txt")], "").unwrap(), (1, 1, 0));
+        assert!(!t.join("new").exists());
+        assert_eq!(fs::read_to_string(t.join("a.txt")).unwrap(), "other a");
+        extract(&z, &s(&["new"]), "", &t.join("out")).unwrap();
+        assert_eq!(fs::read_to_string(t.join("out/new/sub/m.txt")).unwrap(), "M");
+        assert!(t.join("out/new/sub/hollow").is_dir());
+        // a file held open by another program can't be deleted: said, not lost
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = OpenOptions::new().read(true).share_mode(1).open(t.join("other/x.txt")).unwrap();
+        assert_eq!(move_in(&z, &[t.join("other")], "docs").unwrap(), (1, 0, 1));
+        drop(held);
+        assert!(t.join("other/x.txt").exists());
+        // not a ZIP: nothing is deleted
+        fs::write(t.join("bad.zip"), "not a zip").unwrap();
+        assert!(move_in(&t.join("bad.zip"), &[t.join("other")], "").is_err());
+        assert!(t.join("other/x.txt").exists());
     }
 
     trait TapSort { fn tap_sort(self) -> Self; }

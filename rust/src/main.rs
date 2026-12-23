@@ -345,14 +345,17 @@ impl App {
                     if version == p.version {
                         p.loading = false; p.listed = true; p.count_selection(); p.apply_pending();
                         // from the cache, the folder is new on screen: icons, sizes, versions and its watcher start now
-                        if cached { self.after_show(side, ctx); } else if remeasure { self.passes.measure(p, ctx, self.s.folder_sizes); }
+                        if cached { self.after_show(side, ctx); } else {
+                            if remeasure { self.passes.measure(p, ctx, self.s.folder_sizes); }
+                            self.watch(side); // the panes were swapped: neither is watched yet
+                        }
                     }
                 }
                 Msg::Sorted { side, listing, sort, order } => self.panes[side].sorted(listing, sort, order),
                 Msg::Prefetched { side, item } => self.panes[side].prefetched(item),
                 Msg::Changed { side, dir } => {
                     let p = &mut self.panes[side];
-                    if p.dir().eq_ignore_ascii_case(&dir) && !p.loading && p.search.is_none() && p.rename.is_none() { p.refresh(&mut self.s, &self.bg); }
+                    if p.dir().eq_ignore_ascii_case(&dir) { p.changed = true; }
                 }
                 Msg::Drive { side, version, info } => if self.panes[side].version == version { self.panes[side].drive = info; },
                 Msg::Found { side, version, batch, done, paused } => {
@@ -397,15 +400,23 @@ impl App {
                 Msg::Undone(e, left, gone, changed, error) => self.undone(e, left, gone, changed, error),
             }
         }
+        for p in &mut self.panes {
+            if p.changed && !p.loading && p.search.is_none() && p.rename.is_none() { p.changed = false; p.refresh(&mut self.s, &self.bg); }
+        }
     }
 
     /// A new folder is on screen: its passes, its watcher, and the folders around it read ahead.
     fn after_show(&mut self, side: usize, ctx: &egui::Context) {
         let p = &mut self.panes[side];
         self.passes.start(p, ctx, self.s.folder_sizes);
-        let dir = p.dir().to_string();
-        if p.can_write() { if p.watch.as_ref().map(|w| w.dir.as_str()) != Some(dir.as_str()) { p.watch = watch::Watcher::start(&dir, side, &self.bg); } } else { p.watch = None; }
         if self.bench.is_none() { p.start_prefetch(&[], &self.s, &self.bg); }
+        self.watch(side);
+    }
+
+    fn watch(&mut self, side: usize) {
+        let p = &mut self.panes[side];
+        if !p.can_write() { p.watch = None; return; }
+        if p.watch.as_ref().map(|w| w.dir.as_str()) != Some(p.dir()) { p.watch = Some(watch::Watcher::start(p.dir(), p.listing.stamp, side, &self.bg)); }
     }
 
     fn act(&mut self, a: Act, ctx: &egui::Context) {

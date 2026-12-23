@@ -1,6 +1,17 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.15 | 2026-12-23 | Network folders that catch up, and ZIPs that really move
+Four more problems I found by reading File Labs' own code. No files were lost to these, but the list could show you old news.
+**Fixed**
+- A folder on a network share or drive is watched again after the connection drops. File Labs tries again every five seconds and reads the folder anew when it is back. Before, new files stayed hidden until you pressed F5.
+- Files that appear, change or go away while a folder is still loading, during a search or while you rename something now show up right after. Folders are also still watched after you swap the panes.
+- Moving files into a ZIP now really moves them. Before, the originals stayed where they were. An original is deleted only after File Labs has read its copy back from the archive; anything already in the ZIP, or that can't be deleted, stays, and the status line says so.
+- Copying out of an archive left temporary copies on your drive. Those older than an hour are now removed the next time you copy or drag something out of an archive.
+**Good to know**
+- Dragging files into a ZIP copies them; hold Shift to move. A move into a ZIP can't be undone with Ctrl+Z.
+- Empty folders are now kept when you add them to a ZIP.
+
 ## 2.0.14 | 2026-12-22 | Undo, Delete and Cancel are safer with your files
 I went through File Labs' own code looking for trouble and found three ways it could lose a file. All three are fixed, so please update.
 **Fixed**

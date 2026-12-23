@@ -287,6 +287,20 @@ fn work(bg: &Bg, job: impl FnOnce() -> Result<String, String> + Send + 'static) 
     });
 }
 
+/// `path` is `of` itself or something in it.
+fn within(path: &str, of: &str) -> bool {
+    let (p, of) = (path.to_lowercase(), of.trim_end_matches('\\').to_lowercase());
+    p.strip_prefix(&of).is_some_and(|r| r.is_empty() || r.starts_with('\\'))
+}
+
+/// What was taken out of archives into `dir` for earlier drags and copies (names starting with `prefix`), once it is an
+/// hour old: whatever still copied from it is long done.
+fn clear_old(dir: &Path, prefix: &str) {
+    for old in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(prefix)) {
+        if old.metadata().and_then(|m| m.created()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 3600)) { let _ = std::fs::remove_dir_all(old.path()); }
+    }
+}
+
 fn plural(n: usize, what: &str) -> String { if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") } }
 
 /// The "exe" of a sister app's card (%APPDATA%\ProtagonistLabs\apps\<id>.json), when that exe is on disk.
@@ -407,6 +421,7 @@ impl App {
                 let tmp = std::env::temp_dir().join("FileLabs").join(format!("copy-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
                 self.say("Extracting…");
                 work(&self.bg, move || {
+                    clear_old(tmp.parent().unwrap(), "copy-"); // this copy takes the clipboard over from them
                     find::archive::extract(Path::new(&zip), &names, &inner, &tmp).map_err(|e| format!("Can't extract: {e}"))?;
                     let out: Vec<PathBuf> = names.iter().map(|n| tmp.join(n)).filter(|p| p.exists()).collect();
                     if shell::clipboard_set_files(&out, false) { Ok(format!("{} copied", plural(out.len(), "item"))) } else { Err("Can't reach the clipboard".into()) }
@@ -652,30 +667,33 @@ impl App {
         self.submit(kind, sources, dest);
     }
 
+    /// A move out of search results gathers files from many folders into one: asked first. True when it asked.
+    fn ask_gather(&mut self, kind: ferry::Kind, sources: &[PathBuf], dest: &str) -> bool {
+        if std::mem::take(&mut self.d.gather_ok) || kind != ferry::Kind::Move { return false; }
+        let folders: std::collections::HashSet<String> = sources.iter().filter_map(|s| s.parent().map(|p| p.to_string_lossy().to_lowercase())).collect();
+        if folders.len() > 1 { self.d.confirm(format!("Move {} items from {} folders into one folder?\n{dest}", sources.len(), folders.len()), Confirmed::Gather(sources.to_vec(), dest.to_string())); }
+        folders.len() > 1
+    }
+
     pub fn submit(&mut self, kind: ferry::Kind, sources: Vec<PathBuf>, dest: String) {
         if sources.is_empty() { return; }
         if let Some((zip, inner)) = pane::archive_of(&dest) {
-            self.say(format!("Adding to {}…", name_of(&zip)));
-            let n = sources.len();
-            let _ = n;
-            work(&self.bg, move || find::archive::add(Path::new(&zip), &sources, &inner)
-                .map(|(a, s)| format!("Added {} to {}{}", plural(a as usize, "file"), name_of(&zip), if s > 0 { format!("  ·  {s} already in it, left as they were") } else { String::new() }))
-                .map_err(|e| format!("Can't add to the archive: {e}")));
+            if sources.iter().any(|s| within(&zip, &s.to_string_lossy())) { self.say("An archive can't be put into itself"); return; }
+            if self.ask_gather(kind, &sources, &dest) { return; }
+            let mv = kind == ferry::Kind::Move;
+            self.say(format!("{} {}…", if mv { "Moving to" } else { "Adding to" }, name_of(&zip)));
+            work(&self.bg, move || {
+                let r = if mv { find::archive::move_in(Path::new(&zip), &sources, &inner) } else { find::archive::add(Path::new(&zip), &sources, &inner).map(|(a, s)| (a, s, 0)) };
+                r.map(|(a, s, stayed)| format!("{} {} to {}{}{}", if mv { "Moved" } else { "Added" }, plural((a - stayed) as usize, "file"), name_of(&zip),
+                    if s > 0 { format!("  ·  {s} already in it, left as they were") } else { String::new() },
+                    if stayed > 0 { format!("  ·  {stayed} added, but the original couldn't be deleted") } else { String::new() }))
+                    .map_err(|e| format!("Can't add to the archive: {e}"))
+            });
             return;
         }
         if pane::is_virtual(&dest) || !Path::new(&dest).is_dir() { self.say(format!("{dest} is not a folder")); return; }
-        // a move out of search results gathers files from many folders into one: asked first
-        if kind == ferry::Kind::Move && !self.d.gather_ok {
-            let folders: std::collections::HashSet<String> = sources.iter().filter_map(|s| s.parent().map(|p| p.to_string_lossy().to_lowercase())).collect();
-            if folders.len() > 1 {
-                self.d.confirm(format!("Move {} items from {} folders into one folder?\n{dest}", sources.len(), folders.len()), Confirmed::Gather(sources, dest));
-                return;
-            }
-        }
-        self.d.gather_ok = false;
-        // a folder can't be copied into itself
-        let d = dest.to_lowercase();
-        if sources.iter().any(|s| { let s = s.to_string_lossy().to_lowercase(); s == d || d.starts_with(&format!("{}\\", s.trim_end_matches('\\'))) }) { self.say("A folder can't be copied into itself"); return; }
+        if self.ask_gather(kind, &sources, &dest) { return; }
+        if sources.iter().any(|s| within(&dest, &s.to_string_lossy())) { self.say("A folder can't be copied into itself"); return; }
         self.engine.submit(kind, sources, PathBuf::from(&dest), ferry::Options { verify: self.s.verify, parallel_small: self.s.parallel_copy }, None);
         if self.s.transfers == "window" { self.d.transfers = true; } // Settings → Transfers: their own window opens with each one
         bump(&mut self.s.destinations, &dest, DEST_MAX);
@@ -990,10 +1008,7 @@ impl App {
                 let names = p.selected_names();
                 if names.is_empty() { return; }
                 let drags = drag_dir();
-                // the copies of earlier drags, once they're an hour old (a drop still copying from one is long done)
-                for old in std::fs::read_dir(&drags).into_iter().flatten().flatten() {
-                    if old.metadata().and_then(|m| m.created()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 3600)) { let _ = std::fs::remove_dir_all(old.path()); }
-                }
+                clear_old(&drags, "");
                 let temp = drags.join(format!("{:08x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(0)));
                 if let Err(e) = find::archive::extract(Path::new(&zip), &names, &inner, &temp) { self.say(format!("Can't extract: {e}")); return; }
                 names.iter().map(|n| temp.join(n)).filter(|p| p.exists()).collect()
@@ -1070,7 +1085,7 @@ impl App {
         let at = self.client_cursor(ctx);
         let dest = if self.bin_rect.contains(at) || self.quick_rect.contains(at) { None } else { self.drop_dest(&d.hovered, at) };
         d.can_move = dest.is_some() && !first.starts_with(drag_dir());
-        d.default_move = dest.is_some_and(|(_, dest)| pane::drive_root(&first.to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest)));
+        d.default_move = dest.is_some_and(|(_, dest)| pane::archive_of(&dest).is_none() && pane::drive_root(&first.to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest)));
     }
 
     pub fn dropped(&mut self, ctx: &egui::Context) {
@@ -1088,7 +1103,8 @@ impl App {
         let (ctrl, shift) = match self.drop_keys.take() { Some((c, s, at)) if at.elapsed().as_secs() < 2 => (c, s), _ => (key_down(0x11), key_down(0x10)) };
         // dropped back where they are: nothing, unless Ctrl asks for a copy beside them ("name - Copy")
         if !ctrl && files.iter().all(|f| f.parent().is_some_and(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(dest.trim_end_matches('\\')))) { return; }
-        let same_drive = pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
+        // into an archive it is a copy unless Shift asks for a move, as in Explorer
+        let same_drive = pane::archive_of(&dest).is_none() && pane::drive_root(&files[0].to_string_lossy()).eq_ignore_ascii_case(&pane::drive_root(&dest));
         // out of an archive it is a copy, whatever the drive: the card says Copied, and the archive keeps its files
         let from_archive = files[0].starts_with(drag_dir());
         let kind = if ctrl || from_archive { ferry::Kind::Copy } else if shift || same_drive { ferry::Kind::Move } else { ferry::Kind::Copy };
@@ -1100,6 +1116,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_copies_out_of_archives_go_and_new_ones_stay() {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let dir = std::env::temp_dir().join(format!("flr-old-{}", std::process::id()));
+        for d in ["copy-1", "copy-2", "drag"] { std::fs::create_dir_all(dir.join(d)).unwrap(); }
+        std::fs::write(dir.join("copy-1").join("a.txt"), "a").unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for d in ["copy-1", "drag"] { // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS: how a folder's times are set
+            let f = std::fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(dir.join(d)).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_created(two_hours_ago)).unwrap();
+        }
+        clear_old(&dir, "copy-");
+        assert!(!dir.join("copy-1").exists() && dir.join("copy-2").exists() && dir.join("drag").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(within(r"C:\A\b.zip", r"c:\a\") && within(r"C:\a", r"C:\a") && !within(r"C:\ab", r"C:\a"));
+    }
 
     #[test]
     fn undo_survives_a_restart_and_puts_names_back() {
