@@ -90,6 +90,8 @@ Type: filesandordirs; Name: "{app}\zh-Hant"
 Source: "..\target\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
+; what a silent install starts when the app sat in the notification area: explorer.exe passes no arguments, a shortcut does
+Name: "{app}\{#AppName} tray"; Filename: "{app}\{#AppExe}"; Parameters: "--tray"
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
@@ -102,7 +104,8 @@ Filename: "{app}\{#AppExe}"; Parameters: "--installed"; Flags: runhidden waitunt
 Filename: "{app}\{#AppExe}"; Parameters: "--set-default"; StatusMsg: "Setting File Labs as the default file manager..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: defaultfm; Check: not WizardSilent
 ; A silent install is File Labs updating itself or Launchpad: start it again, as the user, through explorer.exe
 ; (runasoriginaluser alone only works when Setup asked for UAC itself, and Launchpad's elevated copy doesn't).
-Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait runasoriginaluser; Check: WizardSilent
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait runasoriginaluser; Check: ComesBackOpen
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppName} tray.lnk"""; Flags: nowait runasoriginaluser; Check: ComesBackInTray
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Registry]
@@ -118,6 +121,59 @@ Type: filesandordirs; Name: "{userappdata}\ProtagonistLabs\{#AppName}"
 Type: filesandordirs; Name: "{userappdata}\FileLabs"
 
 [Code]
+{ How the app was before Setup closed it, so that a silent install (the app's own update, or Launchpad's) leaves it the same
+  way: a window comes back as a window, an app that sat in the notification area goes back there, a closed one stays closed. }
+function FindWindowExW(Parent, After: HWND; ClassName, Title: Cardinal): HWND; external 'FindWindowExW@user32.dll stdcall';
+function IsWindowVisible(Wnd: HWND): BOOL; external 'IsWindowVisible@user32.dll stdcall';
+function GetWindowTextLengthW(Wnd: HWND): Integer; external 'GetWindowTextLengthW@user32.dll stdcall';
+function GetWindowLongW(Wnd: HWND; Index: Integer): Longint; external 'GetWindowLongW@user32.dll stdcall';
+function GetWindowThreadProcessId(Wnd: HWND; var ProcessId: Cardinal): Cardinal; external 'GetWindowThreadProcessId@user32.dll stdcall';
+function OpenProcess(Access: Cardinal; Inherit: BOOL; ProcessId: Cardinal): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageNameW(Process: THandle; Flags: Cardinal; Name: String; var Size: Cardinal): BOOL; external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  WasRunning, WasOpen: Boolean;
+
+procedure NoteWindows(Exe: String);
+var
+  Wnd: HWND;
+  ProcessId, Size: Cardinal;
+  Process: THandle;
+  Name: String;
+begin
+  Wnd := FindWindowExW(0, 0, 0, 0);
+  while Wnd <> 0 do
+  begin
+    ProcessId := 0;
+    GetWindowThreadProcessId(Wnd, ProcessId);
+    Process := OpenProcess($1000, False, ProcessId);  { PROCESS_QUERY_LIMITED_INFORMATION }
+    if Process <> 0 then
+    begin
+      Size := 1024;
+      Name := StringOfChar(' ', Size);
+      if QueryFullProcessImageNameW(Process, 0, Name, Size) then if CompareText(ExtractFileName(Copy(Name, 1, Size)), Exe) = 0 then
+      begin
+        WasRunning := True;
+        { on the screen or minimized, with a title, and not a tool window (a flyout, a tooltip, a desktop widget) }
+        if IsWindowVisible(Wnd) then if (GetWindowTextLengthW(Wnd) > 0) and ((GetWindowLongW(Wnd, -20) and $80) = 0) then WasOpen := True;
+      end;
+      CloseHandle(Process);
+    end;
+    Wnd := FindWindowExW(0, Wnd, 0, 0);
+  end;
+end;
+
+function ComesBackOpen(): Boolean;
+begin
+  Result := WizardSilent and WasOpen;
+end;
+
+function ComesBackInTray(): Boolean;
+begin
+  Result := WizardSilent and WasRunning and not WasOpen;
+end;
+
 { Setup cannot replace files the running app holds open, so stop it first. }
 procedure StopFileLabs();
 var
@@ -131,6 +187,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I: Integer;
 begin
+  NoteWindows('{#AppExe}');
   { an update started from File Labs (always silent): give its window time to save and close before it is stopped }
   if WizardSilent then
   begin
@@ -169,10 +226,13 @@ end;
 <event('DeinitializeSetup')>
 procedure StartAgain();
 var
+  Again: String;
   ResultCode: Integer;
 begin
-  if UpdateBegun and not UpdateIsIn and FileExists(ExpandConstant('{app}\{#AppExe}')) then
+  if UpdateBegun and WasRunning and not UpdateIsIn and FileExists(ExpandConstant('{app}\{#AppExe}')) then
   begin
-    ExecAsOriginalUser(ExpandConstant('{win}\explorer.exe'), '"' + ExpandConstant('{app}\{#AppExe}') + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+    Again := ExpandConstant('{app}\{#AppName} tray.lnk');
+    if WasOpen or not FileExists(Again) then Again := ExpandConstant('{app}\{#AppExe}');
+    ExecAsOriginalUser(ExpandConstant('{win}\explorer.exe'), '"' + Again + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
   end;
 end;

@@ -1,6 +1,10 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.18 | 2026-12-26 | An update leaves File Labs as it was
+- After an update, File Labs comes back the way it was: with its window if it was open, only next to the clock if it sat there, and not at all if it was closed.
+- What's new waits until you open the window.
+
 ## 2.0.17 | 2026-12-26 | Updates arrive ready to install
 A new version now downloads by itself, quietly, and waits for you in the sidebar.
 **Updates**

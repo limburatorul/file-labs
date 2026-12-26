@@ -102,6 +102,16 @@ pub fn exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().int
 pub fn test_copy() -> bool { std::env::var("FLR_PROFILE").is_ok_and(|p| !p.is_empty()) }
 
 /// Closing hides it by the clock instead of quitting: asked for, or Win+E is File Labs' (only a running copy catches it).
+/// Whether What's new opens now: the first time the window is on screen after an update (a fresh install has none to
+/// show). Hidden in the notification area it waits, since it is a window of its own.
+fn news_due(s: &mut Settings, hidden: bool) -> bool {
+    if hidden || s.last_seen == VERSION { return false; }
+    let updated = !s.last_seen.is_empty();
+    s.last_seen = VERSION.into();
+    s.dirty = true;
+    updated
+}
+
 pub fn stays(s: &Settings) -> bool { s.close_to_tray || (s.take_win_e && !test_copy() && shell::is_default_file_manager()) }
 
 fn main() -> eframe::Result {
@@ -195,12 +205,7 @@ impl App {
             cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), tab_keys: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, updates: Default::default(), installing: false, install_wanted: false, tray_start, s,
         };
-        // the first launch after an update: its release notes (a fresh install has none to show)
-        if app.s.last_seen != VERSION {
-            app.d.whats_new = !app.s.last_seen.is_empty();
-            app.s.last_seen = VERSION.into();
-            app.s.dirty = true;
-        }
+        app.d.whats_new = news_due(&mut app.s, tray_start);
         // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
         if !path.is_empty() { app.open_path(0, &path); }
         app
@@ -278,6 +283,7 @@ impl App {
         match e {
             shell::HostEvent::Show => {
                 if std::mem::take(&mut self.tray_start) && self.s.maximized { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
+                self.d.whats_new |= news_due(&mut self.s, false);
                 ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) }); // the keyboard to the list
                 ctx.request_repaint();
             }
@@ -830,4 +836,20 @@ pub fn icon() -> std::sync::Arc<egui::IconData> {
         let icon = image::load_from_memory(include_bytes!("../assets/app.ico")).map(|i| i.to_rgba8()).unwrap_or_default();
         std::sync::Arc::new(egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() })
     }).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whats_new_waits_for_the_window() {
+        let mut s = Settings::defaults();
+        s.last_seen = "2.0.0".into();
+        assert!(!news_due(&mut s, true)); // --tray: nothing opens, and it stays due
+        assert!(news_due(&mut s, false) && s.last_seen == VERSION);
+        assert!(!news_due(&mut s, false));
+        s.last_seen.clear(); // a fresh install
+        assert!(!news_due(&mut s, false) && s.last_seen == VERSION);
+    }
 }
