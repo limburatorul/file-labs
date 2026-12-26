@@ -149,7 +149,7 @@ pub fn quicklook(message: &str, path: &std::path::Path) -> bool {
 // ---- the host: a hidden window that owns the icon by the clock, takes the paths later copies hand over, and
 // ---- catches Win+E. One per profile: the first copy to make it is the one that runs.
 
-pub enum HostEvent { Show, Open(String), Quit }
+pub enum HostEvent { Show, Open(String), Quit, Install }
 
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static HOST: AtomicIsize = AtomicIsize::new(0);
@@ -162,6 +162,9 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SET: u32 = WM_APP + 2; // wparam: 1 the icon, 2 the hook; lparam: on
 const OPEN: usize = 1;
 const QUIT: usize = 2;
+const INSTALL: usize = 3;
+/// The version of a downloaded update, offered in the icon's menu until it is installed.
+static WAITING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub struct Host;
 
@@ -205,6 +208,7 @@ impl Host {
     /// The app's own window: shown and brought forward when the icon is clicked, Win+E is pressed or a copy hands over.
     pub fn set_window(&self, hwnd: isize) { MAIN.store(hwnd, Ordering::Relaxed); }
     pub fn tray(&self, on: bool) { post(WM_SET, 1, on as isize); }
+    pub fn tray_install(&self, version: Option<&str>) { *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = version.map(str::to_string); }
     /// Win+E caught while this copy runs (it is the default file manager and keeps Win+E).
     pub fn hook_win_e(&self, on: bool) { post(WM_SET, 2, on as isize); }
 }
@@ -231,6 +235,8 @@ pub fn show_window(hwnd: isize) {
 }
 
 pub fn is_window_visible(hwnd: isize) -> bool { hwnd != 0 && unsafe { IsWindowVisible(HWND(hwnd as _)) }.as_bool() }
+
+pub fn is_minimized(hwnd: isize) -> bool { hwnd != 0 && unsafe { IsIconic(HWND(hwnd as _)) }.as_bool() }
 
 pub fn hide_window(hwnd: isize) { if hwnd != 0 { unsafe { let _ = ShowWindow(HWND(hwnd as _), SW_HIDE); } } }
 
@@ -269,13 +275,21 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
                     let _ = AppendMenuW(menu, MF_STRING, OPEN, windows::core::w!("Open File Labs"));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    if let Some(v) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                        let text = wide(&format!("Install version {v}"));
+                        let _ = AppendMenuW(menu, MF_STRING, INSTALL, PCWSTR(text.as_ptr()));
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
                     let _ = AppendMenuW(menu, MF_STRING, QUIT, windows::core::w!("Quit"));
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     let _ = SetForegroundWindow(h); // without it the menu stays open after a click elsewhere
+                    // dark or light with the taskbar it opens from, for this menu only
+                    crate::menu_mode(Some(taskbar_light()));
                     let pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, None, h, None).0 as usize;
+                    crate::menu_mode(None);
                     let _ = DestroyMenu(menu);
-                    match pick { OPEN => forward(), QUIT => emit(HostEvent::Quit), _ => {} }
+                    match pick { OPEN => forward(), INSTALL => { forward(); emit(HostEvent::Install) } QUIT => emit(HostEvent::Quit), _ => {} }
                 }
                 _ => {}
             }
@@ -342,8 +356,6 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 mod tests {
     use super::*;
 
-    /// The default file manager switched on and off under a test key, never the real Classes: Explorer's verb and
-    /// another app's Win+E come back exactly as they were, and nothing of ours is left behind.
     #[test]
     fn default_file_manager_round_trip() {
         let root = "Software\\ProtagonistLabs-RsTest\\";
@@ -406,7 +418,7 @@ pub fn keep_without_system_menu(h: isize) {
                 let s = &mut *(lp.0 as *mut STYLESTRUCT);
                 s.styleNew &= !WS_SYSMENU.0;
             }
-            WM_NCHITTEST => {
+            WM_NCHITTEST if h.0 as isize == MAIN.load(Ordering::Relaxed) => { // the app's other windows have their own buttons
                 let r: Vec<i32> = MAX_BUTTON.iter().map(|a| a.load(Ordering::Relaxed)).collect();
                 if r[2] > r[0] {
                     let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
@@ -424,7 +436,7 @@ pub fn keep_without_system_menu(h: isize) {
             WM_NCMOUSELEAVE | WM_MOUSEMOVE => if MAX_HOT.swap(false, Ordering::Relaxed) { let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false); },
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp.0 == HTMAXBUTTON => return LRESULT(0),
             // signing out: a close of our own goes in the queue now, ahead of the end, so settings and tabs are saved
-            WM_QUERYENDSESSION => if !ENDING.swap(true, Ordering::Relaxed) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); },
+            WM_QUERYENDSESSION => if h.0 as isize == MAIN.load(Ordering::Relaxed) && !ENDING.swap(true, Ordering::Relaxed) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); },
             WM_NCLBUTTONUP if wp.0 == HTMAXBUTTON => {
                 let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
                 return LRESULT(0);
@@ -438,4 +450,19 @@ pub fn keep_without_system_menu(h: isize) {
         let style = GetWindowLongPtrW(crate::hwnd(h), GWL_STYLE);
         SetWindowLongPtrW(crate::hwnd(h), GWL_STYLE, style & !(WS_SYSMENU.0 as isize));
     }
+}
+
+// ---- File Labs' own windows: who they belong to ----
+
+/// The taskbar's light or dark (Windows mode, not the apps').
+fn taskbar_light() -> bool {
+    let (k, n) = (wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), wide("SystemUsesLightTheme"));
+    let (mut v, mut size) = (0u32, 4u32);
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut size)) };
+    r == ERROR_SUCCESS && v != 0
+}
+
+/// A question stays over the window that asked it.
+pub fn set_owner(h: isize, owner: isize) {
+    if h != 0 && owner != 0 { unsafe { SetWindowLongPtrW(crate::hwnd(h), GWLP_HWNDPARENT, owner); } }
 }

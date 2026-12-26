@@ -348,33 +348,34 @@ pub fn pick_picture(owner: isize, title: &str) -> Option<PathBuf> {
     }
 }
 
-/// Windows' own folder picker, owned by `owner`; None when cancelled. As pick_picture: on a thread of its own.
-/// Windows' own question with its warning sign and sound, over `owner`: true for Yes. Yes or No is the default.
-pub fn ask_warning(owner: isize, text: &str, title: &str, yes_default: bool) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    let (t, c) = (wide(text), wide(title));
-    let style = MB_YESNO | MB_ICONWARNING | if yes_default { MB_DEFBUTTON1 } else { MB_DEFBUTTON2 };
-    unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), style) == IDYES }
-}
-
-/// Windows' own message with OK, over `owner`: an error File Labs shows in a box. Off the UI thread, as ask_warning.
-pub fn inform(owner: isize, text: &str, title: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    let (t, c) = (wide(text), wide(title));
-    unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONWARNING); }
-}
-
-/// A Yes / No question in Windows' own box; true on Yes.
-pub fn ask(owner: isize, text: &str, title: &str) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    let (t, c) = (wide(text), wide(title));
-    unsafe { MessageBoxW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES }
-}
-
 /// Starts a program with arguments through the shell, so one that needs administrator rights asks for them.
 pub fn start(path: &Path, args: &str) -> bool {
     let (p, a) = (wide(path), wide(Path::new(args)));
     launched(unsafe { ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR(a.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL) })
+}
+
+/// Runs an update's installer and waits for it. Without "runas": Setup asks for elevation itself, so it has the user's
+/// own rights to start File Labs again with, and a "No" there just ends it. `installing` is called once, when the
+/// elevated part has begun (it makes the mutex `mark`): the time to close. False when it couldn't be started.
+pub fn run_setup(path: &Path, args: &str, mark: &str, installing: impl FnOnce()) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{OpenMutexW, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let (p, a, m) = (wide(path), wide(Path::new(args)), wide(Path::new(mark)));
+    let mut run = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpFile: PCWSTR(p.as_ptr()), lpParameters: PCWSTR(a.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
+    if unsafe { ShellExecuteExW(&mut run) }.is_err() || run.hProcess.is_invalid() { return false; }
+    let mut installing = Some(installing);
+    while unsafe { WaitForSingleObject(run.hProcess, 200) } == WAIT_TIMEOUT {
+        // the elevated Setup's mutex may refuse to be opened from here: that too says it is there
+        let there = match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(m.as_ptr())) } {
+            Ok(h) => { let _ = unsafe { CloseHandle(h) }; true }
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        };
+        if there { if let Some(f) = installing.take() { f(); } }
+    }
+    let _ = unsafe { CloseHandle(run.hProcess) };
+    true
 }
 
 /// A named mutex held until the process ends (File Labs 1.0's name: its installer waits while it is held).
@@ -383,6 +384,7 @@ pub fn hold_mutex(name: &str) {
     let _ = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, PCWSTR(n.as_ptr())) }; // HANDLE has no Drop: it stays open
 }
 
+/// Windows' own folder picker, owned by `owner`; None when cancelled. As pick_picture: on a thread of its own.
 pub fn pick_folder(owner: isize, title: &str) -> Option<PathBuf> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -444,4 +446,24 @@ pub fn refresh_interval(hwnd: isize) -> std::time::Duration {
             && EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 0 }
     };
     std::time::Duration::from_secs_f64(1.0 / if hz > 1 { hz } else { 60 } as f64)
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn a_setup_is_waited_for_and_says_when_to_close() {
+        let cmd = Path::new("C:\\Windows\\System32\\cmd.exe");
+        let mark = format!("FileLabsTest-{}", std::process::id());
+        let (args, started) = ("/c ping -n 2 127.0.0.1 >nul", std::time::Instant::now());
+        // ends without its mark (a No at the UAC question): waited for, and nothing says close
+        assert!(run_setup(cmd, args, &mark, || panic!("close")) && started.elapsed().as_millis() > 500);
+        // past the question: told once
+        hold_mutex(&mark);
+        let mut told = 0;
+        assert!(run_setup(cmd, args, &mark, || told += 1));
+        assert_eq!(told, 1);
+        assert!(!run_setup(Path::new("C:\\no\\such\\setup.exe"), "", &mark, || {}));
+    }
 }

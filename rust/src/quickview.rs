@@ -122,7 +122,7 @@ fn read(path: &str) -> Content {
             buf.truncate(n);
             if n > 0 && !buf[..n.min(8000)].contains(&0) {
                 let text = String::from_utf8_lossy(&buf).into_owned();
-                return Content::Text(if n == buf.len() { text + "\n\n\u{2026} (truncated)" } else { text });
+                return Content::Text(if cut(p, n) { text + "\n\n\u{2026} (truncated)" } else { text });
             }
             if let Some(h) = handler { return Content::Handler(h, info, thumb()); }
             // anything else that can be read: its first 8 KB in hex (HexDump)
@@ -431,8 +431,20 @@ pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let _ = Color32::WHITE;
 }
 
+/// More of the file than the `n` bytes that were read.
+fn cut(p: &Path, n: usize) -> bool { std::fs::metadata(p).is_ok_and(|m| m.len() > n as u64) }
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_longer_file_is_truncated() {
+        let p = std::env::temp_dir().join(format!("flr-cut-{}.txt", std::process::id()));
+        std::fs::write(&p, "abc").unwrap();
+        assert!(!super::cut(&p, 3), "read whole");
+        assert!(super::cut(&p, 2));
+        std::fs::remove_file(p).unwrap();
+    }
+
     #[test]
     fn a_font_says_its_family() {
         let b = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").unwrap();

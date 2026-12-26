@@ -17,7 +17,7 @@ mod editor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ask { NewFolder, NewList, RenameList, NewFile, SelectPattern(bool), Group, CopyTo(bool), ExtractTo, Regex, Contains, Size, Dates }
-pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), Gather(Vec<PathBuf>, String), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>), DeleteList(usize) }
+pub enum Confirmed { Delete(Vec<PathBuf>), Recycle(Vec<PathBuf>), Gather(Vec<PathBuf>, String), FromArchive { zip: String, inner: String, names: Vec<String> }, Reset(Vec<Group>), DeleteList(usize), BinDelete(Vec<String>), EmptyBin(isize) }
 
 struct Prompt { ask: Ask, title: String, label: String, text: String, focus: bool, two: Option<Two> }
 /// PromptDialog.Fields: two labelled boxes (the first is `text`), each with unit buttons when it has them, and what's wrong
@@ -84,6 +84,13 @@ pub struct Dialogs {
     pub gather_ok: bool, // a move from many folders into one was confirmed
     pub settings_win: SettingsWin,
     pub settings: bool, pub help: bool, pub whats_new: bool, pub history: bool, pub history_at: egui::Pos2, pub transfers: bool, pub dropbin: bool,
+    pub messages: std::collections::VecDeque<(&'static str, String)>, // errors, one box at a time
+    pub update_note: Option<(crate::update::Release, Option<String>)>, // for the sidebar's bar: available, or why the download failed
+    pub not_installed: bool,                                       // said in the sidebar's update bar
+    pub bar_h: f32,                                                // that bar's height, as last drawn
+    pub question_up: Option<String>,                               // the question drawn inside the main window
+    question_at: egui::Vec2,                                       // how far it was dragged from the middle
+    asked_from: Option<egui::ViewportId>,                          // the window to give the keyboard back to
     prompt: Option<Prompt>, confirm: Option<(String, Confirmed)>, rename: Option<MultiRename>, pub dupes: Option<Dupes>,
     checksum: Option<Checksum>, pub editor: Option<editor::Editor>, bin: Option<Bin>, newfile: Option<NewFile>, types: Vec<tools::newfile::NewType>,
     pub(crate) wins: HashMap<&'static str, Win>, help_find: String, help_q: String, help_focus: bool, wn_on: usize, chart: Vec<(f64, Vec<(u64, f64)>)>, chart_peak: f64, banners: HashMap<String, Option<egui::TextureHandle>>,
@@ -148,6 +155,8 @@ impl Dialogs {
             .iter().filter(|x| x.1).map(|x| x.0.to_string()).collect();
         if let Some(p) = &self.prompt { open.push(format!("prompt[{}: {}]", p.title, p.text)); }
         if let Some((text, _)) = &self.confirm { open.push(format!("confirm[{text}]")); }
+        if let Some((title, text)) = self.messages.front() { open.push(format!("message[{title}: {text}]")); }
+        if let Some((r, e)) = &self.update_note { open.push(format!("bar[{} {e:?}]", r.version)); }
         if let Some(r) = &self.rename { open.push(format!("multirename[{}]", r.items.len())); }
         if let Some(d) = &self.dupes { open.push(format!("dupes[{}]", d.groups.as_ref().map(|g| format!("{} groups", g.len())).unwrap_or("scanning".into()))); }
         if let Some(c) = &self.checksum { open.push(format!("checksum[{:?}]", c.result)); }
@@ -157,10 +166,11 @@ impl Dialogs {
     }
 
     /// A window that owns the keyboard is open: the file list takes no keys.
-    pub fn modal(&self) -> bool { self.prompt.is_some() || self.confirm.is_some() || self.rename.is_some() || self.newfile.is_some() || self.checksum.is_some() }
+    pub fn modal(&self) -> bool { self.prompt.is_some() || self.confirm.is_some() || !self.messages.is_empty() || self.rename.is_some() || self.newfile.is_some() || self.checksum.is_some() }
 
     /// Esc: closes the window on top; false when there was none.
     pub fn close_top(&mut self) -> bool {
+        if self.messages.pop_front().is_some() { return true; }
         if self.prompt.take().is_some() || self.confirm.take().is_some() || self.rename.take().is_some() || self.newfile.take().is_some() { return true; }
         if let Some(c) = self.checksum.take() { c.cancel.store(true, Relaxed); return true; }
         if let Some(d) = self.dupes.take() { d.progress.stop.store(true, Relaxed); return true; }
@@ -198,28 +208,99 @@ pub(crate) fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Wi
     let win = wins.entry(key).or_default();
     let center = *win.center.get_or_insert_with(|| ctx.input(|i| i.viewport().outer_rect).map(|r| r.center()).unwrap_or(egui::pos2(800.0, 500.0)));
     let fit = size[1] == 0.0;
-    let h = if !fit { size[1] } else if win.h > 0.0 { win.h } else { 160.0 };
+    let h = if !fit { size[1] + TITLE_H } else if win.h > 0.0 { win.h } else { 160.0 };
     let mut b = egui::ViewportBuilder::default().with_title(title).with_inner_size([size[0], h]).with_position(center - egui::vec2(size[0], h) / 2.0)
-        .with_transparent(true).with_resizable(min.is_some()).with_icon(crate::icon());
-    if let Some(m) = min { b = b.with_min_inner_size(m); } else { b = b.with_maximize_button(false).with_minimize_button(false); }
+        .with_transparent(true).with_resizable(min.is_some()).with_decorations(false).with_icon(crate::icon());
+    if let Some(m) = min { b = b.with_min_inner_size(m); }
     if std::env::var("FLR_NOACTIVATE").is_ok() { b = b.with_active(false); }
     let (mut open, mut body) = (true, Some(body));
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ctx, _| {
         if ctx.input(|i| i.viewport().close_requested() || !["editor", "dupes"].contains(&key) && i.key_pressed(egui::Key::Escape)) { open = false; }
-        if win.hwnd == 0 { win.hwnd = crate::chrome::own_window(title, look.main); }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(look.th.window).inner_margin(pad)).show(ctx, |ui| {
+        if win.hwnd == 0 {
+            win.hwnd = crate::chrome::own_window(title, look.main);
+            crate::chrome::hide_system_caption(win.hwnd);
+            if ["prompt", "confirm", "message", "checksum", "editor-ask", "dupes-notice"].contains(&key) { shell::set_owner(win.hwnd, look.main); }
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(look.th.window)).show(ctx, |ui| { title_bar(ui, &look.th, title, min.is_some()); egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
+            if !fit { ui.set_min_size(ui.available_size()); }
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 6.0, floating: false, bar_inner_margin: 2.0, bar_outer_margin: 2.0, ..egui::style::ScrollStyle::solid() };
             // as tall as it needs: laid out without the window's height as a limit, then the window takes that height
             let room = if fit { egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 4000.0)) } else { ui.max_rect() };
             let used = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| if let Some(b) = body.take() { b(ui) }).response.rect.height();
-            let want = (used + pad.sum().y).ceil();
+            let want = (used + pad.sum().y + TITLE_H).ceil();
             if fit && (want - win.h).abs() > 0.5 { win.h = want; ctx.request_repaint(); }
-        });
+        }); });
+        if min.is_some() { crate::chrome::resize_edges(ctx, ctx.input(|i| i.viewport().maximized.unwrap_or(false))); }
     });
     if win.hwnd != 0 && win.look.as_ref() != Some(&look.key) { crate::chrome::backdrop(win.hwnd, look.kind, &look.th); win.look = Some(look.key.clone()); }
     if !open { wins.remove(key); }
     open
+}
+
+const TITLE_H: f32 = 32.0;
+
+/// The title bar of File Labs' own windows, in the theme: the name, drag to move, and the buttons. Close asks the window
+/// to close, as its close box did, so a window with unsaved work still gets its say.
+fn title_bar(ui: &mut egui::Ui, th: &theme::Theme, title: &str, resizable: bool) {
+    use egui::ViewportCommand as V;
+    let ctx = ui.ctx().clone();
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TITLE_H), egui::Sense::hover());
+    let hold = ui.interact(bar, egui::Id::new("own-title"), egui::Sense::click_and_drag());
+    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if resizable && hold.double_clicked() { ctx.send_viewport_cmd(V::Maximized(!max)); }
+    else if hold.drag_started() { ctx.send_viewport_cmd(V::StartDrag); }
+    let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), theme::ui_font(12.0), th.fg);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(bar.width() - if resizable { 150.0 } else { 60.0 });
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(bar.left() + 14.0, bar.center().y - g.size().y / 2.0), g, th.fg);
+    let mut x = bar.right() - 4.0;
+    let mut button = |ui: &mut egui::Ui, sign: char, name: &str| {
+        x -= 40.0;
+        let r = egui::Rect::from_min_size(egui::pos2(x, bar.top() + 3.0), egui::vec2(38.0, TITLE_H - 6.0));
+        crate::pane_ui::glyph_btn(ui, r, ("own-win", name), sign, 10.0, th.fg, th, name).clicked()
+    };
+    if button(ui, '\u{E8BB}', "Close") { ctx.send_viewport_cmd(V::Close); }
+    if resizable {
+        if button(ui, if max { '\u{E923}' } else { '\u{E922}' }, if max { "Restore" } else { "Maximize" }) { ctx.send_viewport_cmd(V::Maximized(!max)); }
+        if button(ui, '\u{E921}', "Minimize") { ctx.send_viewport_cmd(V::Minimized(true)); }
+    }
+}
+
+/// A question or an error: inside the main window while that is on screen (the one window with an accessibility tree),
+/// else a window of its own. Held by its title or an empty part, it moves. False once Esc or a close box dismissed it.
+#[allow(clippy::too_many_arguments)]
+fn question(ctx: &egui::Context, wins: &mut HashMap<&'static str, Win>, look: &Look, at: &mut egui::Vec2, in_main: bool, key: &'static str, title: &str,
+            pad: egui::Margin, body: impl FnOnce(&mut egui::Ui)) -> bool {
+    if !in_main { return os_window(ctx, wins, look, key, title, [440.0, 0.0], None, pad, body); }
+    wins.remove(key);
+    let th = &look.th;
+    let id = egui::Id::new("question");
+    let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, *at);
+    let frame = egui::Frame::NONE.fill(th.popup.to_opaque()).stroke(egui::Stroke::new(1.0_f32, th.accent_a(0x90))).corner_radius(rad(th, 8.0));
+    egui::Modal::new(id).area(area).frame(frame).show(ctx, |ui| {
+        ui.style_mut().interaction.selectable_labels = false; // a drag on the text moves the box
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        if let Some(r) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(id)) { // as last drawn
+            // read from the pointer itself: egui gives a drag over a modal's content to the modal, not to a widget in it
+            let (pressed, down, pos, delta) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos(), i.pointer.delta()));
+            let held = id.with("held");
+            let mut on = ui.ctx().data(|d| d.get_temp::<bool>(held)).unwrap_or(false) && down;
+            if pressed { on = pos.is_some_and(|p| r.contains(p) && p.y < r.bottom() - 52.0); } // the buttons' row stays theirs
+            else if on { *at += delta; }
+            ui.ctx().data_mut(|d| d.insert_temp(held, on));
+            let room = ((ui.ctx().screen_rect().size() - r.size()) / 2.0).max(egui::Vec2::ZERO);
+            *at = at.clamp(-room, room);
+        }
+        let used = egui::Frame::NONE.inner_margin(egui::Margin { top: 14, ..pad }).show(ui, |ui| {
+            ui.set_width(440.0 - pad.sum().x);
+            ui.add(egui::Label::new(RichText::new(title).font(theme::ui_font(11.5)).color(muted(th))));
+            ui.add_space(8.0);
+            body(ui);
+        }).response.rect;
+        ui.ctx().data_mut(|d| d.insert_temp(id, used));
+    });
+    !ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 /// Windows' small icon for a type, once per type, read on a thread of its own: None until it is there.
@@ -237,10 +318,11 @@ fn hwnd_of(wins: &HashMap<&'static str, Win>, key: &str) -> isize { wins.get(key
 
 /// File Labs' Push: a dialog's button, filled and rounded, 28 high and at least 76 wide; `on` is the default answer, in
 /// the accent. Disabled, it is faded.
-fn push(ui: &mut egui::Ui, th: &theme::Theme, text: &str, on: bool, enabled: bool) -> egui::Response {
+pub(crate) fn push(ui: &mut egui::Ui, th: &theme::Theme, text: &str, on: bool, enabled: bool) -> egui::Response {
     let g = ui.painter().layout_no_wrap(text.to_string(), if on { theme::semibold(12.0) } else { theme::ui_font(12.0) }, Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2((g.size().x + 28.0).max(76.0), 28.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2((g.size().x + 28.0).max(76.0).min(ui.available_width().max(g.size().x + 8.0)), 28.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
     let (sel, sel_ink) = selection(th);
     let (mut fill, ink) = if on { (sel, sel_ink) } else { (th.veil(if resp.hovered() { 0x26 } else { 0x1A }), th.veil(0xF0)) };
     let mut r = rect;
@@ -248,7 +330,38 @@ fn push(ui: &mut egui::Ui, th: &theme::Theme, text: &str, on: bool, enabled: boo
     let k = if enabled { 1.0 } else { 0.45 };
     ui.painter().rect_filled(r, rad(th, 6.0), fill.gamma_multiply(k));
     ui.painter().galley(r.center() - g.size() / 2.0, g, ink.gamma_multiply(k));
+    if resp.has_focus() { ui.painter().rect_stroke(r.expand(2.0), rad(th, 8.0), egui::Stroke::new(1.5_f32, th.accent), egui::StrokeKind::Outside); }
     resp
+}
+
+/// The answer a box opens on has the keyboard (and gets it back if nothing has).
+fn take_keyboard(resp: &egui::Response) {
+    if resp.ctx.memory(|m| m.focused().is_none()) { resp.request_focus(); resp.ctx.request_repaint(); }
+}
+
+/// Two buttons of a question, `default` (0 or 1) in the accent and with the keyboard, so
+/// Enter presses it and Tab moves to the other. The one pressed, if any.
+fn choice(ui: &mut egui::Ui, th: &theme::Theme, labels: [&str; 2], default: usize) -> Option<usize> {
+    let mut hit = None;
+    let mut ids = [egui::Id::NULL; 2];
+    // Tab and Shift+Tab go from one to the other: egui's own order can stay on the box's last button. Moved a frame
+    // later, when egui is done with the key.
+    let next = egui::Id::new("choice-tab");
+    if let Some(id) = ui.data_mut(|d| { let id = d.get_temp::<egui::Id>(next); d.remove::<egui::Id>(next); id }) { ui.memory_mut(|m| m.request_focus(id)); }
+    let had = ui.memory(|m| m.focused());
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (i, l) in labels.iter().enumerate() {
+            let resp = push(ui, th, l, i == default, true);
+            ids[i] = resp.id;
+            if i == default { take_keyboard(&resp); }
+            if resp.clicked() { hit = Some(i); }
+        }
+    });
+    if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+        if let Some(i) = ids.iter().position(|id| Some(*id) == had) { ui.data_mut(|d| d.insert_temp(next, ids[1 - i])); ui.ctx().request_repaint(); }
+    }
+    hit
 }
 
 /// A dialog's buttons at its right edge, 8 apart, the first (the default answer) rightmost; the one pressed, if any.
@@ -355,6 +468,26 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     let side = app.active;
     let mut wins = std::mem::take(&mut d.wins);
 
+    // ---- the questions and errors: inside the main window while it is on screen, one at a time ----
+    let in_main = app.window_open();
+    let first = d.confirm.as_ref().map(|(t, _)| t.clone()).or_else(|| d.messages.front().map(|(_, t)| t.clone()));
+    let up = first.filter(|_| in_main);
+    if up != d.question_up {
+        if up.is_some() { // a new one: its safe answer takes the keyboard, and the key that raised it presses nothing
+            ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+            ctx.input_mut(|i| { i.consume_key(egui::Modifiers::NONE, egui::Key::Enter); i.consume_key(egui::Modifiers::NONE, egui::Key::Escape); });
+            d.question_at = egui::Vec2::ZERO;
+            // asked from another of File Labs' windows (the bin, Duplicates): the main one comes forward with it
+            let from = ctx.input(|i| i.raw.viewports.iter().find(|(id, v)| **id != egui::ViewportId::ROOT && v.focused == Some(true)).map(|(id, _)| *id));
+            if from.is_some() && std::env::var("FLR_NOACTIVATE").is_err() { d.asked_from = from; ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
+        } else if let Some(back) = d.asked_from.take() {
+            ctx.send_viewport_cmd_to(back, egui::ViewportCommand::Focus);
+        }
+        d.question_up = up;
+        ctx.request_repaint();
+    }
+    let error_too = !in_main || d.confirm.is_none(); // inside the window one box at a time
+
     // ---- a question with one line of text (PromptDialog.Ask): 440 wide, as tall as it needs ----
     let mut accept = None;
     if let Some(p) = &mut d.prompt {
@@ -425,18 +558,35 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
 
     // ---- a question with buttons (PromptDialog.Choose): the question, the detail dimmer under it, Cancel and the answer ----
     let mut yes = None;
-    if let Some((text, what)) = &d.confirm {
-        let answer = if matches!(what, Confirmed::Reset(_)) { "Reset" } else { "Delete" };
+    if let Some((text, what)) = d.confirm.as_ref() {
+        let answer = match what { Confirmed::Reset(_) => "Reset", Confirmed::Gather(..) => "Move", Confirmed::EmptyBin(_) => "Empty", _ => "Delete" };
+        // Enter presses the safe one when something would be destroyed; to the bin and a move can be undone
+        let default = if matches!(what, Confirmed::Recycle(_) | Confirmed::Gather(..)) { 0 } else { 1 };
         let (q, detail) = question_of(text);
-        let open = os_window(ctx, &mut wins, &look, "confirm", "File Labs", [440.0, 0.0], None, egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
+        let open = question(ctx, &mut wins, &look, &mut d.question_at, in_main, "confirm", "File Labs", egui::Margin { left: 20, right: 20, top: 18, bottom: 16 }, |ui| {
             ui.add(egui::Label::new(RichText::new(q).font(theme::semibold(14.0)).color(th.fg)).wrap());
             if !detail.is_empty() { ui.add_space(8.0); para(ui, detail, 12.0, muted(&th), 0.0); }
             ui.add_space(18.0);
-            match pushes(ui, &th, &[answer, "Cancel"], true) { Some(i) => yes = Some(i == 0), None if ui.input(|i| i.key_pressed(egui::Key::Enter)) => yes = Some(true), None => {} }
+            match choice(ui, &th, [answer, "Cancel"], default) { Some(i) => yes = Some(i == 0), None if ui.input(|i| i.key_pressed(egui::Key::Enter)) => yes = Some(default == 0), None => {} }
         });
         if !open { yes = Some(false); }
     }
     if let Some(yes) = yes { wins.remove("confirm"); if let (Some((_, what)), true) = (d.confirm.take(), yes) { app.confirmed(what); } }
+
+    // ---- an error, with OK ----
+    if let Some((title, text)) = d.messages.front().cloned().filter(|_| error_too) {
+        let mut ok = false;
+        let open = question(ctx, &mut wins, &look, &mut d.question_at, in_main, "message", title, egui::Margin { left: 20, right: 20, top: 8, bottom: 16 }, |ui| {
+            ui.add(egui::Label::new(RichText::new(&text).font(theme::ui_font(12.5)).color(th.fg)).wrap());
+            ui.add_space(18.0);
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let resp = push(ui, &th, "OK", true, true);
+                take_keyboard(&resp);
+                ok = resp.clicked();
+            });
+        });
+        if ok || !open { d.messages.pop_front(); wins.remove("message"); }
+    }
 
     // ---- Checksum: as File Labs asks it, the file's name over its SHA-256, Copy to take it ----
     if let Some(c) = &mut d.checksum {
@@ -798,15 +948,11 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     }
     match bin_act {
         Some((0, ids)) => { let bg = app.bg.clone(); std::thread::spawn(move || { bg.send(Msg::BinStatus(one_by_one(&ids, "Restoring", "Restored", shell::bin_restore, &bg))); bg.send(Msg::Bin(shell::bin_list())); bg.send(Msg::RefreshAll); }); }
-        Some((1, ids)) => { // Windows' own question, No the default, as File Labs' Recycle Bin asks
+        Some((1, ids)) => {
             let what = if let [one] = &ids[..] { format!("\u{201c}{}\u{201d}", d.bin.as_ref().and_then(|b| b.items.as_ref()).and_then(|i| i.iter().find(|x| &x.id == one)).map(|x| x.name.clone()).unwrap_or_default()) } else { format!("these {} items", ids.len()) };
-            let (bg, owner) = (app.bg.clone(), hwnd_of(&wins, "bin"));
-            std::thread::spawn(move || if shell::ask_warning(owner, &format!("Permanently delete {what}?"), "Recycle Bin", false) {
-                bg.send(Msg::BinStatus(one_by_one(&ids, "Deleting", "Deleted", shell::bin_delete, &bg)));
-                bg.send(Msg::Bin(shell::bin_list()));
-            });
+            d.confirm(format!("Permanently delete {what}?\nIt can't be undone."), Confirmed::BinDelete(ids));
         }
-        Some(_) => { let (bg, owner) = (app.bg.clone(), hwnd_of(&wins, "bin")); std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_empty(owner) { Ok(()) => String::new(), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); }); }
+        Some(_) => d.confirm("Empty the Recycle Bin?\nEverything in it, on every drive, is deleted for good.".into(), Confirmed::EmptyBin(hwnd_of(&wins, "bin"))),
         None => {}
     }
 
@@ -1062,7 +1208,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     if let Some(e) = &mut d.editor { if !editor::draw(e, ctx, &mut wins, &look) { d.editor = None; } }
 
     // a window closed some other way (Esc in the main window, its job done) forgets where it was
-    let open = [("prompt", d.prompt.is_some()), ("confirm", d.confirm.is_some()), ("checksum", d.checksum.is_some()), ("newfile", d.newfile.is_some()), ("multirename", d.rename.is_some()),
+    let open = [("prompt", d.prompt.is_some()), ("confirm", d.confirm.is_some()), ("message", !d.messages.is_empty()), ("checksum", d.checksum.is_some()), ("newfile", d.newfile.is_some()), ("multirename", d.rename.is_some()),
         ("dupes", d.dupes.is_some()), ("dupes-notice", d.dupes.as_ref().is_some_and(|x| x.notice.is_some())), ("bin", d.bin.is_some()), ("transfers", d.transfers), ("help", d.help), ("whatsnew", d.whats_new), ("editor", d.editor.is_some()), ("editor-ask", d.editor.is_some()), ("quick", app.qv.open)];
     wins.retain(|k, _| open.iter().any(|(n, o)| n == k && *o));
     d.wins = wins;
@@ -1103,7 +1249,7 @@ fn dupes_act(app: &mut App, d: &mut Dialogs, wins: &HashMap<&'static str, Win>, 
 
 /// A folder picked for the Duplicates window: one more place to search, or where the selected copies go.
 /// The Recycle Bin's Restore and Delete, item by item so the status line counts ("Restoring 3 of 40…").
-fn one_by_one(ids: &[String], doing: &str, done: &str, act: fn(&[String]) -> Result<(), String>, bg: &crate::pane::Bg) -> String {
+pub(crate) fn one_by_one(ids: &[String], doing: &str, done: &str, act: fn(&[String]) -> Result<(), String>, bg: &crate::pane::Bg) -> String {
     let (n, mut ok, mut last) = (ids.len(), 0, None);
     for (i, id) in ids.iter().enumerate() {
         if n > 1 { bg.send(Msg::BinStatus(format!("{doing} {} of {n}\u{2026}", i + 1))); }
@@ -1257,7 +1403,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ]),
     ("Settings and updates", &[
         ("Ctrl+,", "Settings: appearance (backdrop, opacity, background picture, accent colour, row height, text size per area, summary cards, animations), files, the right-click menu, transfers, Windows integration, about"),
-        ("Updates", "File Labs checks every hour and asks before updating; the update downloads, is checked against GitHub's published SHA-256, installs and restarts in about ten seconds"),
+        ("Updates", "File Labs checks every hour. A new version downloads by itself, is checked against GitHub's published SHA-256, and installs when you press Install: at the bottom of the sidebar, in Settings or in the menu of the icon by the clock"),
         ("What's new", "Every release's notes, by month, from the button at the bottom of the sidebar. It opens by itself after an update"),
         ("Settings → Reset to defaults", "Every setting back to how File Labs comes, after asking; each card has its own Reset. Windows integration, tabs and Quick access stay. A double-click on a slider's handle resets just that slider"),
         ("Tooltips", "Wait 1.5 s before they show, each one; Settings → Files → Tooltip delay changes that, from the next start"),
@@ -1706,15 +1852,16 @@ fn settings(app: &mut App, d: &mut Dialogs, ctx: &egui::Context) {
         d.settings_win.at = Some((main.center() - egui::vec2(350.0, 352.0)).max(main.min));
     }
     let mut builder = egui::ViewportBuilder::default().with_title(SETTINGS_TITLE).with_inner_size([700.0, 704.0]).with_min_inner_size([560.0, 440.0])
-        .with_position(d.settings_win.at.unwrap_or_default()).with_transparent(true).with_resizable(true).with_icon(crate::icon());
+        .with_position(d.settings_win.at.unwrap_or_default()).with_transparent(true).with_resizable(true).with_decorations(false).with_icon(crate::icon());
     if std::env::var("FLR_NOACTIVATE").is_ok() { builder = builder.with_active(false); }
     let look = |s: &crate::settings::Settings| (s.theme.clone(), s.accent.clone(), s.accent_strength, s.backdrop, s.opacity, s.tip_delay, s.animations);
     let before = look(&app.s);
     let before_files = (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders, app.s.text_scale, app.s.folder_sizes);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("settings"), builder, |ctx, _| {
         if ctx.input(|i| i.viewport().close_requested()) { d.settings = false; }
-        if d.settings_win.hwnd == 0 { d.settings_win.hwnd = crate::chrome::own_window(SETTINGS_TITLE, app.hwnd); }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(app.th.window)).show(ctx, |ui| window_ui(app, d, ui));
+        if d.settings_win.hwnd == 0 { d.settings_win.hwnd = crate::chrome::own_window(SETTINGS_TITLE, app.hwnd); crate::chrome::hide_system_caption(d.settings_win.hwnd); }
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(app.th.window)).show(ctx, |ui| { let th = app.th.clone(); title_bar(ui, &th, SETTINGS_TITLE, true); window_ui(app, d, ui) });
+        crate::chrome::resize_edges(ctx, ctx.input(|i| i.viewport().maximized.unwrap_or(false)));
     });
     app.s.dirty = true;
     settings_changed(app, ctx, look(&app.s) != before, before_files);
@@ -1729,7 +1876,7 @@ fn settings(app: &mut App, d: &mut Dialogs, ctx: &egui::Context) {
 
 fn window_ui(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui) {
     let th = app.th.clone();
-    let full = ui.max_rect();
+    let full = ui.available_rect_before_wrap(); // under the title bar
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 6.0, floating: false, bar_inner_margin: 2.0, bar_outer_margin: 2.0, ..egui::style::ScrollStyle::solid() };
     // the pages, on the left
@@ -2034,7 +2181,10 @@ fn page(app: &mut App, d: &mut Dialogs, ui: &mut egui::Ui, th: &theme::Theme) {
                 }
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    if tab_button(ui, th, "Check for updates", egui::vec2(12.0, 6.0)).clicked() { check_update = true; }
+                    match &app.updates.ready {
+                        Some((r, _)) => if tab_button(ui, th, &format!("Install version {}", r.version), egui::vec2(12.0, 6.0)).clicked() { app.install_wanted = true; },
+                        None => if tab_button(ui, th, "Check for updates", egui::vec2(12.0, 6.0)).clicked() { check_update = true; },
+                    }
                     ui.add_space(6.0);
                     if tab_button(ui, th, "What\u{2019}s new", egui::vec2(12.0, 6.0)).clicked() { whats_new = true; }
                     if !sw.update.is_empty() { ui.add_space(10.0); ui.label(RichText::new(&sw.update).font(theme::ui_font(11.0)).color(muted(th))); }
@@ -2094,4 +2244,58 @@ pub fn settings_changed(app: &mut App, ctx: &egui::Context, look: bool, before: 
     }
     if app.s.text_scale != before.3 { ctx.set_zoom_factor(app.s.text_scale); }
     if (app.s.show_hidden, app.s.dots_hidden, app.s.shortcuts_with_folders) != (before.0, before.1, before.2) { app.bg.send(Msg::RefreshAll); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The boxes' answers as egui runs them: the default has the keyboard, so Enter presses it; Tab moves to the other.
+    #[test]
+    fn enter_presses_the_answer_that_has_the_keyboard() {
+        let ctx = egui::Context::default();
+        let s = crate::settings::Settings::defaults();
+        let th = theme::look(&s);
+        theme::install_fonts(&ctx, &th, false);
+        let frame = |key: Option<egui::Key>, default: usize| {
+            let events = key.map(|k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).into_iter().collect();
+            let mut hit = None;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| { egui::CentralPanel::default().show(ctx, |ui| { ui.add(egui::Button::new("under the box")); });
+                egui::Modal::new(egui::Id::new("q")).show(ctx, |ui| { ui.set_width(400.0); hit = choice(ui, &th, ["Delete", "Cancel"], default); }); egui::Area::new(egui::Id::new("after")).show(ctx, |ui| { ui.add(egui::Button::new("drawn after")); }); });
+            hit
+        };
+        assert_eq!(frame(None, 1), None);
+        assert_eq!(frame(None, 1), None);
+        assert_eq!(frame(Some(egui::Key::Enter), 1), Some(1), "Enter is the safe answer");
+        frame(Some(egui::Key::Tab), 1);
+        frame(None, 1);
+        assert_eq!(frame(Some(egui::Key::Enter), 1), Some(0), "Tab moves to the other one");
+        frame(Some(egui::Key::Tab), 1);
+        frame(None, 1);
+        assert_eq!(frame(Some(egui::Key::Enter), 1), Some(1), "and back");
+    }
+
+    #[test]
+    fn a_question_inside_the_window_moves_when_dragged() {
+        let ctx = egui::Context::default();
+        let set = crate::settings::Settings::defaults();
+        let look = Look { th: theme::look(&set), kind: 1, key: Default::default(), main: 0 };
+        theme::install_fonts(&ctx, &look.th, false);
+        let (mut wins, mut at) = (HashMap::new(), egui::Vec2::ZERO);
+        let mut frame = |events: Vec<egui::Event>, at: &mut egui::Vec2| {
+            let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+            let _ = ctx.run(egui::RawInput { events, screen_rect: screen, ..Default::default() }, |ctx| {
+                question(ctx, &mut wins, &look, at, true, "confirm", "File Labs", egui::Margin::same(20), |ui| { ui.label("Delete?"); });
+            });
+        };
+        for _ in 0..3 { frame(Vec::new(), &mut at); }
+        let r = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("question"))).unwrap();
+        let from = r.right_top() + egui::vec2(-60.0, 12.0); // empty, beside the title
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(from)], &mut at);
+        frame(vec![press(from, true)], &mut at);
+        for k in 1..=4 { frame(vec![egui::Event::PointerMoved(from - egui::vec2(50.0, 40.0) * k as f32)], &mut at); }
+        frame(vec![press(from - egui::vec2(200.0, 160.0), false)], &mut at);
+        assert!(at.x < -100.0 && at.y < -80.0, "moved {at:?}, box {r:?}");
+    }
 }

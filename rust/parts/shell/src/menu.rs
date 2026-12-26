@@ -504,15 +504,15 @@ impl Extensions {
     pub fn paths(&self) -> &[PathBuf] { &self.paths }
 }
 
-/// Lets Windows' menus follow light or dark mode: uxtheme's SetPreferredAppMode (ordinal 135; 1 = follow the system),
-/// as Explorer does. Undocumented but the same since Windows 10 1903; where it is missing the menu stays light.
-pub fn follow_system_theme() {
+/// Windows' menus in light or dark while one of File Labs' is open (None: as before): uxtheme's SetPreferredAppMode
+/// (ordinal 135; 2 = dark, 3 = light), undocumented but the same since Windows 10 1903; missing, the menu stays light.
+pub fn menu_mode(light: Option<bool>) {
     unsafe {
         let Ok(lib) = LoadLibraryW(w!("uxtheme.dll")) else { return };
         let set = GetProcAddress(lib, PCSTR(135 as *const u8));
         let flush = GetProcAddress(lib, PCSTR(136 as *const u8));
         if let (Some(set), Some(flush)) = (set, flush) {
-            std::mem::transmute::<_, unsafe extern "system" fn(i32) -> i32>(set)(1);
+            std::mem::transmute::<_, unsafe extern "system" fn(i32) -> i32>(set)(match light { Some(true) => 3, Some(false) => 2, None => 0 });
             std::mem::transmute::<_, unsafe extern "system" fn()>(flush)();
         }
     }

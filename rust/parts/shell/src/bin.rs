@@ -241,10 +241,10 @@ pub fn bin_delete(ids: &[String]) -> Result<(), String> {
     })
 }
 
-/// Through the shell: it asks for confirmation itself and updates the desktop icon.
-/// Empties every drive's bin. Windows asks first, over `owner`, as it does for Explorer; a No is not an error.
+/// Empties every drive's bin through the shell, which shows its progress over `owner` and updates the desktop icon.
+/// The question is File Labs' own, asked before this is called.
 pub fn bin_empty(owner: isize) -> Result<(), String> {
-    match unsafe { SHEmptyRecycleBinW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR::null(), 0) } {
+    match unsafe { SHEmptyRecycleBinW(Some(windows::Win32::Foundation::HWND(owner as _)), PCWSTR::null(), 1) } { // SHERB_NOCONFIRMATION
         Err(e) if e.code().0 as u32 == 0x800704C7 => Ok(()), // ERROR_CANCELLED: the user said No
         r => r.map_err(|e| e.message()),
     }

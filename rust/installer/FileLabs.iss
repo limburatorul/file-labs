@@ -133,8 +133,12 @@ var
 begin
   { an update started from File Labs (always silent): give its window time to save and close before it is stopped }
   if WizardSilent then
+  begin
+    { past the UAC question: File Labs, waiting for this mutex, saves and closes }
+    CreateMutex('FileLabsInstalling-' + GetUserNameString);
     for I := 1 to 50 do
       if CheckForMutexes('FileLabs-' + GetUserNameString) then Sleep(200) else Break;
+  end;
   StopFileLabs();
   Result := '';
 end;
@@ -143,4 +147,32 @@ function InitializeUninstall(): Boolean;
 begin
   StopFileLabs();
   Result := True;
+end;
+
+{ A silent Setup (the app's own update) that ends without installing, a file it could not replace say, has already closed
+  the app: start the copy that is there again, and it offers the update as before. }
+var
+  UpdateBegun, UpdateIsIn: Boolean;
+
+<event('InitializeWizard')>
+procedure NoteBegun();
+begin
+  UpdateBegun := WizardSilent;
+end;
+
+<event('CurStepChanged')>
+procedure NoteInstalled(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then UpdateIsIn := True;
+end;
+
+<event('DeinitializeSetup')>
+procedure StartAgain();
+var
+  ResultCode: Integer;
+begin
+  if UpdateBegun and not UpdateIsIn and FileExists(ExpandConstant('{app}\{#AppExe}')) then
+  begin
+    ExecAsOriginalUser(ExpandConstant('{win}\explorer.exe'), '"' + ExpandConstant('{app}\{#AppExe}') + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
 end;

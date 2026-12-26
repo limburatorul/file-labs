@@ -1,6 +1,16 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.17 | 2026-12-26 | Updates arrive ready to install
+A new version now downloads by itself, quietly, and waits for you in the sidebar.
+**Updates**
+- A small bar at the bottom of the sidebar says it is ready: **Install and restart**, or **Later**, which leaves one line there until you install it. Nothing pops up over your work: the bar stays at the very bottom until you update, and the icon by the clock has Install version in its menu.
+- The download is checked against what GitHub published, and checked again right before it runs.
+- If you say No to Windows' question about permissions, File Labs stays open and tells you the update is not installed.
+**In File Labs' own look**
+- Questions and error messages are drawn by File Labs now, in your theme, inside its window where a screen reader can read them, and so are the title bars of its windows.
+- Before something is deleted for good, Enter now presses **Cancel**. Press Tab to reach Delete.
+
 ## 2.0.16 | 2026-12-23 | Digitally signed
 - File Labs is digitally signed now. Windows names its publisher, Bogdan Tucu, instead of "Unknown publisher". Windows can still show "Windows protected your PC" for a while, until the new certificate has earned its trust: choose More info, then Run anyway.
 

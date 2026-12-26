@@ -45,7 +45,7 @@ pub fn hide_system_caption(hwnd: isize) {
 }
 
 /// Windows' own window menu (Restore, Move, Size, Minimize, Maximize, Close) at the mouse.
-pub fn system_menu(hwnd: isize) {
+pub fn system_menu(hwnd: isize, light: bool) {
     #[link(name = "user32")]
     extern "system" {
         fn GetSystemMenu(h: isize, revert: i32) -> isize;
@@ -55,9 +55,11 @@ pub fn system_menu(hwnd: isize) {
     }
     unsafe {
         let menu = GetSystemMenu(hwnd, 0);
+        shell::menu_mode(Some(light));
         let mut at = [0i32; 2];
         if menu == 0 || GetCursorPos(&mut at) == 0 { return; }
         let cmd = TrackPopupMenu(menu, 0x0100 | 0x0002, at[0], at[1], 0, hwnd, std::ptr::null()); // TPM_RETURNCMD | TPM_RIGHTBUTTON
+        shell::menu_mode(None);
         if cmd != 0 { PostMessageW(hwnd, 0x0112, cmd as usize, 0); } // WM_SYSCOMMAND
     }
 }
@@ -391,7 +393,15 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     // the version right after the name, as 1.0 shows it
     ui.painter().text(pos2(name.right() + 7.0, title.center().y + 3.0), Align2::LEFT_CENTER, crate::VERSION, theme::ui_font(11.0), th.dim);
 
-    let mut foot = 84.0;
+    // an update is said in a small bar at the very bottom, under everything; after Later, one line until it is installed
+    let update = app.updates.ready.as_ref().map(|(r, _)| (r.version.clone(), "is ready", r.notes.clone()))
+        .or_else(|| app.d.update_note.as_ref().map(|(r, e)| match e {
+            Some(e) => (r.version.clone(), "couldn\u{2019}t be downloaded", e.clone()),
+            None => (r.version.clone(), "is available", r.notes.clone()),
+        }));
+    let folded = update.as_ref().is_some_and(|u| u.0 == app.s.update_later);
+    let extra = match &update { None => 0.0, Some(_) if folded => 38.0, Some(_) => app.d.bar_h.max(110.0) + 8.0 };
+    let mut foot = 84.0 + extra;
     let k = pane_ui::entering(ui, Id::new("binfade"), app.d.dropbin as u64, 180.0, false);
     if app.d.dropbin { let was = ui.opacity(); ui.multiply_opacity(k); foot += drop_bin(app, ui, &th, rect.x_range(), rect.bottom() - foot); ui.set_opacity(was); }
     let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - foot)); // 1.0's first heading, 4 px lower
@@ -533,8 +543,39 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         }
     });
 
+    if let Some((version, state, notes)) = update {
+        let at = pos2(rect.left() + 12.0, rect.bottom() - extra);
+        if folded {
+            let (b, text) = (Rect::from_min_size(at, vec2(rect.width() - 24.0, 32.0)), format!("Install version {version}"));
+            let resp = ui.interact(b, Id::new("install-update"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("File Labs closes, installs it and opens again.");
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+            ui.painter().rect(b, CornerRadius::same((5.0 * th.radius / 8.0) as u8), th.accent_a(if resp.hovered() { 0x66 } else { 0x40 }), Stroke::new(1.0_f32, th.accent), StrokeKind::Inside);
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, &text, theme::semibold(12.0), th.fg);
+            if resp.has_focus() { ui.painter().rect_stroke(b.expand(2.0), CornerRadius::same((5.0 * th.radius / 8.0) as u8), Stroke::new(1.5_f32, th.accent), StrokeKind::Outside); }
+            if resp.clicked() { app.install_wanted = true; }
+        } else {
+            let mut bar = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(rect.width() - 24.0, 400.0))));
+            let drawn = egui::Frame::NONE.fill(th.accent_a(0x22)).stroke(Stroke::new(1.0_f32, th.accent_a(0x70))).corner_radius(CornerRadius::same((10.0 * th.radius / 8.0) as u8)).inner_margin(9.0).show(&mut bar, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                ui.add(egui::Label::new(egui::RichText::new(format!("Version {version} {state}")).font(theme::semibold(12.5)).color(th.fg)).wrap());
+                let line = if app.d.not_installed && state == "is ready" { "Update not installed".to_string() } else { notes };
+                if !line.is_empty() { // two lines of it at most
+                    let mut job = egui::text::LayoutJob::simple(line, theme::ui_font(11.5), th.fg, ui.available_width());
+                    job.wrap.max_rows = 2;
+                    ui.add(egui::Label::new(job));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if crate::dialogs::push(ui, &th, "Install and restart", true, true).clicked() { app.install_wanted = true; }
+                    if crate::dialogs::push(ui, &th, "Later", false, true).clicked() { app.s.update_later = version.clone(); app.s.dirty = true; app.d.not_installed = false; }
+                });
+            }).response.rect.height().ceil();
+            if (drawn - app.d.bar_h).abs() > 0.5 { app.d.bar_h = drawn; ui.ctx().request_repaint(); }
+        }
+    }
+
     // the foot: the pizza button every free app of the studio has, and the windows of the app
-    let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - 84.0 + 6.0), vec2(rect.width() - 24.0, 32.0));
+    let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - extra - 84.0 + 6.0), vec2(rect.width() - 24.0, 32.0));
     let resp = ui.interact(pizza, Id::new("pizza"), Sense::click()).on_hover_text("Optional. It goes toward code signing and a Steam listing.");
     let fill = if resp.is_pointer_button_down_on() { "#BF3030" } else if resp.hovered() { "#E54848" } else { "#D63A3A" }; // File Labs' own reds
     ui.painter().rect_filled(pizza, CornerRadius::same((5.0 * th.radius) as u8), th.map(theme::hex(fill)));
@@ -548,7 +589,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     for (k, which) in order.into_iter().enumerate() {
         let (glyph, tip, _) = items.into_iter().find(|i| i.2 == which).unwrap();
         let x = if k == 0 { rect.left() + 12.0 } else { rect.right() - 12.0 - (order.len() - k) as f32 * 34.0 + 4.0 };
-        let br = Rect::from_min_size(pos2(x, rect.bottom() - 38.0), vec2(30.0, 28.0));
+        let br = Rect::from_min_size(pos2(x, rect.bottom() - extra - 38.0), vec2(30.0, 28.0));
         let color = if which == 3 && failed { theme::hex("#F87171") } else if which == 3 && busy { th.accent } else if which == 4 && !app.dropbin.is_empty() { th.accent } else { th.side_ink.unwrap_or(th.dim) };
         if which == 4 && !app.d.dropbin { app.bin_rect = br; }
         if which == 4 && !app.dropbin.is_empty() { // how many are in it, on the button

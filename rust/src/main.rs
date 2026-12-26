@@ -84,7 +84,9 @@ pub struct App {
     pub transfers_done_at: Option<Instant>,
     pub menu_ext: Option<shell::Extensions>, // Windows' extensions for the open right-click menu
     update_at: Option<Instant>, // the last check for an update
-    update_asked: String,       // the version already asked about in this session
+    pub updates: update::Updates, // what was downloaded, and what was already said
+    installing: bool,             // the installer is running
+    pub install_wanted: bool,     // Install was pressed in a window: done at the end of the frame, with the app whole
     tray_start: bool, // started by --tray: hidden on the second frame; maximized again when first shown // everything finished cleanly with the window open: it closes a moment later
 }
 
@@ -191,7 +193,7 @@ impl App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), tab_keys: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, update_asked: String::new(), tray_start, s,
+            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, updates: Default::default(), installing: false, install_wanted: false, tray_start, s,
         };
         // the first launch after an update: its release notes (a fresh install has none to show)
         if app.s.last_seen != VERSION {
@@ -260,11 +262,16 @@ impl App {
 
     /// Close to the notification area: everything is saved now, since Quit from the icon may end the process outright.
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.save_all(ctx);
+        shell::hide_window(self.hwnd);
+    }
+
+    fn save_all(&mut self, ctx: &egui::Context) {
         for i in 0..2 { self.panes[i].save_tabs(&mut self.s); }
         self.remember_window(ctx);
         self.s.save();
         self.passes.sizes.save();
-        shell::hide_window(self.hwnd);
+        if let Some(e) = &self.d.editor { e.remember(); }
     }
 
     fn host_event(&mut self, e: shell::HostEvent, ctx: &egui::Context) {
@@ -275,6 +282,7 @@ impl App {
                 ctx.request_repaint();
             }
             shell::HostEvent::Open(path) => { let side = self.active; self.open_path(side, &path); }
+            shell::HostEvent::Install => self.install_update(ctx),
             shell::HostEvent::Quit => {
                 QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                 if shell::is_window_visible(self.hwnd) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
@@ -300,13 +308,78 @@ impl App {
             };
         }
         let Ok(Some(n)) = r else { return };
-        if !manual && self.update_asked == n.version { return; }
-        self.update_asked = n.version.clone();
-        let (bg, owner) = (self.bg.clone(), self.hwnd);
+        if manual { self.unfold_update(); }
+        let version = n.version.clone();
+        let next = self.updates.found(n, manual, update::installed() && !test_copy());
+        // asked by hand while it is still coming
+        if manual && self.updates.ready.is_none() && matches!(next, update::Next::Download(_) | update::Next::Nothing) {
+            self.status = format!("Downloading File Labs {version}\u{2026}");
+            self.d.settings_win.update = self.status.clone();
+        }
+        self.update_next(next);
+    }
+
+    fn update_next(&mut self, next: update::Next) {
+        use update::Next;
+        if let Some((r, _)) = &self.updates.ready { self.d.update_note = None; self.d.settings_win.update = format!("File Labs {} is ready to install.", r.version); }
+        match next {
+            Next::Nothing => {}
+            Next::Download(r) => { let bg = self.bg.clone(); std::thread::spawn(move || { let got = update::download(&r); bg.send(Msg::Downloaded(r, got)) }); }
+            Next::Offer => self.unfold_update(), // asked for by hand: the bar, whole again
+            Next::Ask(r) => self.d.update_note = Some((r, None)),
+            Next::Failed(r, e) => {
+                self.d.settings_win.update = format!("File Labs {} couldn't be downloaded.", r.version);
+                self.say(self.d.settings_win.update.clone());
+                self.d.update_note = Some((r, Some(e)));
+            }
+        }
+        self.tray_update();
+    }
+
+    pub fn window_open(&self) -> bool { shell::is_window_visible(self.hwnd) && !shell::is_minimized(self.hwnd) }
+
+    fn unfold_update(&mut self) { self.s.update_later.clear(); self.s.dirty = true; }
+
+    fn tray_update(&self) {
+        if let Some(h) = &self.host { h.tray_install(self.updates.ready.as_ref().map(|(r, _)| r).or(self.d.update_note.as_ref().map(|(r, _)| r)).map(|r| r.version.as_str())); }
+    }
+
+    /// Install, from the sidebar, Settings or the icon by the clock: the file is checked again,
+    /// then the installer runs on a worker. The window stays until the installer is past its UAC question.
+    pub fn install_update(&mut self, ctx: &egui::Context) {
+        let Some((r, path)) = self.updates.ready.clone() else { // not here yet (the bar said why): download, then install
+            if let Some((r, _)) = self.d.update_note.take() { self.bg.send(Msg::UpdateNow(r)); }
+            return;
+        };
+        if std::mem::replace(&mut self.installing, true) { return; }
+        self.d.not_installed = false;
+        self.save_all(ctx); // the installer closes this copy
+        self.say(format!("Installing File Labs {}\u{2026}", r.version));
+        let bg = self.bg.clone();
         std::thread::spawn(move || {
-            let text = format!("File Labs {} is available (you have {VERSION}).\n\nUpdate now? It downloads, is checked against what GitHub published, installs and opens again in about ten seconds.", n.version);
-            if shell::ask(owner, &text, "File Labs") { bg.send(Msg::UpdateNow(n)); }
+            shell::com_init_sta();
+            let mark = format!("FileLabsInstalling-{}", std::env::var("USERNAME").unwrap_or_default());
+            let ended = update::install(&r, &path, |p| shell::run_setup(p, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART", &mark, || bg.send(Msg::SetupRunning)));
+            bg.send(Msg::SetupEnded(ended));
         });
+    }
+
+    fn setup_ended(&mut self, ended: Result<(), update::Install>) {
+        self.installing = false;
+        match ended {
+            // No at the permission question, or the installer didn't start: said in the sidebar's bar
+            Ok(()) | Err(update::Install::NotStarted) => {
+                self.say("Update not installed");
+                self.d.not_installed = true;
+                self.unfold_update();
+            }
+            Err(update::Install::Changed) => {
+                self.updates.forget();
+                self.tray_update();
+                self.say("The downloaded update had changed on the disk, so it was deleted. Downloading it again.");
+                self.check_update(false);
+            }
+        }
     }
 
     /// QuickLook follows the selection once it was asked for something, as it follows Explorer's.
@@ -382,19 +455,16 @@ impl App {
                     self.status = format!("Downloading File Labs {}\u{2026}", r.version);
                     let bg = self.bg.clone();
                     std::thread::spawn(move || bg.send(match update::download(&r) {
-                        Ok(path) => Msg::Setup(path),
-                        Err(e) => Msg::Error("Update", format!("File Labs {} couldn't be downloaded.\n{e}", r.version)),
+                        Ok(path) => Msg::Setup(r, path),
+                        Err(e) => Msg::Downloaded(r, Err(e)),
                     }));
                 }
-                Msg::Setup(path) => {
-                    self.s.save();
-                    // the installer waits for this copy to close, then installs and starts File Labs again
-                    if shell::start(&path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { self.host_event(shell::HostEvent::Quit, ctx); }
-                    else { self.inform("Update", "The installer didn't start.".into()); }
-                }
+                Msg::SetupRunning => self.host_event(shell::HostEvent::Quit, ctx),
+                Msg::SetupEnded(ended) => self.setup_ended(ended),
+                Msg::Setup(r, path) => { self.updates.ready = Some((r, path)); self.install_update(ctx); }
+                Msg::Downloaded(r, got) => { let next = self.updates.downloaded(r, got); self.update_next(next); }
                 Msg::DupFolder(add, path) => dialogs::dup_folder(self, add, path),
                 Msg::BinStatus(text) => self.d.bin_status(text),
-                Msg::DeleteForever(paths) => self.confirmed(crate::dialogs::Confirmed::Delete(paths)),
                 Msg::Picked(path) => { self.s.bg_image = path; self.s.dirty = true; }
                 Msg::Remember(e, journal) => self.remember(e, journal),
                 Msg::Undone(e, left, gone, changed, error) => self.undone(e, left, gone, changed, error),
@@ -447,7 +517,7 @@ impl App {
             Act::Recent(side, what) => { let (copy, dest) = (what.starts_with('c'), what[1..].to_string()); self.transfer(side, if copy { ferry::Kind::Copy } else { ferry::Kind::Move }, dest); }
             Act::Window(w) => match w {
                 Win::Drag => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
-                Win::Menu => chrome::system_menu(self.hwnd),
+                Win::Menu => chrome::system_menu(self.hwnd, self.th.light),
                 Win::Maximize => { self.maximized = !self.maximized; ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized)); }
                 Win::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Win::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -489,6 +559,7 @@ impl App {
         let side = self.active;
         let pasted = self.ctrl_v();
         let tabs = std::mem::take(&mut self.tab_keys);
+        if self.d.question_up.is_some() { return; } // a question inside the window has the keys
         // a menu is open: the keys are its own (Esc closes it, the list underneath stays still)
         if ctx.is_context_menu_open() || ctx.memory(|m| m.any_popup_open()) { return; }
         // the modifiers must be exactly these: Ctrl+T is not Ctrl+Shift+T
@@ -657,6 +728,7 @@ impl eframe::App for App {
         if self.menu_ext.is_some() && !ctx.is_context_menu_open() { self.menu_ext = None; } // the menu closed: the extensions go
         dialogs::draw(self, ctx);
         quickview::draw(self, ctx);
+        if std::mem::take(&mut self.install_wanted) { self.install_update(ctx); }
         chrome::resize_edges(ctx, self.maximized);
 
         if self.panes[0].listed && self.frames > 1 { bench::trace_once("rows on screen"); }

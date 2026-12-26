@@ -16,7 +16,6 @@ pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// What a worker thread hands back to the UI thread.
 pub enum Msg {
     Error(&'static str, String), // a failure shown in a box with this title, as File Labs does
-    DeleteForever(Vec<std::path::PathBuf>), // Windows' question said Yes
     Loaded { side: usize, version: u64, result: Result<Loaded, String>, select: Option<String> },
     Patched { side: usize, version: u64, remeasure: bool, cached: bool }, // cached: the rows came from the read-ahead cache
     Sorted { side: usize, listing: u64, sort: Sort, order: Vec<u32> },
@@ -37,8 +36,11 @@ pub enum Msg {
     BgImage(String, Option<egui::ColorImage>), // the picture behind the panes, read and blurred (its key: path and blur)
     Host(shell::HostEvent),
     Update(Result<Option<crate::update::Release>, String>, bool), // the latest release when newer; asked from Settings (true)
-    UpdateNow(crate::update::Release),        // Yes to installing it
-    Setup(PathBuf),                           // its installer, downloaded and checked
+    UpdateNow(crate::update::Release),        // Yes to a copy that doesn't download by itself
+    SetupRunning,                             // the installer is past its UAC question: close
+    SetupEnded(Result<(), crate::update::Install>), // it ended and this copy still runs: not installed
+    Downloaded(crate::update::Release, Result<std::path::PathBuf, String>), // the installer fetched in the background
+    Setup(crate::update::Release, std::path::PathBuf), // that download, checked: run it
     DupFolder(bool, PathBuf),                 // Duplicates: a folder picked to search too (true), or to move the copies into
     BinStatus(String),                        // the Recycle Bin window's status line
     Picked(String),

@@ -84,6 +84,13 @@ impl Script {
                     "rclick" => self.click(pos2(num(1), num(2)), PointerButton::Secondary, 1, Modifiers::NONE),
                     "mclick" => self.click(pos2(num(1), num(2)), PointerButton::Middle, 1, Modifiers::NONE),
                     "move" => self.frames.push_back(Frame { events: vec![Event::PointerMoved(pos2(num(1), num(2)))], mods: Modifiers::NONE }),
+                    "drag" => { // drag <x> <y> <dx> <dy>: taken at a place and let go further on
+                        let (from, to, none) = (pos2(num(1), num(2)), pos2(num(1) + num(3), num(2) + num(4)), Modifiers::NONE);
+                        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: none };
+                        for e in [Event::PointerMoved(from), press(from, true), Event::PointerMoved(from.lerp(to, 0.5)), Event::PointerMoved(to), press(to, false)] {
+                            self.frames.push_back(Frame { events: vec![e], mods: none });
+                        }
+                    }
                     "clickrow" => self.click(row(1), PointerButton::Primary, 1, mods_of(&w[3..])),
                     "dclickrow" => self.click(row(1), PointerButton::Primary, 2, Modifiers::NONE),
                     "rclickrow" => self.click(row(1), PointerButton::Secondary, 1, Modifiers::NONE),
@@ -138,6 +145,23 @@ impl Script {
                     _ => { app.d.close_top(); }
                 },
                 "shot" => { self.shot = Some(w[1].to_string()); ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default())); }
+                // the update's windows without a network or an installer: fakeupdate <notice|offer|ask|fail|declined>
+                "fakeupdate" => {
+                    let r = crate::update::Release { version: "9.9.9".into(), url: String::new(), size: 1, sha256: Some("0".into()),
+                        notes: "Updates download by themselves now, and File Labs' questions wear its own theme.".into() };
+                    let file = self.out.join("FileLabs-9.9.9-setup.exe"); // not one byte long: pressing Install would delete it, never run it
+                    let _ = std::fs::write(&file, b"not an installer");
+                    if w[1] != "offer" && w[1] != "declined" { app.updates.forget(); }
+                    let next = match w[1] {
+                        "ask" => app.updates.found(r.clone(), true, false),
+                        "declined" => { app.setup_ended(Ok(())); crate::update::Next::Nothing } // the permission question answered No
+                        "fail" => crate::update::Next::Failed(r.clone(), "The download is incomplete.".into()),
+                        "offer" => app.updates.found(r.clone(), true, true),
+                        _ => { app.updates.found(r.clone(), false, true); app.updates.downloaded(r.clone(), Ok(file)) }
+                    };
+                    app.update_next(next);
+                }
+                "minimize" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 "editor" => if let Some(e) = &mut app.d.editor { e.test(w[1], line.splitn(3, ' ').nth(2).unwrap_or("")); },
                 "dupesall" => app.d.dupes_all(),
                 // rows for the Recycle Bin window without touching the real bin: only their selection is tested

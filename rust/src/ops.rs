@@ -797,16 +797,22 @@ impl App {
             let rest = if forever || paths.len() == n_all { String::new() } else { format!(" The other {} go to the Recycle Bin.", n_all - paths.len()) };
             let net = paths.iter().all(|p| shell::is_remote(p));
             let detail = if forever { "They will not go to the Recycle Bin.".to_string() } else { format!("{}, so this can't be undone.{rest}", if net { "Network folders have no Recycle Bin" } else { "The Recycle Bin is turned off on this drive" }) };
-            // with the sound on, Windows' own question (Yes the default, as Explorer's); off, File Labs' silent one
-            if self.s.delete_sound {
-                let (bg, owner, q) = (self.bg.clone(), self.hwnd, format!("Permanently delete {what}?\n\n{detail}"));
-                std::thread::spawn(move || if shell::ask_warning(owner, &q, "Delete permanently", true) { bg.send(Msg::DeleteForever(paths)); });
-            } else { self.d.confirm(format!("Permanently delete {what}?\n{detail}"), Confirmed::Delete(paths)); }
+            // with the sound on, Windows' warning sound with the question, as before
+            if self.s.delete_sound { windows_sound("SystemExclamation"); }
+            self.d.confirm(format!("Permanently delete {what}?\n{detail}"), Confirmed::Delete(paths));
         }
     }
 
     pub fn confirmed(&mut self, what: Confirmed) {
         match what {
+            Confirmed::BinDelete(ids) => {
+                let bg = self.bg.clone();
+                std::thread::spawn(move || { bg.send(Msg::BinStatus(crate::dialogs::one_by_one(&ids, "Deleting", "Deleted", shell::bin_delete, &bg))); bg.send(Msg::Bin(shell::bin_list())); });
+            }
+            Confirmed::EmptyBin(owner) => {
+                let bg = self.bg.clone();
+                std::thread::spawn(move || { bg.send(Msg::BinStatus(match shell::bin_empty(owner) { Ok(()) => String::new(), Err(e) => e })); bg.send(Msg::Bin(shell::bin_list())); });
+            }
             Confirmed::Delete(paths) => {
                 let (n, sound) = (paths.len(), self.s.delete_sound);
                 work_boxed(&self.bg, "Delete", move || shell::delete_forever(&paths).map(|_| { if sound { windows_sound("EmptyRecycleBin"); } format!("{} deleted", plural(n, "item")) }));
@@ -1045,11 +1051,8 @@ impl App {
         egui::pos2(pt[0] as f32, pt[1] as f32) / ctx.pixels_per_point()
     }
 
-    /// An error in Windows' own box over the window (asked off the UI thread, which keeps drawing).
-    pub fn inform(&mut self, title: &'static str, text: String) {
-        let owner = self.hwnd;
-        std::thread::spawn(move || shell::inform(owner, &text, title));
-    }
+    /// An error in File Labs' own box over the window; several wait their turn.
+    pub fn inform(&mut self, title: &'static str, text: String) { self.d.messages.push_back((title, text)); }
 
     /// Pins folders to the list in use, before the pin under `at` (after the last one below them all); one already
     /// pinned moves there.
