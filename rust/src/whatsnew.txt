@@ -1,6 +1,10 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.20 | 2026-12-28 | A click on the address selects all of it
+**Fixed**
+- Clicking the empty part of the address, or pressing Ctrl+L, selects the whole path again, so what you type or paste replaces it. Since 2.0 the text was added to the end of the old path. A second click still puts the cursor where you want it.
+
 ## 2.0.19 | 2026-12-28 | What's new closes again, and a quiet icon by the clock
 **Fixed**
 - What's new could stand still, with neither its X nor Close answering, while the main window was hidden next to the clock. The same went for every other File Labs window left open then. They all work now.

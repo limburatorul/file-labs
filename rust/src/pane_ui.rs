@@ -343,7 +343,13 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     if let Some(text) = &mut p.edit_path {
         let id = Id::new(("path", p.side));
         let resp = ui.put(path_rect.shrink2(vec2(0.0, 3.0)), egui::TextEdit::singleline(text).id(id).lock_focus(true).font(theme::ui_font(12.0)).desired_width(path_rect.width()));
-        if p.edit_focus { resp.request_focus(); p.edit_focus = false; }
+        if p.edit_focus { // the whole path chosen: typing replaces it
+            p.edit_focus = false;
+            resp.request_focus();
+            let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+            st.store(ui.ctx(), id);
+        }
         // suggestions: the folders that start with what is typed after the last backslash (a server's shares after \\server\);
         // Up and Down pick one, Tab completes it, Enter goes to it
         let mut picked = None;
