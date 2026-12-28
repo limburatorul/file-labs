@@ -205,7 +205,6 @@ impl App {
             cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), tab_keys: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
             last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, updates: Default::default(), installing: false, install_wanted: false, tray_start, s,
         };
-        app.d.whats_new = news_due(&mut app.s, tray_start);
         // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
         if !path.is_empty() { app.open_path(0, &path); }
         app
@@ -282,8 +281,12 @@ impl App {
     fn host_event(&mut self, e: shell::HostEvent, ctx: &egui::Context) {
         match e {
             shell::HostEvent::Show => {
-                if std::mem::take(&mut self.tray_start) && self.s.maximized { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
-                self.d.whats_new |= news_due(&mut self.s, false);
+                if std::mem::take(&mut self.tray_start) {
+                    // again: a program that keeps windows clear of its own bar may have moved it off-screen since
+                    let at = self.s.window.filter(|w| on_screen(*w)).map_or(egui::pos2(100.0, 60.0), |w| egui::pos2(w[0], w[1]));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+                    if self.s.maximized { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
+                }
                 ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) }); // the keyboard to the list
                 ctx.request_repaint();
             }
@@ -732,6 +735,10 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.th.window)).show(ctx, |ui| chrome::layout(self, ui, &mut acts));
         for a in acts { self.act(a, ctx); }
         if self.menu_ext.is_some() && !ctx.is_context_menu_open() { self.menu_ext = None; } // the menu closed: the extensions go
+        // once the window has its place: What's new opens in the middle of it
+        if self.frames > 1 && ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| on_screen([r.left(), r.top(), r.width(), r.height()])) {
+            self.d.whats_new |= news_due(&mut self.s, self.tray_start);
+        }
         dialogs::draw(self, ctx);
         quickview::draw(self, ctx);
         if std::mem::take(&mut self.install_wanted) { self.install_update(ctx); }

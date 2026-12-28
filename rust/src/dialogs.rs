@@ -193,7 +193,7 @@ fn eta(secs: f64) -> String {
 
 /// Where one of them is, and the look its backdrop was last set for.
 #[derive(Default)]
-pub struct Win { pub(crate) hwnd: isize, center: Option<egui::Pos2>, h: f32, look: Option<(String, i32, String)> }
+pub struct Win { pub(crate) hwnd: isize, center: Option<egui::Pos2>, room: Option<egui::Vec2>, h: f32, look: Option<(String, i32, String)> }
 
 /// What every one of them takes from the app: the theme, and the backdrop behind it.
 pub(crate) struct Look { th: theme::Theme, kind: u32, key: (String, i32, String), main: isize }
@@ -207,6 +207,9 @@ pub(crate) fn os_window(ctx: &egui::Context, wins: &mut HashMap<&'static str, Wi
              size: [f32; 2], min: Option<[f32; 2]>, pad: egui::Margin, body: impl FnOnce(&mut egui::Ui)) -> bool {
     let win = wins.entry(key).or_default();
     let center = *win.center.get_or_insert_with(|| ctx.input(|i| i.viewport().outer_rect).map(|r| r.center()).unwrap_or(egui::pos2(800.0, 500.0)));
+    // no bigger than the screen it opens on, or its title bar and its buttons are out of reach (1080p at 150%)
+    let room = *win.room.get_or_insert_with(|| ctx.input(|i| i.viewport().monitor_size).map_or(egui::Vec2::INFINITY, |m| m - egui::vec2(40.0, 80.0)));
+    let size = [size[0].min(room.x), size[1].min(room.y - TITLE_H)];
     let fit = size[1] == 0.0;
     let h = if !fit { size[1] + TITLE_H } else if win.h > 0.0 { win.h } else { 160.0 };
     let mut b = egui::ViewportBuilder::default().with_title(title).with_inner_size([size[0], h]).with_position(center - egui::vec2(size[0], h) / 2.0)

@@ -1,6 +1,14 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.19 | 2026-12-28 | What's new closes again, and a quiet icon by the clock
+**Fixed**
+- What's new could stand still, with neither its X nor Close answering, while the main window was hidden next to the clock. The same went for every other File Labs window left open then. They all work now.
+- Hidden next to the clock, File Labs kept one processor core busy all the time. Now it uses next to nothing, which also spares a laptop's battery.
+- Quit in the menu of the icon by the clock closes File Labs even while its window is hidden.
+- Started next to the clock, the main window could open outside the screen. It opens where you left it.
+- Windows such as What's new are never larger than the screen, so their title bar and buttons stay within reach on a small one.
+
 ## 2.0.18 | 2026-12-26 | An update leaves File Labs as it was
 - After an update, File Labs comes back the way it was: with its window if it was open, only next to the clock if it sat there, and not at all if it was closed.
 - What's new waits until you open the window.
