@@ -467,3 +467,26 @@ mod setup_tests {
         assert!(!run_setup(Path::new("C:\\no\\such\\setup.exe"), "", &mark, || {}));
     }
 }
+
+/// Whether the graphics driver brings OpenGL. Without one (a server, a virtual machine, some remote sessions) Windows
+/// has only its own OpenGL 1.1, too old to draw the windows with.
+pub fn has_opengl() -> bool {
+    use windows::Win32::Graphics::{Gdi::*, OpenGL::*};
+    unsafe {
+        let size = std::mem::size_of::<PIXELFORMATDESCRIPTOR>() as u16;
+        let want = PIXELFORMATDESCRIPTOR { nSize: size, nVersion: 1, dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, iPixelType: PFD_TYPE_RGBA, cColorBits: 32, ..Default::default() };
+        let mut got = PIXELFORMATDESCRIPTOR::default();
+        let dc = GetDC(None);
+        let i = ChoosePixelFormat(dc, &want);
+        let found = i != 0 && DescribePixelFormat(dc, i, size as u32, Some(&mut got)) != 0;
+        ReleaseDC(None, dc);
+        found && (got.dwFlags.0 & PFD_GENERIC_FORMAT.0 == 0 || got.dwFlags.0 & PFD_GENERIC_ACCELERATED.0 != 0)
+    }
+}
+
+/// A plain Windows message, for when there is no window of ours to say it in.
+pub fn message(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+    let (title, text) = (windows::core::HSTRING::from(title), windows::core::HSTRING::from(text));
+    unsafe { MessageBoxW(None, &text, &title, MB_ICONERROR); }
+}

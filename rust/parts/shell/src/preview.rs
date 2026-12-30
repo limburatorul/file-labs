@@ -7,6 +7,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -58,10 +59,15 @@ impl Media {
     pub fn open(path: &std::path::Path, play: bool) -> std::result::Result<Media, String> {
         unsafe {
             let go = || -> Result<Media> {
-                MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+                // asked for by name: linked in, a Windows without Media Foundation (a server, an N edition) would not start File Labs at all
+                let mf = LoadLibraryW(w!("mfplat.dll"))?;
+                let (Some(start), Some(create)) = (GetProcAddress(mf, s!("MFStartup")), GetProcAddress(mf, s!("MFCreateAttributes"))) else { return Err(E_FAIL.into()) };
+                let start: unsafe extern "system" fn(u32, u32) -> HRESULT = std::mem::transmute(start);
+                let create: unsafe extern "system" fn(*mut Option<IMFAttributes>, u32) -> HRESULT = std::mem::transmute(create);
+                start(MF_VERSION, MFSTARTUP_FULL).ok()?;
                 let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
                 let mut attrs = None;
-                MFCreateAttributes(&mut attrs, 2)?;
+                create(&mut attrs, 2).ok()?;
                 let attrs = attrs.ok_or_else(|| Error::from(E_FAIL))?;
                 let notify: IMFMediaEngineNotify = Quiet.into();
                 attrs.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;

@@ -156,15 +156,19 @@ fn main() -> eframe::Result {
     // renderer: eframe's default is wgpu once both are built in, and OpenGL must stay OpenGL (see-through)
     let mut options = eframe::NativeOptions { viewport, persist_window: false, vsync: false, renderer: eframe::Renderer::Glow, ..Default::default() };
     // DirectX or Vulkan when picked in Settings and the PC has a GPU for it; OpenGL otherwise
-    let backends = match s.renderer.as_str() { "directx" => Some(wgpu::Backends::DX12), "vulkan" => Some(wgpu::Backends::VULKAN), _ => None }
-        .filter(|&b| !wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: b, ..Default::default() }).enumerate_adapters(b).is_empty());
+    // (and DirectX on a PC without OpenGL: Windows' own software drawing does it there, even with no graphics card)
+    let usable = |b: &wgpu::Backends| !wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: *b, ..Default::default() }).enumerate_adapters(*b).is_empty();
+    let backends = match s.renderer.as_str() { "directx" => Some(wgpu::Backends::DX12), "vulkan" => Some(wgpu::Backends::VULKAN), _ => None }.filter(usable)
+        .or_else(|| (!shell::has_opengl()).then_some(wgpu::Backends::DX12).filter(usable));
     if let Some(backends) = backends {
         options.renderer = eframe::Renderer::Wgpu;
         options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
             instance_descriptor: wgpu::InstanceDescriptor { backends, ..Default::default() }, ..Default::default() });
         SEE_THROUGH.store(false, std::sync::atomic::Ordering::Relaxed); // their swapchains on Windows are opaque
     }
-    eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))))
+    let ran = eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))));
+    if let Err(e) = &ran { shell::message("File Labs", &format!("File Labs could not open its window on this PC.\n\n{e}")); }
+    ran
 }
 
 impl App {

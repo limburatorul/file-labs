@@ -16,6 +16,7 @@ features = [
   "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Imaging",
+  "Win32_Graphics_OpenGL",
   "Win32_Media_MediaFoundation",
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_Foundation",

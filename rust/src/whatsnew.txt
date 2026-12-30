@@ -1,6 +1,12 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.21 | 2026-12-30 | File Labs starts on servers and PCs without a graphics card
+**Fixed**
+- On a Windows without a graphics driver, such as a server or a virtual machine, File Labs closed right after starting and said nothing. It now switches to DirectX there by itself. The window is solid in that case, not see-through.
+- File Labs also starts on a Windows without Media Foundation, which is optional on Windows Server. Only the video and sound preview needs it.
+- If File Labs can't open its window, it now tells you why.
+
 ## 2.0.20 | 2026-12-28 | A click on the address selects all of it
 **Fixed**
 - Clicking the empty part of the address, or pressing Ctrl+L, selects the whole path again, so what you type or paste replaces it. Since 2.0 the text was added to the end of the old path. A second click still puts the cursor where you want it.
