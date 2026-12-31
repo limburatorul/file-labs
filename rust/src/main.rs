@@ -168,6 +168,7 @@ fn main() -> eframe::Result {
     }
     let ran = eframe::run_native("File Labs", options, Box::new(move |cc| Ok(Box::new(App::new(cc, s, started, host, path, tray_start)))));
     if let Err(e) = &ran { shell::message("File Labs", &format!("File Labs could not open its window on this PC.\n\n{e}")); }
+    if ran.is_ok() { shell::leave(); }
     ran
 }
 
@@ -299,7 +300,7 @@ impl App {
             shell::HostEvent::Quit => {
                 QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                 if shell::is_window_visible(self.hwnd) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
-                else { if let Some(h) = &self.host { h.tray(false); } std::process::exit(0); } // hidden: all was saved when it hid
+                else { if let Some(h) = &self.host { h.tray(false); } shell::leave(); } // hidden: all was saved when it hid
             }
         }
     }

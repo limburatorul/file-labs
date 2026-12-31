@@ -484,6 +484,14 @@ pub fn has_opengl() -> bool {
     }
 }
 
+/// Ends the program at once, once all is saved. A plain exit lets every loaded DLL tidy up first, and Windows' PDF
+/// reader frees its Direct3D device there: an AMD driver crashes in that, so the exit code read as a crash.
+pub fn leave() -> ! {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    unsafe { let _ = TerminateProcess(GetCurrentProcess(), 0); }
+    std::process::exit(0)
+}
+
 /// A plain Windows message, for when there is no window of ours to say it in.
 pub fn message(title: &str, text: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};

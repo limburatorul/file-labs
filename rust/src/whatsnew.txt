@@ -1,6 +1,10 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.23 | 2026-12-31 | A clean exit after a PDF preview
+**Fixed**
+- After you previewed a PDF, File Labs ended with an error code when it closed. Nothing was lost and nothing showed on screen, but Windows recorded the exit as a crash. Seen on a PC with an AMD graphics card. It now closes cleanly.
+
 ## 2.0.22 | 2026-12-31 | Previews no longer stop the window
 **Fixed**
 - Previewing a Word or Excel file stopped the whole window while Office started: 3.3 seconds for a Word file and 1.6 for an Excel one on the PC I measured on. The preview now loads on the side and File Labs keeps answering. Until the document appears you see its icon and details.
