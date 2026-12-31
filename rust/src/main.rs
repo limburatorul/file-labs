@@ -456,7 +456,7 @@ impl App {
                 Msg::Select { side, names } => { self.panes[side].pending_select = Some(names); self.panes[side].apply_pending(); }
                 Msg::Hash { path, result } => self.d.hash_done(path, result),
                 Msg::Dupes(groups) => self.d.dupes_done(groups),
-                Msg::Preview(id, content) => self.qv.loaded(id, content, ctx),
+                Msg::Preview(id, size, content) => self.qv.loaded(id, size, content, ctx),
                 Msg::Drives(d) => self.drives = d,
                 Msg::Bin(items) => self.d.bin_loaded(items),
                 Msg::BgImage(key, img) => if key == self.bg_asked {
@@ -775,6 +775,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(h) = &self.host { h.tray(false); }
+        self.qv.end();
         for i in 0..2 { self.panes[i].save_tabs(&mut self.s); }
         self.s.save();
         self.passes.sizes.save();

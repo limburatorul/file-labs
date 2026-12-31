@@ -1,6 +1,14 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.22 | 2026-12-31 | Previews no longer stop the window
+**Fixed**
+- Previewing a Word or Excel file stopped the whole window while Office started: 3.3 seconds for a Word file and 1.6 for an Excel one on the PC I measured on. The preview now loads on the side and File Labs keeps answering. Until the document appears you see its icon and details.
+- Previewing a font (.ttf or .otf) closed File Labs. The sample shows now, and a damaged font file no longer closes it either.
+- A long PDF shows its first page right away and the rest as they are drawn. Before, nothing appeared until the first 100 pages were ready.
+- A large text file is drawn only as far as the lines on screen, so opening and scrolling it stay smooth.
+- Moving on before a preview is ready stops the work on the file you left.
+
 ## 2.0.21 | 2026-12-30 | File Labs starts on servers and PCs without a graphics card
 **Fixed**
 - On a Windows without a graphics driver, such as a server or a virtual machine, File Labs closed right after starting and said nothing. It now switches to DirectX there by itself. The window is solid in that case, not see-through.

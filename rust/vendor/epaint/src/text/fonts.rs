@@ -196,6 +196,12 @@ impl Default for FontTweak {
 
 // ----------------------------------------------------------------------------
 
+/// Whether `bytes` are a font this crate can take; one that isn't panics once added (File Labs: a broken .ttf previewed)
+pub fn font_ok(bytes: &[u8]) -> bool {
+    use ab_glyph::Font as _;
+    ab_glyph::FontRef::try_from_slice(bytes).is_ok_and(|f| f.units_per_em().is_some_and(|u| (16.0..=16384.0).contains(&u)))
+}
+
 fn ab_glyph_font_from_font_data(name: &str, data: &FontData) -> ab_glyph::FontArc {
     match &data.font {
         std::borrow::Cow::Borrowed(bytes) => {

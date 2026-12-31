@@ -1,6 +1,7 @@
 //! FLR_TEST=<script>: the app drives itself with made-up keys and clicks, fed to egui where the real ones arrive, so the
 //! same handlers run; nothing touches the real keyboard, mouse or clipboard. One step per line:
 //!   key Ctrl+Shift+T | text hello | wait 500 | shot name | state tag | cmd Zip | nav L path | quit
+//!   gap name: the longest time between two frames since the last one (the window not answering)
 //!   clickrow L 3 [Ctrl|Shift] | dclickrow L 3 | rclickrow L 3 | clickcol L 3 | band L 12 3 | click x y | rclick x y | mclick x y | move x y | scroll L -300
 //! Pictures and the log go to FLR_TEST_OUT.
 use std::collections::VecDeque;
@@ -24,6 +25,7 @@ pub struct Script {
     shot: Option<String>,
     pub real: bool,    // FLR_TEST_REAL: the input is real (sent from outside); the script only waits and reports
     todo: Vec<String>, // steps that need the whole app: run at the end of the frame
+    frame_at: Instant, gap: f64, // the last frame's start, and the longest wait for one, in ms
 }
 
 const CMDS: [Cmd; 53] = [Cmd::Open, Cmd::OpenNewTab, Cmd::OpenWith, Cmd::Edit, Cmd::QuickView, Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteInto, Cmd::CopyPath, Cmd::CopyName,
@@ -48,7 +50,7 @@ impl Script {
         let _ = std::fs::create_dir_all(&out);
         let lines = std::fs::read_to_string(file).ok()?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
         let log = std::fs::File::create(out.join("log.txt")).ok()?;
-        Some(Script { lines, frames: VecDeque::new(), wait: Instant::now() + Duration::from_millis(1200), out, log, shot: None, real: std::env::var("FLR_TEST_REAL").is_ok(), todo: Vec::new() })
+        Some(Script { lines, frames: VecDeque::new(), wait: Instant::now() + Duration::from_millis(1200), out, log, shot: None, real: std::env::var("FLR_TEST_REAL").is_ok(), todo: Vec::new(), frame_at: Instant::now(), gap: 0.0 })
     }
 
     fn click(&mut self, at: Pos2, button: PointerButton, times: usize, mods: Modifiers) {
@@ -61,6 +63,8 @@ impl Script {
 
     /// Before each frame: the next made-up input, if it is time for it.
     pub fn feed(&mut self, app: &App, raw: &mut egui::RawInput) {
+        self.gap = self.gap.max(self.frame_at.elapsed().as_secs_f64() * 1000.0);
+        self.frame_at = Instant::now();
         if !self.real { raw.focused = true; }
         if self.frames.is_empty() && self.shot.is_none() && Instant::now() >= self.wait {
             if let Some(line) = self.lines.pop_front() {
@@ -167,6 +171,7 @@ impl Script {
                 // rows for the Recycle Bin window without touching the real bin: only their selection is tested
                 "binfake" => app.d.bin_loaded((0..w[1].parse().unwrap_or(10)).map(|i| shell::BinItem { id: format!("fake-{i}"), name: format!("test-{i:02}.txt"),
                     original: std::path::PathBuf::from(format!(r"C:\test\test-{i:02}.txt")), deleted: std::time::SystemTime::now(), size: 1000 + i as u64, is_dir: false }).collect()),
+                "gap" => { let _ = writeln!(self.log, "gap {} {:.0}", w.get(1).unwrap_or(&""), self.gap); self.gap = 0.0; }
                 "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 "droptarget" => { // where a drop on row <n> would go: on its name, or in the strip right of the columns
                     let p = &app.panes[side];

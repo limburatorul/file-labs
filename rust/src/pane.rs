@@ -28,7 +28,7 @@ pub enum Msg {
     Select { side: usize, names: Vec<String> },
     Hash { path: String, result: Result<String, String> },
     Dupes(Vec<Vec<tools::dupes::DupFile>>),
-    Preview(u64, crate::quickview::Content),
+    Preview(u64, String, crate::quickview::Content),
     Drives(Vec<shell::Drive>),
     Bin(Vec<shell::BinItem>),
     TreeKids(String, Vec<String>), // a folder's subfolders, for the sidebar's Folders tree

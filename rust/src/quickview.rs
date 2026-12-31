@@ -15,22 +15,24 @@ pub enum Content {
     Text(String), Image(egui::ColorImage), Info(Rows, Option<egui::ColorImage>), Font(String, String, Vec<u8>),
     Pdf(u32, Vec<egui::ColorImage>), Backup(crate::backups::Info, String, String), Media(bool, Rows, Option<egui::ColorImage>, Option<(String, String, Option<egui::ColorImage>)>), Handler(u128, Rows, Option<egui::ColorImage>),
 }
-enum Shown { Backup(crate::backups::Info, String, String), Text(String), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>, Option<(String, String, Option<TextureHandle>)>), Handler(u128, Rows, Option<TextureHandle>) }
+enum Shown { Backup(crate::backups::Info, String, String), Text(Vec<String>, usize), Image(TextureHandle), Info(Rows, Option<TextureHandle>), Font(String, String), Pdf(u32, Vec<TextureHandle>), Media(bool, Rows, Option<TextureHandle>, Option<(String, String, Option<TextureHandle>)>), Handler(u128, Rows, Option<TextureHandle>) }
 
 #[derive(Default)]
 struct View {
     path: String, id: u64, shown: Option<Shown>, size: String,
     // its player and preview handler: COM objects of the UI thread, gone with the file
     media: Option<shell::Media>, frame: Option<TextureHandle>, handler: Option<(shell::Handler, [i32; 4])>, failed: Option<String>,
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>, // set once another file took its place: its reading stops
 }
 impl View {
     /// The player and the handler let go (a new file, the window closed).
-    fn stop(&mut self) { self.media = None; self.frame = None; self.handler = None; self.failed = None; }
+    fn stop(&mut self) { self.gone.store(true, std::sync::atomic::Ordering::Relaxed); self.media = None; self.frame = None; self.handler = None; self.failed = None; }
 }
 
 #[derive(Default)]
 pub struct QuickView {
     pub open: bool, pub wide: bool, win: View, side: View, next: u64,
+    busy: std::sync::Arc<std::sync::atomic::AtomicUsize>, // files being read now
 }
 
 const VIDEO: [&str; 11] = ["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "mpg", "mpeg", "3gp", "ts"];
@@ -39,7 +41,8 @@ const AUDIO: [&str; 8] = ["mp3", "wav", "wma", "m4a", "aac", "flac", "ogg", "opu
 const RENDERED: [&str; 7] = ["html", "htm", "mht", "mhtml", "svg", "rtf", "md"];
 const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico"];
 
-fn read(path: &str) -> Content {
+/// `page`: a PDF's pages go through it one by one as they are drawn; false from it stops the reading.
+fn read(path: &str, page: &dyn Fn(Content) -> bool) -> Content {
     let p = Path::new(path);
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let meta = std::fs::metadata(p).ok();
@@ -63,8 +66,8 @@ fn read(path: &str) -> Content {
         return Content::Media(true, info, thumb(), reel);
     }
     if is_file && ext == "pdf" {
-        match shell::pdf_pages(p, 100) {
-            Ok((count, pngs)) => return Content::Pdf(count, pngs.iter().filter_map(|b| image::load_from_memory(b).ok()).map(|i| { let i = i.to_rgba8(); egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()) }).collect()),
+        match shell::pdf_pages(p, 100, &mut |count, png| image::load_from_memory(&png).ok().is_none_or(|i| { let i = i.to_rgba8(); page(Content::Pdf(count, vec![egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw())])) })) {
+            Ok(count) => return Content::Pdf(count, Vec::new()),
             Err(e) => { info.push(("Error".into(), e)); return Content::Info(info, thumb()); }
         }
     }
@@ -72,6 +75,7 @@ fn read(path: &str) -> Content {
     if is_file && crate::backups::named(path) {
         if let Some(b) = crate::backups::inspect(path, true) {
             let made = b.made.map(|d| d.format("%A, %Y-%m-%d %H:%M:%S").to_string()).or_else(|| meta.as_ref().and_then(|m| m.modified().ok()).map(|t| full_date(filetime_of(t)))).unwrap_or_default();
+            let made = format!("{made} \u{b7} {}", meta.as_ref().map(|m| fmt_size(m.len() as i64)).unwrap_or_default());
             return Content::Backup(b, made, path.to_string());
         }
     }
@@ -103,7 +107,7 @@ fn read(path: &str) -> Content {
         if walk(p, "", &mut rows).is_ok() { return Content::Text(format!("{} entries\n\n{}", rows.len(), rows.join("\n"))); }
     }
     if is_file && ["ttf", "otf"].contains(&ext.as_str()) {
-        if let Ok(b) = std::fs::read(p) { return Content::Font(family_of(&b).unwrap_or_else(|| name_of(path)), path.to_lowercase(), b); }
+        if let Some(b) = std::fs::read(p).ok().filter(|b| egui::epaint::text::font_ok(b)) { return Content::Font(family_of(&b).unwrap_or_else(|| name_of(path)), path.to_lowercase(), b); }
     }
     if is_file && IMAGES.contains(&ext.as_str()) {
         if let Ok(img) = image::open(p) {
@@ -165,28 +169,51 @@ fn family_of(b: &[u8]) -> Option<String> {
 }
 
 impl QuickView {
-    fn load(view: &mut View, next: &mut u64, path: &str, bg: &Bg) {
+    fn load(view: &mut View, next: &mut u64, busy: &std::sync::Arc<std::sync::atomic::AtomicUsize>, path: &str, bg: &Bg) {
+        use std::sync::atomic::Ordering::Relaxed;
         *next += 1;
-        let size = std::fs::metadata(path).map(|m| if m.is_dir() { String::new() } else { fmt_size(m.len() as i64) }).unwrap_or_default();
-        *view = View { path: path.to_string(), id: *next, size, ..Default::default() };
-        let (id, path, bg) = (*next, path.to_string(), bg.clone());
-        std::thread::spawn(move || bg.send(Msg::Preview(id, read(&path))));
+        view.gone.store(true, Relaxed);
+        *view = View { path: path.to_string(), id: *next, ..Default::default() };
+        let (id, path, bg, gone, busy) = (*next, path.to_string(), bg.clone(), view.gone.clone(), busy.clone());
+        std::thread::spawn(move || {
+            // one file at a time: with an arrow key held, every picture passed would be decoded at once. A file left
+            // behind meanwhile is never read; a read that hangs (a share gone quiet) holds the next one 2 s at most
+            let t = std::time::Instant::now();
+            while busy.load(Relaxed) > 0 && !gone.load(Relaxed) && t.elapsed().as_secs() < 2 { std::thread::sleep(std::time::Duration::from_millis(10)); }
+            if gone.load(Relaxed) { return; }
+            busy.fetch_add(1, Relaxed);
+            let size = std::fs::metadata(&path).map(|m| if m.is_dir() { String::new() } else { fmt_size(m.len() as i64) }).unwrap_or_default();
+            let content = read(&path, &|c| { bg.send(Msg::Preview(id, size.clone(), c)); !gone.load(Relaxed) });
+            busy.fetch_sub(1, Relaxed);
+            bg.send(Msg::Preview(id, size, content));
+        });
     }
+
+    /// File Labs closing: nothing of a preview stays behind.
+    pub fn end(&mut self) { self.win.stop(); self.side.stop(); shell::handlers_end(); }
 
     pub fn toggle(&mut self, path: &str, bg: &Bg) {
         self.open = !self.open;
         self.win.stop();
-        if self.open { Self::load(&mut self.win, &mut self.next, path, bg); }
+        if self.open { Self::load(&mut self.win, &mut self.next, &self.busy, path, bg); }
     }
 
-    pub fn loaded(&mut self, id: u64, content: Content, ctx: &egui::Context) {
+    pub fn loaded(&mut self, id: u64, size: String, content: Content, ctx: &egui::Context) {
+        for v in [&mut self.win, &mut self.side] { if v.id == id { v.size = size.clone(); } }
         let tex = |img: egui::ColorImage| ctx.load_texture(format!("preview{id}"), img, egui::TextureOptions::LINEAR);
         if let Content::Text(t) = &content { if crate::pane::wide_text(t) { self.wide = true; } }
         let shown = match content {
-            Content::Text(t) => Shown::Text(t), Content::Image(i) => Shown::Image(tex(i)), Content::Info(rows, i) => Shown::Info(rows, i.map(tex)),
+            Content::Text(t) => { let lines: Vec<String> = t.lines().map(String::from).collect(); let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0); Shown::Text(lines, longest) }
+            Content::Image(i) => Shown::Image(tex(i)), Content::Info(rows, i) => Shown::Info(rows, i.map(tex)),
             // the font joins egui's own under its file name, for this session
             // registered under its path: Regular and Bold share a family name, not a file
-            Content::Pdf(count, pages) => Shown::Pdf(count, pages.into_iter().enumerate().map(|(i, p)| ctx.load_texture(format!("pdf{id}-{i}"), p, egui::TextureOptions::LINEAR)).collect()),
+            Content::Pdf(count, pages) => {
+                // page by page as they are drawn: a hundred at once stopped the window for the time it took to hand them to the GPU
+                let new = pages.into_iter().map(|p| ctx.load_texture(format!("pdf{id}"), p, egui::TextureOptions::LINEAR));
+                let v = if self.win.id == id { &mut self.win } else { &mut self.side };
+                if let (true, Some(Shown::Pdf(_, have))) = (v.id == id, &mut v.shown) { have.extend(new); return; }
+                Shown::Pdf(count, new.collect())
+            }
             Content::Media(video, rows, i, reel) => {
                 // Quick View plays at once; the preview pane waits for a click, or every video passed on the way would start
                 let play = self.win.id == id;
@@ -214,13 +241,22 @@ fn show(ui: &mut Ui, shown: &Option<Shown>, th: &Theme) {
     };
     match shown {
         None => { ui.spinner(); }
-        Some(Shown::Text(text)) => {
+        Some(Shown::Text(lines, longest)) => {
             // File Labs' TextView: Cascadia Mono 12 on a darker ground, 14 around it
             egui::Frame::new().fill(Color32::from_black_alpha(0x59)).inner_margin(14).show(ui, |ui| {
-                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(text).font(egui::FontId::monospace(12.0)).color(Color32::from_white_alpha(0xE6))).extend()));
+                // only the lines in view are laid out: all 256 KB at once held the window for a moment on a slow PC
+                let font = egui::FontId::monospace(12.0);
+                let (row, letter) = ui.fonts(|f| (f.row_height(&font), f.glyph_width(&font, 'm')));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::both().auto_shrink(false).show_rows(ui, row, lines.len(), |ui, range| {
+                    ui.set_min_width(*longest as f32 * letter);
+                    ui.add(egui::Label::new(egui::RichText::new(lines[range].join("\n")).font(font.clone()).color(Color32::from_white_alpha(0xE6))).extend());
+                });
             });
         }
         Some(Shown::Font(name, key)) => {
+            // a font added in this frame is known from the next: drawn before that, egui stops the whole app
+            if !ui.fonts(|f| f.families().contains(&egui::FontFamily::Name(key.as_str().into()))) { ui.spinner(); ui.ctx().request_repaint(); return; }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(24).show(ui, |ui| {
                 ui.label(egui::RichText::new(name).color(th.dim));
                 ui.add_space(12.0);
@@ -235,9 +271,8 @@ fn show(ui: &mut Ui, shown: &Option<Shown>, th: &Theme) {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| egui::Frame::new().inner_margin(20).show(ui, |ui| {
                 ui.label(egui::RichText::new(format!("{} backup", b.app)).font(theme::semibold(16.0)).color(th.fg));
                 ui.add_space(4.0);
-                let size = std::fs::metadata(path).map(|m| fmt_size(m.len() as i64)).unwrap_or_default();
                 let what = if b.unreadable { "" } else if b.encrypted { " \u{b7} encrypted" } else { " \u{b7} not encrypted" };
-                ui.add(egui::Label::new(egui::RichText::new(format!("{made} \u{b7} {size}{what}")).color(Color32::from_white_alpha(0x99))).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(format!("{made}{what}")).color(Color32::from_white_alpha(0x99))).wrap());
                 ui.add_space(12.0);
                 if b.unreadable { ui.add(egui::Label::new(egui::RichText::new("Could not read this backup").color(theme::hex("#F87171"))).wrap()); return; }
                 if b.encrypted { ui.add(egui::Label::new(format!("Encrypted \u{2014} open it in {} with its password", b.app)).wrap()); ui.add_space(12.0); }
@@ -341,8 +376,8 @@ fn live(ui: &mut Ui, v: &mut View, hwnd: isize, th: &Theme, window: bool) -> boo
             let r = ui.max_rect();
             let px = [(r.left() * ppp) as i32, (r.top() * ppp) as i32, (r.right() * ppp) as i32, (r.bottom() * ppp) as i32];
             match &mut v.handler {
-                Some((h, at)) => if *at != px { h.place(px); *at = px; },
-                None => match shell::Handler::open(Path::new(&v.path), *id, hwnd, px) { Ok(h) => v.handler = Some((h, px)), Err(e) => v.failed = Some(e) },
+                Some((h, at)) => if let Some(e) = h.failed() { v.failed = Some(e); } else if *at != px { h.place(px); *at = px; },
+                None => { let ctx = ui.ctx().clone(); v.handler = Some((shell::Handler::open(Path::new(&v.path), *id, hwnd, px, move || ctx.request_repaint()), px)); }
             }
             // under the handler's window, seen only while it starts
             let (rows, thumb) = (rows.clone(), thumb.clone());
@@ -387,7 +422,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     // the pane hidden: its video stops and its handler's window goes with it
     if !app.s.preview && (app.qv.side.media.is_some() || app.qv.side.handler.is_some()) { app.qv.side.stop(); }
     if !app.qv.open { return; }
-    if let Some(path) = current(app) { if path != app.qv.win.path { let qv = &mut app.qv; qv.win.stop(); QuickView::load(&mut qv.win, &mut qv.next, &path, &app.bg); } }
+    if let Some(path) = current(app) { if path != app.qv.win.path { let qv = &mut app.qv; qv.win.stop(); QuickView::load(&mut qv.win, &mut qv.next, &qv.busy, &path, &app.bg); } }
     let v = &app.qv.win;
     let mut title = if v.size.is_empty() { name_of(&v.path) } else { format!("{}  \u{b7}  {}", name_of(&v.path), v.size) };
     if let Some(Shown::Pdf(count, _)) = &v.shown { title += &format!("  \u{b7}  {count} pages"); }
@@ -417,7 +452,7 @@ pub fn pane(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     crate::chrome::window_buttons(ui, rect.right() - 4.0, rect.top() + 4.0, 30.0, &th, app.maximized, acts);
     match current(app) {
         Some(path) => {
-            if path != app.qv.side.path { let qv = &mut app.qv; qv.side.stop(); QuickView::load(&mut qv.side, &mut qv.next, &path, &app.bg); }
+            if path != app.qv.side.path { let qv = &mut app.qv; qv.side.stop(); QuickView::load(&mut qv.side, &mut qv.next, &qv.busy, &path, &app.bg); }
             text_in(ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 4.0), pos2(rect.right() - 196.0, rect.top() + 34.0)), Align2::LEFT_CENTER, &name_of(&path), theme::semibold(12.0), th.fg);
             let body = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 42.0), rect.max - vec2(12.0, 12.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(body));
@@ -436,6 +471,14 @@ fn cut(p: &Path, n: usize) -> bool { std::fs::metadata(p).is_ok_and(|m| m.len() 
 
 #[cfg(test)]
 mod tests {
+    /// A broken .ttf must be refused before egui gets it: egui panics on one, and a panic closes File Labs.
+    #[test]
+    fn broken_fonts_are_refused() {
+        let ok = std::fs::read("C:/Windows/Fonts/arial.ttf").unwrap();
+        assert!(eframe::egui::epaint::text::font_ok(&ok));
+        assert!(!eframe::egui::epaint::text::font_ok(b"not a font"));
+    }
+
     #[test]
     fn only_a_longer_file_is_truncated() {
         let p = std::env::temp_dir().join(format!("flr-cut-{}.txt", std::process::id()));
