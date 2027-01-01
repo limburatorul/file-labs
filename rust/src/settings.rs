@@ -21,6 +21,42 @@ impl ViewMode {
     pub fn tile(self) -> f32 { match self { ViewMode::IconsM => 64.0, ViewMode::IconsL => 112.0, ViewMode::IconsXL => 192.0, ViewMode::IconsXXL => 288.0, _ => 0.0 } }
 }
 
+pub const PIZZA_URL: &str = "https://buymeacoffee.com/protagonistlabs";
+
+/// The pizza button comes and goes: what is always there is soon not seen any more. It first shows after three days of
+/// use, stays for three days of use unless it is closed, and each time comes back later than the time before.
+/// Dates are day numbers, by the PC's own clock.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Pizza { pub up: bool, pub days: i64, pub last: i64, pub due: i64, pub round: i64 } // days: of use, since it showed (or since the first start)
+impl Pizza {
+    const GAPS: [(i64, i64); 3] = [(4, 8), (10, 20), (30, 45)]; // days away after the first time, the second, every later one
+    const PAUSE: i64 = 90; // after a click: whoever may have paid isn't asked again soon
+
+    /// The window got the focus; only the first time on a day counts. True when there is something to save.
+    pub fn open(&mut self, today: i64, seed: i64) -> bool {
+        if self.last == today { return false; }
+        self.last = today;
+        self.days += 1;
+        if self.up { if self.days > 3 { self.close(today, seed); } }
+        // (a date further off than it can be was set while the clock was wrong)
+        else if if self.due == 0 { self.days > 3 } else { today >= self.due || self.due - today > Self::PAUSE } { self.up = true; self.days = 1; }
+        true
+    }
+    pub fn close(&mut self, today: i64, seed: i64) {
+        let (from, to) = Self::GAPS[self.round.clamp(0, 2) as usize];
+        self.away(today + from + seed.rem_euclid(to - from + 1));
+    }
+    pub fn clicked(&mut self, today: i64) { self.away(today + Self::PAUSE); }
+    fn away(&mut self, due: i64) { *self = Pizza { up: false, days: 0, last: self.last, due, round: self.round + 1 }; }
+
+    fn parse(v: &str) -> Option<Pizza> {
+        let n: Vec<i64> = v.split(',').map(|x| x.parse().ok().filter(|n| (0..10_000_000).contains(n))).collect::<Option<_>>()?;
+        let [up, days, last, due, round] = n[..] else { return None };
+        Some(Pizza { up: up == 1, days, last, due, round })
+    }
+    fn line(&self) -> String { format!("{},{},{},{},{}", self.up as u8, self.days, self.last, self.due, self.round) }
+}
+
 /// The sidebar's sections, in their first order.
 pub const SECTIONS: [&str; 4] = ["quick", "favorites", "drives", "tree"];
 
@@ -82,7 +118,7 @@ pub struct Settings {
     pub split: f32,
     pub window: Option<[f32; 4]>,
     pub maximized: bool,
-    pub column_widths: HashMap<String, f32>,
+    pub column_widths: [HashMap<String, f32>; 2], // each pane's own
     pub folder_views: HashMap<String, ViewMode>,
     pub folder_sorts: HashMap<String, (SortKey, bool)>,
     pub date_groups: HashSet<String>,
@@ -90,6 +126,7 @@ pub struct Settings {
     pub active_tab: [usize; 2],
     pub pins: [Vec<usize>; 2],
     pub last_seen: String,
+    pub pizza: Pizza,
     pub dirty: bool,
 }
 
@@ -125,8 +162,8 @@ impl Settings {
             native_menu: false, close_empty_pane: false, f5_copies: false, age_badges: true, quick_list: 0,
             quick_lists: vec![("Quick access".into(), Vec::new())], recent: Vec::new(), destinations: Vec::new(), closed_tabs: Vec::new(), update_later: String::new(),
             sidebar_width: 270.0, sidebar_collapsed: HashSet::new(), sidebar_hidden: HashSet::new(), sidebar_order: SECTIONS.map(String::from).to_vec(), split: 0.5, window: None, maximized: false,
-            column_widths: HashMap::new(), folder_views: HashMap::new(), folder_sorts: HashMap::new(), date_groups: HashSet::new(),
-            tabs: [Vec::new(), Vec::new()], active_tab: [0, 0], pins: [Vec::new(), Vec::new()], last_seen: String::new(), dirty: false,
+            column_widths: [HashMap::new(), HashMap::new()], folder_views: HashMap::new(), folder_sorts: HashMap::new(), date_groups: HashSet::new(),
+            tabs: [Vec::new(), Vec::new()], active_tab: [0, 0], pins: [Vec::new(), Vec::new()], last_seen: String::new(), pizza: Pizza::default(), dirty: false,
         }
     }
 
@@ -205,6 +242,7 @@ impl Settings {
                     if p.len() == 4 && p[2] > 200.0 && p[3] > 150.0 { s.window = Some([p[0], p[1], p[2], p[3]]); }
                 }
                 "lastseen" => s.last_seen = v.into(),
+                "pizza" => if let Some(p) = Pizza::parse(v) { s.pizza = p },
                 "groupdate" if !v.is_empty() => { s.date_groups.insert(v.to_lowercase()); }
                 "folderview" => if let Some((m, p)) = v.split_once('|') { if let Some(m) = ViewMode::parse(m) { s.folder_views.insert(p.to_lowercase(), m); } },
                 "sort" => {
@@ -212,7 +250,13 @@ impl Settings {
                     if p.len() == 3 && !p[2].is_empty() { s.folder_sorts.insert(p[2].to_lowercase(), (SortKey::parse(p[0]), p[1] == "1")); }
                 }
                 _ => {
-                    if let Some(col) = k.strip_prefix("col.") { if let Some(x) = num(v) { s.column_widths.insert(col.to_string(), if col == "Name" { x.clamp(30.0, 2000.0) } else { x.clamp(0.0, 2000.0) }); } }
+                    if let Some(col) = k.strip_prefix("col.") { if let Some(x) = num(v) {
+                        // col.Left.Size, col.Right.Size; up to 2.0.24 col.Size was both panes'
+                        for (i, side) in ["Left.", "Right."].iter().enumerate() {
+                            let Some(col) = col.strip_prefix(side).or((!col.contains('.')).then_some(col)) else { continue };
+                            s.column_widths[i].insert(col.to_string(), x.clamp(if col == "Name" { 30.0 } else { 0.0 }, 2000.0));
+                        }
+                    } }
                     for (i, side) in ["Left", "Right"].iter().enumerate() {
                         if k == format!("tabs.{side}") { s.tabs[i] = list(v); }
                         if k == format!("activetab.{side}") { s.active_tab[i] = v.parse().unwrap_or(0); }
@@ -266,16 +310,16 @@ impl Settings {
             format!("sidebarcollapsed={}", self.sidebar_collapsed.iter().cloned().collect::<Vec<_>>().join(",")),
             format!("sidebarorder={}", self.sidebar_order.join(",")),
             format!("sidebarhidden={}", self.sidebar_hidden.iter().cloned().collect::<Vec<_>>().join(",")),
-            format!("split={}", self.split), format!("maximized={}", b(self.maximized)), format!("lastseen={}", self.last_seen),
+            format!("split={}", self.split), format!("maximized={}", b(self.maximized)), format!("lastseen={}", self.last_seen), format!("pizza={}", self.pizza.line()),
         ];
         if let Some(w) = self.window { out.push(format!("window={},{},{},{}", w[0], w[1], w[2], w[3])); }
         for (name, pins) in &self.quick_lists { out.push(format!("quick={}|{}", name, pins.join("|"))); }
         for (i, side) in ["Left", "Right"].iter().enumerate() {
             out.push(format!("tabs.{side}={}", self.tabs[i].join("|")));
             out.push(format!("activetab.{side}={}", self.active_tab[i]));
+            for (c, w) in &self.column_widths[i] { out.push(format!("col.{side}.{c}={w}")); }
             out.push(format!("pins.{side}={}", self.pins[i].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")));
         }
-        for (c, w) in &self.column_widths { out.push(format!("col.{c}={w}")); }
         for (p, m) in &self.folder_views { out.push(format!("folderview={}|{}", m.label(), p)); }
         for (p, (k, d)) in &self.folder_sorts { out.push(format!("sort={}|{}|{}", k.label(), b(*d), p)); }
         for p in &self.date_groups { out.push(format!("groupdate={p}")); }
@@ -308,4 +352,27 @@ impl Settings {
 
     pub fn pins(&self) -> &Vec<String> { &self.quick_lists[self.quick_list].1 }
     pub fn pins_mut(&mut self) -> &mut Vec<String> { self.dirty = true; &mut self.quick_lists[self.quick_list].1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pizza;
+
+    #[test]
+    fn the_pizza_button_comes_and_goes() {
+        let mut p = Pizza::default();
+        for d in 100..103 { assert!(p.open(d, 0) && !p.open(d, 0) && !p.up); } // three days of use without it
+        assert!(p.open(103, 0) && p.up);
+        p.close(103, 0);
+        assert!(!p.up && p.due == 107);
+        p.open(106, 0); assert!(!p.up);
+        p.open(120, 0); assert!(p.up); // back at the first use after its date
+        for d in [121, 125] { p.open(d, 0); assert!(p.up); }
+        p.open(130, 10); assert!(!p.up && p.due == 150); // nobody closed it: three days of use, then away for longer
+        for seed in 0..40 { let mut q = p; q.round = 9; q.close(200, seed); assert!((230..=245).contains(&q.due)); }
+        p.open(150, 0); p.clicked(150); assert!(!p.up && p.due == 240);
+        let mut wrong = Pizza { due: 9999, ..p }; wrong.open(300, 0); assert!(wrong.up);
+        assert_eq!(Pizza::parse(&p.line()), Some(p));
+        assert!(Pizza::parse("1,2").is_none() && Pizza::parse("1,-5,3,4,5").is_none());
+    }
 }

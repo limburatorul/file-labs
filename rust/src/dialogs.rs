@@ -416,7 +416,7 @@ fn check(ui: &mut egui::Ui, th: &theme::Theme, value: &mut bool, text: &str, ena
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(42.0 + g.size().x, g.size().y.max(18.0)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let track = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 9.0), egui::vec2(32.0, 18.0));
     let p = ui.painter();
-    p.rect_filled(track, rad(th, 10.0), fade(if *value { th.accent } else { th.veil(0x26) }, enabled));
+    p.rect_filled(track, egui::CornerRadius::same(if th.radius == 0.0 { 0 } else { 10 }), fade(if *value { th.accent } else { th.veil(0x26) }, enabled));
     p.circle_filled(egui::pos2(if *value { track.right() - 9.0 } else { track.left() + 9.0 }, track.center().y), 7.0, fade(Color32::WHITE, enabled));
     p.galley(egui::pos2(track.right() + 10.0, rect.center().y - g.size().y / 2.0), g, fade(th.fg, enabled));
     if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { *value = !*value; return true; }
@@ -1085,7 +1085,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             let body = ui.available_rect_before_wrap();
             let mut jump = None;
             ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(body.min, egui::vec2(190.0, body.height()))), |ui| {
-                egui::ScrollArea::vertical().id_salt("help-topics").show(ui, |ui| for (s, _) in &hits {
+                egui::ScrollArea::vertical().id_salt("help-topics").max_height(body.height() - 32.0).show(ui, |ui| for (s, _) in &hits {
                     ui.add_space(1.0);
                     let g = ui.painter().layout(s.to_string(), theme::ui_font(12.0), Color32::PLACEHOLDER, 176.0);
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(190.0, g.size().y + 8.0), egui::Sense::click());
@@ -1095,6 +1095,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                     if resp.clicked() { jump = Some(*s); }
                     ui.add_space(1.0);
                 });
+                // always here, for when the sidebar's own button is away
+                let at = egui::Rect::from_min_size(egui::pos2(body.left(), body.bottom() - 26.0), egui::vec2(190.0, 26.0));
+                let link = egui::Link::new(RichText::new("Buy me a pizza").font(theme::ui_font(12.0)).color(th.accent));
+                if ui.put(at, link).on_hover_text("Optional. It goes toward code signing and a Steam listing.").clicked() { shell::open(std::path::Path::new(crate::settings::PIZZA_URL)); }
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(body.left() + 206.0, body.top()), body.max)), |ui| {
                 let mut scroll = egui::ScrollArea::vertical().id_salt("help-sections").auto_shrink([false, false]);
@@ -1282,7 +1286,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ("Two panes", "Two folders side by side, each with its own tabs. The active pane has the lighter surface and the accent edge; Tab switches. Ctrl+P shows one pane or two"),
         ("Top row", "The tabs. Drag its empty part (or File Labs' name at the top of the sidebar) to move the window, double-click it to maximize, right-click it for the window menu. Resting on the maximize button shows Windows' snap layouts"),
         ("Sidebar", "Quick access (the folders you pin), Favorites (Home, Desktop, Documents, Downloads, Pictures, Music, Videos, Recycle Bin), Drives with how full each one is, and a Folders tree. Click a section's header to fold it, drag a header to reorder; drag the sidebar's edge to widen it"),
-        ("Bottom of the sidebar", "The Drop bin, then Check for updates, What's new, Help and Settings. Hover a button for its name"),
+        ("Bottom of the sidebar", "The Drop bin, then Check for updates, What's new, Help and Settings. Hover a button for its name. A Buy me a pizza button shows above them now and then; its X hides it for a while"),
         ("Summary cards", "Under the panes: the drive (free space, how full), this folder (its size, folders and files, and a bar of what it holds by kind: images, video, code…), and the selection — or, with nothing selected, the latest change in the folder"),
         ("Bottom bar", "The everyday commands with their keys, and the status line at its right"),
         ("History button", "Left of minimize: the recently closed tabs and the last 25 folders you visited. Click one to go back to it"),
@@ -1557,7 +1561,7 @@ pub struct SettingsWin {
 }
 
 /// File Labs' corner radii (r5, r7, r12…) times the theme's roundness, as Themes.cs scales them (8 is File Labs' own).
-fn rad(th: &theme::Theme, v: f32) -> egui::CornerRadius { egui::CornerRadius::same((v * th.radius / 8.0).round().min(255.0) as u8) }
+fn rad(th: &theme::Theme, v: f32) -> egui::CornerRadius { egui::CornerRadius::same((v * th.radius / 5.0).round().min(th.radius) as u8) }
 /// File Labs' muted text (#8A97AA); the theme's own in the light and terminal themes.
 pub(crate) fn muted(th: &theme::Theme) -> Color32 { if th.light || th.mono { th.dim } else { theme::hex("#8A97AA") } }
 fn fade(c: Color32, on: bool) -> Color32 { if on { c } else { c.gamma_multiply(0.45) } }
@@ -1800,7 +1804,7 @@ fn theme_card(ui: &mut egui::Ui, th: &theme::Theme, t: &theme::Theme, on: bool) 
     let opaque = |c: Color32| if c.a() == 0 || c.a() == 255 { c } else { let un = |v: u8| (v as u16 * 255 / c.a() as u16).min(255) as u8; Color32::from_rgb(un(c.r()), un(c.g()), un(c.b())) };
     let pick = |c: Color32, dark: &str| if own { opaque(c) } else { theme::hex(dark) };
     let pic = egui::Rect::from_min_size(rect.min + pad, egui::vec2(128.0, 76.0));
-    let r = (6.0 * t.radius / 8.0).round() as u8;
+    let r = t.radius as u8;
     p.rect_filled(pic, egui::CornerRadius::same(r), pick(t.window, "#0F131B"));
     let top = egui::Rect::from_min_size(pic.min, egui::vec2(pic.width(), 14.0));
     let strip = t.strip.filter(|_| own).map(|(c, _)| opaque(c[0])).unwrap_or(pick(t.pane, "#14171D"));
@@ -1812,7 +1816,7 @@ fn theme_card(ui: &mut egui::Ui, th: &theme::Theme, t: &theme::Theme, on: bool) 
     let accent = if t.id == "default" { th.accent } else { t.accent };
     for i in 0..4 {
         let row = egui::Rect::from_min_size(egui::pos2(side.right() + 6.0, top.bottom() + 6.0 + i as f32 * 12.0), egui::vec2(pic.right() - side.right() - 12.0, 9.0));
-        if i == 1 { p.rect_filled(row, egui::CornerRadius::same((2.0 * t.radius / 8.0).round() as u8), accent); }
+        if i == 1 { p.rect_filled(row, egui::CornerRadius::same((2.0 * t.radius / 5.0).round() as u8), accent); }
         let line = egui::Rect::from_min_size(egui::pos2(row.left() + 4.0, row.center().y - 1.0), egui::vec2(30.0 + 9.0 * (i % 3) as f32, 2.0));
         p.rect_filled(line, egui::CornerRadius::ZERO, (if i == 1 { Color32::WHITE } else { fg }).gamma_multiply(0.8));
     }

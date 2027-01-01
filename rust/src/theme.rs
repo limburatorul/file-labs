@@ -31,6 +31,7 @@ pub struct Theme {
     pub side_card: Option<Color32>, // the sidebar sections' own ground (XP's task pane boxes); transparent: no card, None: the faint one
     pub side_ink: Option<Color32>,  // what sits straight on a coloured sidebar, outside its sections (XP's white on blue)
     pub side_caps: bool,   // the sidebar's section titles in bold capitals (Finder's FAVORITES)
+    pub apple: bool,       // Apple's look: selection and cards inset and rounded, soft shadows where the others have coloured edges
     pub font: Option<(&'static str, Option<&'static str>)>, // the theme's own font files in Windows\Fonts: regular, bold
 }
 
@@ -54,8 +55,10 @@ impl Theme {
     pub fn accent_a(&self, a: u8) -> Color32 { over(self.accent, (a as f32 * self.accent_k).round().min(255.0) as u8) }
     /// A pane's ground: the theme's own list colour, or a veil over the window (lighter when the pane is the active one).
     pub fn card(&self, active: bool) -> Color32 {
-        if self.own_field { self.field } else if active { self.veil(0x12) } else { Color32::from_black_alpha(0x0A) }
+        if self.apple && !active { over(Color32::WHITE, 0x99) } else if self.own_field { self.field } else if active { self.veil(0x12) } else { Color32::from_black_alpha(0x0A) }
     }
+    /// The cards under the panes with their glyph on a coloured square and their bars as blocks that carry their own figures: macOS 27 and File Labs' own theme.
+    pub fn blocks(&self) -> bool { self.apple || self.id == "default" }
     /// Selected rows as a solid bar with white text over it (the light themes, as in File Labs).
     pub fn solid_selection(&self) -> bool { self.light }
     /// The same theme with its text colours for text drawn on the accent.
@@ -80,16 +83,16 @@ impl Theme {
 fn t(id: &'static str, name: &'static str, light: bool, window: &str, sidebar: &str, pane: &str, field: &str, popup: &str,
      fg: &str, dim: &str, faint: &str, accent: &str, radius: f32, mono: bool) -> Theme {
     Theme { id, name, light, window: hex(window), sidebar: hex(sidebar), pane: hex(pane), field: hex(field), popup: hex(popup),
-        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), accent_k: 1.0, radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false, buttons: "", bevel: false, edge: None, vivid: 1.0, side_card: None, side_ink: None, side_caps: false, font: None }
+        fg: hex(fg), dim: hex(dim), faint: hex(faint), ink: if light { Color32::BLACK } else { Color32::WHITE }, accent: hex(accent), accent_k: 1.0, radius, mono, solid: true, side: [Color32::TRANSPARENT; 2], own_field: light, strip: None, dark_strip: false, buttons: "", bevel: false, edge: None, vivid: 1.0, side_card: None, side_ink: None, side_caps: false, apple: false, font: None }
 }
 
 pub fn all() -> Vec<Theme> {
     let mut all = vec![
-        t("default", "File Labs", false, "#171A20", "#1B1E25", "#11151B", "#11151B", "#1C2029", "#E8EEF6", "#9AA6B8", "#6E7A8C", "#4C8DFF", 8.0, false),
+        t("default", "File Labs", false, "#171A20", "#1B1E25", "#11151B", "#11151B", "#1C2029", "#E8EEF6", "#9AA6B8", "#6E7A8C", "#4C8DFF", 5.0, false),
         t("win98", "Windows 98", true, "#C0C0C0", "#C0C0C0", "#C0C0C0", "#FFFFFF", "#C0C0C0", "#000000", "#4A4A4A", "#6A6A6A", "#000080", 0.0, false),
         t("xp", "Windows XP", true, "#ECE9D8", "#6F8FDE", "#ECE9D8", "#FFFFFF", "#FFFFFF", "#000000", "#5A5A5A", "#7A7A7A", "#316AC5", 4.0, false),
         t("leopard", "Mac OS X 10.5", true, "#E8E8E8", "#DAE0E8", "#E8E8E8", "#FFFFFF", "#F6F6F6", "#000000", "#6E6E6E", "#8E8E8E", "#3875D7", 5.0, false),
-        t("macos27", "macOS 27", true, "#F5F5F7", "#ECECF0", "#F5F5F7", "#FFFFFF", "#FAFAFC", "#1D1D1F", "#6E6E73", "#9A9AA0", "#0071E3", 12.0, false),
+        t("macos27", "macOS 27", true, "#F5F5F7", "#ECECF0", "#F5F5F7", "#FFFFFF", "#FAFAFC", "#1D1D1F", "#6E6E73", "#9A9AA0", "#0071E3", 5.0, false),
         t("amber", "Amber", false, "#0C0700", "#0C0700", "#0C0700", "#0C0700", "#140C00", "#FFB000", "#A87400", "#7A5400", "#FFB000", 0.0, true),
         t("phosphor", "Phosphor", false, "#010A02", "#010A02", "#010A02", "#010A02", "#021204", "#33FF66", "#1FA640", "#157A2E", "#33FF66", 0.0, true),
     ];
@@ -104,7 +107,7 @@ pub fn all() -> Vec<Theme> {
                 t.buttons = "xp"; t.vivid = 0.75; t.edge = Some(hex("#7F9DB9")); t.side_card = Some(rgba("#D6DFF7", 0xF2)); t.side_ink = Some(Color32::WHITE); t.font = Some(("tahoma.ttf", Some("tahomabd.ttf"))); }
             "leopard" => { t.side_card = Some(Color32::TRANSPARENT); t.side = [hex("#E2E7ED"), hex("#D3DAE2")]; t.strip = Some(([hex("#EBEBEB"), hex("#D2D2D2")], false));
                 t.buttons = "lights"; t.vivid = 0.75; t.edge = Some(hex("#A5A5A5")); t.side_caps = true; t.font = Some(("l_10646.ttf", None)); }
-            "macos27" => { t.side_card = Some(Color32::TRANSPARENT); t.vivid = 0.8; t.solid = false; t.window = rgba("#F5F5F7", 0xB3); t.field = rgba("#FFFFFF", 0xE6); t.side = [over(Color32::WHITE, 0x4D); 2];
+            "macos27" => { t.apple = true; t.buttons = "lights"; t.side_card = Some(Color32::TRANSPARENT); t.vivid = 0.8; t.solid = false; t.window = rgba("#F5F5F7", 0xB3); t.field = rgba("#FFFFFF", 0xE6); t.side = [over(Color32::WHITE, 0x4D); 2];
                 t.strip = Some(([rgba("#DEDEE3", 0xE0); 2], false)); }
             _ => t.ink = t.fg, // the terminals: every veil is the one colour, fainter
         }
@@ -145,6 +148,11 @@ pub fn thin_bar(ui: &egui::Ui, left: f32, right: f32, y: f32, h: f32) -> egui::R
     let ppp = ui.ctx().pixels_per_point();
     let top = (y * ppp).round() / ppp;
     egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + (h * ppp).round().max(1.0) / ppp))
+}
+
+/// A soft shadow under a card or a pane (the Apple look).
+pub fn shadow(p: &egui::Painter, r: egui::Rect, radius: u8, a: u8) {
+    p.add(egui::epaint::Shadow { offset: [0, 2], blur: 14, spread: 0, color: Color32::from_black_alpha(a) }.as_shape(r, egui::CornerRadius::same(radius)));
 }
 
 pub fn icons(size: f32) -> FontId { FontId::new(size * k(), FontFamily::Name("icons".into())) }

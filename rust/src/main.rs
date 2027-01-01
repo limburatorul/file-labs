@@ -87,6 +87,7 @@ pub struct App {
     pub updates: update::Updates, // what was downloaded, and what was already said
     installing: bool,             // the installer is running
     pub install_wanted: bool,     // Install was pressed in a window: done at the end of the frame, with the app whole
+    was_focused: bool,
     tray_start: bool, // started by --tray: hidden on the second frame; maximized again when first shown // everything finished cleanly with the window open: it closes a moment later
 }
 
@@ -208,7 +209,7 @@ impl App {
             th, panes, active: 0, bg, rx, passes, status: String::new(), drives: Vec::new(), favorites: shell::favorites(), engine, hwnd,
             maximized: s.maximized, d: dialogs::Dialogs::default(), qv: quickview::QuickView::default(), undo: ops::load_undo(&s.dir), undoing: false, dropbin: Vec::new(), tree: Default::default(), side_icons: Default::default(),
             cut: Vec::new(), v_down: false, drop_keys: None, drops, drop_at: None, done_jobs: Default::default(), asked_jobs: Default::default(), pane_rects: [egui::Rect::NOTHING; 2], bin_rect: egui::Rect::NOTHING, quick_rect: egui::Rect::NOTHING, quick_rows: Vec::new(), made_up: Vec::new(), tab_keys: Vec::new(), started_shown: false, bench: bench::Bench::from_env(), test: selftest::Script::from_env(), started, frame_start: Instant::now(), refresh: (Instant::now(), shell::refresh_interval(hwnd)), frames: 0, full_fonts: false,
-            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, updates: Default::default(), installing: false, install_wanted: false, tray_start, s,
+            last_save: Instant::now(), drives_at: Instant::now(), last_sizes: Instant::now(), host, bg_tex: None, bg_asked: String::new(), ql_used: false, ql_last: String::new(), first_frame_ms: 0, start_logged: false, transfers_done_at: None, menu_ext: None, update_at: None, updates: Default::default(), installing: false, install_wanted: false, tray_start, was_focused: false, s,
         };
         // a folder handed on the command line (the default file manager, a shortcut) opens in a new tab
         if !path.is_empty() { app.open_path(0, &path); }
@@ -737,6 +738,11 @@ impl eframe::App for App {
         self.dropped(ctx);
         self.poll_jobs();
         self.keys(ctx);
+
+        // the pizza button comes and goes as somebody turns to the window, never in the middle of their work
+        let focused = ctx.input(|i| i.focused) && !self.tray_start;
+        if focused && !self.was_focused && self.s.pizza.open(entry::today(), entry::now_filetime()) { self.s.dirty = true; }
+        self.was_focused = focused;
 
         let mut acts: Vec<Act> = Vec::new();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.th.window)).show(ctx, |ui| chrome::layout(self, ui, &mut acts));

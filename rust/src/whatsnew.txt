@@ -1,6 +1,16 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.25 | 2027-01-01 | Cards you can read, and columns of their own for each pane
+**New**
+- The cards under the panes show their figures inside the bar: on the drive, how much is used and how much is free; on the folder, the size of each kind of file in it. This is in the File Labs and macOS 27 themes.
+- The macOS 27 theme looks more like a Mac: the three round window buttons at the top left, a selection with space around it that turns grey in the pane you are not using, and a soft shadow under the active pane in place of the coloured outline.
+- Each pane keeps its own column widths and remembers them after a restart. Until now, widening a column in one pane changed the other too. Both start with the widths you have today.
+
+**Changed**
+- The Buy me a pizza button is no longer always there. It shows up now and then, its X hides it for a while, and clicking it hides it for three months. The link is always in Help.
+- Corners on buttons, cards and tabs are at most 5 pixels round, in every theme.
+
 ## 2.0.24 | 2027-01-01 | Back and Forward on every mouse
 **Fixed**
 - The side buttons of some mice did nothing. Mice that run without their maker's software, older ones, and multimedia keyboards send Back and Forward as keys, and File Labs listened only for side-button clicks. Both now go back and forward through the folders, in the pane under the pointer.

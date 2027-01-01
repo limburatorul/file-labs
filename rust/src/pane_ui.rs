@@ -68,7 +68,7 @@ pub fn drop_folder(p: &Pane, s: &Settings, pt: Pos2) -> Option<String> {
     let (r, w) = p.list_geo;
     if !r.contains(pt) { return None; }
     // the strip right of the last column is the open folder's, as in 1.0: a drop there doesn't go into the row
-    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(pos2(r.left() + 4.0, r.top()), vec2(r.width() - 14.0, 0.0)), s).x[5] { return None; }
+    if p.view == ViewMode::Details && pt.x > columns(Rect::from_min_size(pos2(r.left() + 4.0, r.top()), vec2(r.width() - 14.0, 0.0)), s, p.side).x[5] { return None; }
     let grid = Grid::of(p.view, w, row_height(s), p.tile());
     let pos = grid.at(pos2(r.left(), r.top() - p.scroll_y), pt, p.rows().len())?;
     let idx = p.rows()[pos];
@@ -149,7 +149,9 @@ const FOOTER_H: f32 = 28.0;
 pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let th = cx.th;
     let r = CornerRadius::same(th.radius as u8);
-    if cx.active {
+    let lit = cx.active && !th.apple; // the Apple look lifts the active pane on a shadow, with no coloured edge
+    if cx.active && th.apple { theme::shadow(ui.painter(), rect, th.radius as u8, 0x38); }
+    if lit {
         // the glow: the accent edge again, blurred, under the card (File Labs blurs a 2.5 px line by 12 px)
         for d in -11..=11 {
             let a = 46.0 * (-(d * d) as f32 / 32.0).exp();
@@ -158,7 +160,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
         }
     }
     ui.painter().rect_filled(rect, r, th.card(cx.active));
-    if cx.active || !th.bevel { ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if cx.active { th.accent_a(0xA6) } else { th.edge.unwrap_or(th.veil(15)) }), StrokeKind::Inside); }
+    if lit || !th.bevel { ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, if lit { th.accent_a(0xA6) } else { th.edge.unwrap_or(th.veil(15)) }), StrokeKind::Inside); }
     else { crate::chrome::edge98(ui.painter(), rect); }
     if !cx.active && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) { cx.acts.push(Act::Activate(p.side)); }
 
@@ -187,7 +189,7 @@ pub fn draw(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     strip(ui, Rect::from_min_size(pos2(x0, y), vec2(w, STRIP_H)), p, cx);
     y += STRIP_H + 2.0;
     theme::area(cx.s.scale[3]);
-    let cols = columns(Rect::from_min_size(pos2(x0, y), vec2(w - 10.0, header_h)), cx.s);
+    let cols = columns(Rect::from_min_size(pos2(x0, y), vec2(w - 10.0, header_h)), cx.s, p.side);
     if p.view == ViewMode::Details {
         header(ui, &cols, p, cx);
         y += header_h;
@@ -210,9 +212,9 @@ pub fn row_center(p: &Pane, rect: Rect, s: &Settings, pos: usize) -> Pos2 {
     let top = rect.top() + 4.0 + strip_h(p, s) + crumbs_h(s) + STRIP_H + 2.0 + if p.view == ViewMode::Details { header_h(s) } else { 0.0 };
     pos2(rect.left() + 70.0, top + (pos as f32 + 0.5) * row_height(s) - p.scroll_y)
 }
-pub fn column_center(rect: Rect, s: &Settings, col: usize) -> Pos2 {
+pub fn column_center(rect: Rect, s: &Settings, side: usize, col: usize) -> Pos2 {
     let y = rect.top() + 4.0 + tabs_h(s) + crumbs_h(s) + STRIP_H + 2.0;
-    let cols = columns(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 26.0, header_h(s))), s);
+    let cols = columns(Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 26.0, header_h(s))), s, side);
     pos2((cols.x[col] + cols.x[col + 1]) / 2.0 - 10.0, y + header_h(s) / 2.0)
 }
 
@@ -255,12 +257,13 @@ fn tabs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
             }
         } }
         let last_row = i / per_row == rows - 1;
-        if on && th.strip.is_some() { ui.painter().rect_filled(tr, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, if th.own_field { th.field } else { th.window }); } // the active tab: the pane's own ground
+        if on && th.apple { let pill = tr.shrink2(vec2(1.0, 2.0)); theme::shadow(ui.painter(), pill, 5, 0x14); ui.painter().rect_filled(pill, CornerRadius::same(5), Color32::WHITE); } // the active tab: a white capsule lying in the strip
+        else if on && th.strip.is_some() { ui.painter().rect_filled(tr, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, if th.own_field { th.field } else { th.window }); } // the active tab: the pane's own ground
         else if on && last_row { // as 1.0: it runs on into the card below
-            ui.painter().rect_filled(Rect::from_min_max(tr.min, pos2(tr.right(), rect.bottom() + 1.0)), CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, th.card(cx.active));
+            ui.painter().rect_filled(Rect::from_min_max(tr.min, pos2(tr.right(), rect.bottom() + 1.0)), CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, th.card(cx.active));
         }
-        else if on { ui.painter().rect_filled(tr, CornerRadius::same(8), th.card(cx.active)); } // in an upper row: a pill of the card's colour
-        else if resp.hovered() { ui.painter().rect_filled(tr, CornerRadius::same(6), if th.dark_strip { Color32::from_white_alpha(0x18) } else { th.veil(10) }); }
+        else if on { ui.painter().rect_filled(tr, CornerRadius::same(5), th.card(cx.active)); } // in an upper row: a pill of the card's colour
+        else if resp.hovered() { ui.painter().rect_filled(tr, CornerRadius::same(5), if th.dark_strip { Color32::from_white_alpha(0x18) } else { th.veil(10) }); }
         if th.strip.is_none() && !on && i + 1 != p.tab && i + 1 < n && (i + 1) % per_row != 0 { // 1.0's thin line between tabs
             let x = (tr.right() + 2.0).round();
             ui.painter().line_segment([pos2(x, tr.top() + 8.0), pos2(x, tr.bottom() - 6.0)], Stroke::new(1.0_f32, th.veil(0x2E)));
@@ -560,13 +563,14 @@ pub const COL_NAMES: [&str; 5] = ["Name", "Version", "Type", "Size", "Modified"]
 const COL_KEYS: [SortKey; 5] = [SortKey::Name, SortKey::Version, SortKey::Type, SortKey::Size, SortKey::Modified];
 const COL_DEFAULT: [f32; 5] = [0.0, 80.0, 50.0, 80.0, 170.0]; // File Labs' own
 
-fn columns(rect: Rect, s: &Settings) -> Cols {
-    let w: Vec<f32> = (1..5).map(|i| s.column_widths.get(COL_NAMES[i]).copied().unwrap_or(COL_DEFAULT[i])).collect();
+fn columns(rect: Rect, s: &Settings, side: usize) -> Cols {
+    let widths = &s.column_widths[side];
+    let w: Vec<f32> = (1..5).map(|i| widths.get(COL_NAMES[i]).copied().unwrap_or(COL_DEFAULT[i])).collect();
     let others: f32 = w.iter().sum();
     // Name takes what is left, less a strip kept right of the last column to click on (File Labs' FitName: scrollbar 14, padding 14, gutter 110)
     // in a narrow pane the strip goes first; Name keeps at least 120, and what doesn't fit is cut before the scrollbar
     // (1.0 scrolled sideways there; 2.0 doesn't)
-    let name = s.column_widths.get("Name").copied().unwrap_or((rect.width() - others - 14.0 - 14.0 - 110.0 + 26.0).max(120.0));
+    let name = widths.get("Name").copied().unwrap_or((rect.width() - others - 14.0 - 14.0 - 110.0 + 26.0).max(120.0));
     let mut x = [0.0; 6];
     x[0] = rect.left();
     x[1] = x[0] + name;
@@ -600,17 +604,17 @@ fn header(ui: &mut Ui, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             if grip.hovered() || grip.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); }
             if grip.dragged() {
                 let now = cols.x[i + 1] - cols.x[i];
-                cx.s.column_widths.insert(COL_NAMES[i].into(), (now + grip.drag_delta().x).clamp(if i == 0 { 40.0 } else { 0.0 }, 1500.0));
+                cx.s.column_widths[p.side].insert(COL_NAMES[i].into(), (now + grip.drag_delta().x).clamp(if i == 0 { 40.0 } else { 0.0 }, 1500.0));
                 cx.s.dirty = true;
             }
             if grip.double_clicked() { // Name fills the pane again; another column fits what it holds (the first 2,000 rows)
-                if i == 0 { cx.s.column_widths.remove(COL_NAMES[i]); } else {
+                if i == 0 { cx.s.column_widths[p.side].remove(COL_NAMES[i]); } else {
                     let font = theme::ui_font(12.0);
                     let width = |t: &str| ui.fonts(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x);
                     let widest = p.rows().iter().take(2000).map(|&k| { let e = p.entry(k); match i {
                         1 => width(e.version()), 2 => width(&e.ext()), 3 => width(&size_text(e.size())),
                         _ => width(&date_text(e.modified())) + if cx.s.age_badges { 54.0 } else { 0.0 } } }).fold(width(COL_NAMES[i]) + 14.0, f32::max);
-                    cx.s.column_widths.insert(COL_NAMES[i].into(), (widest + 18.0).ceil());
+                    cx.s.column_widths[p.side].insert(COL_NAMES[i].into(), (widest + 18.0).ceil());
                 }
                 cx.s.dirty = true;
             }
@@ -714,12 +718,15 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         let idx = p.rows()[pos];
         let cell = grid.rect(origin, pos);
         let selected = p.sel[idx as usize];
-        let back = cell.shrink2(vec2(2.0, 0.5));
-        if pos % 2 == 1 && p.view == ViewMode::Details { painter.rect_filled(back, CornerRadius::same(4), th.veil(8)); } // every other row, faintly
-        if selected && th.solid_selection() { painter.rect_filled(back, CornerRadius::same(4), if cx.active { th.accent } else { th.accent_a(110) }); }
-        else if selected { painter.rect_filled(back, CornerRadius::same(4), th.accent_a(if !cx.active { 64 } else if th.mono { 0x70 } else { 120 })); }
-        else if hover == Some(pos) { painter.rect_filled(back, CornerRadius::same(4), th.veil(14)); }
-        if pos == p.cursor && cx.active && !selected { painter.rect_stroke(back, CornerRadius::same(4), Stroke::new(1.0_f32, th.veil(50)), StrokeKind::Inside); }
+        let back = cell.shrink2(vec2(if th.apple && p.view == ViewMode::Details { 7.0 } else { 2.0 }, 0.5)); // the Apple look: drawn in from the pane's edges, past the age bar
+        let rr = CornerRadius::same(if th.apple { 5 } else { 4 });
+        let grey = selected && th.apple && !cx.active; // there a pane that is not the active one shows its selection in grey
+        if pos % 2 == 1 && p.view == ViewMode::Details { painter.rect_filled(back, rr, th.veil(8)); } // every other row, faintly
+        if grey { painter.rect_filled(back, rr, th.veil(0x24)); }
+        else if selected && th.solid_selection() { painter.rect_filled(back, rr, if cx.active { th.accent } else { th.accent_a(110) }); }
+        else if selected { painter.rect_filled(back, rr, th.accent_a(if !cx.active { 64 } else if th.mono { 0x70 } else { 120 })); }
+        else if hover == Some(pos) { painter.rect_filled(back, rr, th.veil(14)); }
+        if pos == p.cursor && cx.active && !selected { painter.rect_stroke(back, rr, Stroke::new(1.0_f32, th.veil(50)), StrokeKind::Inside); }
         let renaming = p.rename.as_ref().is_some_and(|r| r.idx == idx);
         // faded: the other rows while one is renamed, and what was cut until it is pasted
         let faded = p.rename.is_some() && !renaming || !cx.cut.is_empty() && { let path = p.path_at(idx); cx.cut.iter().any(|c| c.eq_ignore_ascii_case(&path)) };
@@ -736,7 +743,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
             }
         }
         match p.view {
-            ViewMode::Details => { details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() { &on_accent } else if selected { &lit } else { th });
+            ViewMode::Details => { details_row(ui, cell, cols, e, renaming, cx, if selected && th.solid_selection() && !grey { &on_accent } else if selected { &lit } else { th });
                 badge_at(ui, Rect::from_center_size(pos2(cell.left() + 19.0, cell.center().y), vec2(16.0, 16.0)), || p.path_at(idx), cx); }
             ViewMode::List => { if e.modified() != 0 { painter.rect_filled(Rect::from_min_size(pos2(cell.left() + 3.0, cell.top() + 3.0), vec2(3.0, cell.height() - 6.0)), CornerRadius::same(1), age_color(e.modified(), cx.now)); }
                 icon_at(ui, Rect::from_center_size(pos2(cell.left() + 16.0, cell.center().y), vec2(16.0, 16.0)), e, cx, false);
@@ -798,7 +805,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
 
     if p.view == ViewMode::Details { // File Labs' line where Name ends: right of it a press starts a selection rectangle
         let x = cols.x[1];
-        if x > rect.left() && x < rect.right() { ui.painter().vline(x.round() + 0.5, rect.y_range(), Stroke::new(1.0_f32, th.veil(0x18))); }
+        if x > rect.left() && x < rect.right() && !th.apple { ui.painter().vline(x.round() + 0.5, rect.y_range(), Stroke::new(1.0_f32, th.veil(0x18))); }
     }
     if n == 0 {
         let msg = if p.loading && !p.listed { "" } else if p.search.as_ref().is_some_and(|q| q.searching) { "Searching…" } else if p.search.is_none() && p.filter.to_lowercase().contains("content:") { "Press Enter to search" } else if p.shown.is_some() || p.search.is_some() { "Nothing matches" } else { "" }; // an empty folder says so in the footer
@@ -995,7 +1002,7 @@ fn details_row(ui: &Ui, cell: Rect, cols: &Cols, e: &Entry, renaming: bool, cx: 
             let c = age_color(m, cx.now);
             let badge = Rect::from_min_size(pos2(x, cell.top() + 3.0), vec2(44.0, cell.height() - 6.0));
             if badge.right() < cols.x[5] {
-                ui.painter().rect_filled(badge, CornerRadius::same(3), c);
+                ui.painter().rect_filled(badge, CornerRadius::same(if th.apple { 5 } else { 3 }), c);
                 let lum = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
                 text_in(ui, badge, Align2::CENTER_CENTER, &age_text(m, cx.now), theme::semibold(11.0), if lum > 140.0 { Color32::from_rgba_unmultiplied(17, 17, 17, 230) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 230) });
             }

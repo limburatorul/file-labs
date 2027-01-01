@@ -253,7 +253,7 @@ fn side_card(ui: &mut Ui, th: &Theme, add: impl FnOnce(&mut Ui)) -> Response {
         None => (theme::over(Color32::WHITE, 0x08), theme::over(Color32::WHITE, 0x16)),
     };
     let open = fill == Color32::TRANSPARENT;
-    let r = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, edge)).corner_radius(CornerRadius::same(7))
+    let r = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, edge)).corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin { left: 2, right: 2, top: 2, bottom: 4 }).show(ui, |ui| { ui.set_width(ui.available_width()); add(ui) }).response;
     ui.add_space(if open { 12.0 } else { 8.0 });
     r
@@ -401,7 +401,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         }));
     let folded = update.as_ref().is_some_and(|u| u.0 == app.s.update_later);
     let extra = match &update { None => 0.0, Some(_) if folded => 38.0, Some(_) => app.d.bar_h.max(110.0) + 8.0 };
-    let mut foot = 84.0 + extra;
+    let mut foot = if app.s.pizza.up { 84.0 } else { 46.0 } + extra;
     let k = pane_ui::entering(ui, Id::new("binfade"), app.d.dropbin as u64, 180.0, false);
     if app.d.dropbin { let was = ui.opacity(); ui.multiply_opacity(k); foot += drop_bin(app, ui, &th, rect.x_range(), rect.bottom() - foot); ui.set_opacity(was); }
     let list = Rect::from_min_max(pos2(rect.left() + 8.0, title.bottom() + 4.0), pos2(rect.right() - 6.0, rect.bottom() - foot)); // 1.0's first heading, 4 px lower
@@ -549,13 +549,13 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
             let (b, text) = (Rect::from_min_size(at, vec2(rect.width() - 24.0, 32.0)), format!("Install version {version}"));
             let resp = ui.interact(b, Id::new("install-update"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("File Labs closes, installs it and opens again.");
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
-            ui.painter().rect(b, CornerRadius::same((5.0 * th.radius / 8.0) as u8), th.accent_a(if resp.hovered() { 0x66 } else { 0x40 }), Stroke::new(1.0_f32, th.accent), StrokeKind::Inside);
+            ui.painter().rect(b, CornerRadius::same(th.radius as u8), th.accent_a(if resp.hovered() { 0x66 } else { 0x40 }), Stroke::new(1.0_f32, th.accent), StrokeKind::Inside);
             ui.painter().text(b.center(), Align2::CENTER_CENTER, &text, theme::semibold(12.0), th.fg);
-            if resp.has_focus() { ui.painter().rect_stroke(b.expand(2.0), CornerRadius::same((5.0 * th.radius / 8.0) as u8), Stroke::new(1.5_f32, th.accent), StrokeKind::Outside); }
+            if resp.has_focus() { ui.painter().rect_stroke(b.expand(2.0), CornerRadius::same(th.radius as u8), Stroke::new(1.5_f32, th.accent), StrokeKind::Outside); }
             if resp.clicked() { app.install_wanted = true; }
         } else {
             let mut bar = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(rect.width() - 24.0, 400.0))));
-            let drawn = egui::Frame::NONE.fill(th.accent_a(0x22)).stroke(Stroke::new(1.0_f32, th.accent_a(0x70))).corner_radius(CornerRadius::same((10.0 * th.radius / 8.0) as u8)).inner_margin(9.0).show(&mut bar, |ui| {
+            let drawn = egui::Frame::NONE.fill(th.accent_a(0x22)).stroke(Stroke::new(1.0_f32, th.accent_a(0x70))).corner_radius(CornerRadius::same(th.radius as u8)).inner_margin(9.0).show(&mut bar, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 ui.add(egui::Label::new(egui::RichText::new(format!("Version {version} {state}")).font(theme::semibold(12.5)).color(th.fg)).wrap());
@@ -574,13 +574,25 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
         }
     }
 
-    // the foot: the pizza button every free app of the studio has, and the windows of the app
+    // the foot: the pizza button every free app of the studio has (settings::Pizza says when), and the windows of the app
+    if app.s.pizza.up {
     let pizza = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - extra - 84.0 + 6.0), vec2(rect.width() - 24.0, 32.0));
     let resp = ui.interact(pizza, Id::new("pizza"), Sense::click()).on_hover_text("Optional. It goes toward code signing and a Steam listing.");
     let fill = if resp.is_pointer_button_down_on() { "#BF3030" } else if resp.hovered() { "#E54848" } else { "#D63A3A" }; // File Labs' own reds
-    ui.painter().rect_filled(pizza, CornerRadius::same((5.0 * th.radius) as u8), th.map(theme::hex(fill)));
-    ui.painter().text(pizza.center(), Align2::CENTER_CENTER, "\u{1F355} Buy me a pizza", theme::semibold(12.0), Color32::WHITE);
-    if resp.clicked() { shell::open(std::path::Path::new("https://buymeacoffee.com/protagonistlabs")); }
+    ui.painter().rect_filled(pizza, CornerRadius::same(th.radius as u8), th.map(theme::hex(fill)));
+    // other words each time it comes back: long ones a little smaller and beside the X, and the plain ones where the sidebar is too narrow
+    let words = PIZZA[app.s.pizza.round as usize % PIZZA.len()];
+    let lay = |w: &str, size: f32| ui.painter().layout_no_wrap(format!("\u{1F355} {w}"), theme::semibold(size), Color32::WHITE);
+    let (mut g, mut mid) = (lay(words, 12.0), pizza.center());
+    if g.size().x > pizza.width() - 60.0 { g = lay(words, 11.0); mid.x -= 10.0; }
+    if g.size().x > pizza.width() - 40.0 { g = lay("Buy me a pizza", 12.0); mid = pizza.center(); }
+    ui.painter().galley(mid - g.size() / 2.0, g, Color32::WHITE);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, words));
+    let x = Rect::from_center_size(pos2(pizza.right() - 16.0, pizza.center().y), vec2(24.0, 24.0));
+    let closed = glyph_btn(ui, x, "pizza-x", '\u{E8BB}', 9.0, Color32::WHITE, &th, "Hide it for a while").clicked();
+    if closed { app.s.pizza.close(crate::entry::today(), crate::entry::now_filetime()); app.s.dirty = true; }
+    else if resp.clicked() { shell::open(std::path::Path::new(crate::settings::PIZZA_URL)); app.s.pizza.clicked(crate::entry::today()); app.s.dirty = true; }
+    }
     let busy = app.engine.jobs().iter().any(|j| !j.finished());
     let failed = app.transfers_failed();
     let items: [(char, &str, u8); 6] = [('\u{E713}', "Settings (Ctrl+,)", 0), ('\u{E897}', "Help (F1)", 1), ('\u{E789}', "What's new", 2), ('\u{E8AB}', "Transfers", 3), ('\u{E7B8}', "Drop bin", 4), ('\u{E8A0}', "Hide or show the cards", 5)];
@@ -598,7 +610,7 @@ fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
             let at = pos2(br.right() - 3.0, br.top() + 6.0);
             let g = ui.painter().layout_no_wrap(t, theme::semibold(9.0), Color32::WHITE);
             let pill = Rect::from_center_size(at, vec2((g.size().x + 6.0).max(13.0), 13.0));
-            ui.painter().rect_filled(pill, CornerRadius::same(7), th.accent);
+            ui.painter().rect_filled(pill, CornerRadius::same(5), th.accent);
             ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
         }
         if glyph_btn(ui, br, ("foot", which), glyph, 14.0, color, &th, tip).clicked() {
@@ -626,7 +638,7 @@ fn drop_bin(app: &mut App, ui: &mut Ui, th: &Theme, x: egui::Rangef, bottom: f32
     let h = 8.0 + 22.0 + 2.0 + sg.size().y + 6.0 + rows_h + actions + 8.0;
     let rect = Rect::from_min_max(pos2(x.min + 8.0, bottom - h), pos2(x.max - 8.0, bottom));
     app.bin_rect = rect;
-    let r = CornerRadius::same((8.0 * th.radius / 8.0) as u8);
+    let r = CornerRadius::same(th.radius as u8);
     if ui.input(|i| !i.raw.hovered_files.is_empty()) && rect.contains(app.client_cursor(ui.ctx())) { ui.painter().rect_stroke(rect.expand(1.0), r, Stroke::new(1.5_f32, th.accent), StrokeKind::Outside); }
     ui.painter().rect_filled(rect, r, th.veil(0x0D));
     ui.painter().rect_stroke(rect, r, Stroke::new(1.0_f32, th.veil(0x1A)), StrokeKind::Inside);
@@ -638,7 +650,7 @@ fn drop_bin(app: &mut App, ui: &mut Ui, th: &Theme, x: egui::Rangef, bottom: f32
     let clear_g = ui.painter().layout_no_wrap("Clear".into(), theme::ui_font(11.0), th.veil(0xD0));
     let clear = Rect::from_min_size(pos2(hide.left() - clear_g.size().x - 16.0, head.top()), vec2(clear_g.size().x + 14.0, 22.0));
     let cr = ui.interact(clear, Id::new("bin-clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Empty the Drop bin (the files stay where they are)");
-    if cr.hovered() { ui.painter().rect_filled(clear, CornerRadius::same((5.0 * th.radius / 8.0) as u8), th.veil(0x14)); }
+    if cr.hovered() { ui.painter().rect_filled(clear, CornerRadius::same(th.radius as u8), th.veil(0x14)); }
     ui.painter().galley(clear.center() - clear_g.size() / 2.0, clear_g, th.veil(0xD0));
     if cr.clicked() { app.dropbin.clear(); }
     let mut y = head.bottom() + 2.0;
@@ -685,16 +697,32 @@ fn drop_bin(app: &mut App, ui: &mut Ui, th: &Theme, x: egui::Rangef, bottom: f32
 // ---- the three cards under the panes (File Labs' StatCard: icon, small label, big figure, small line, bar) ----
 
 /// How tall the cards row is: full (2) or compact (1, the label and the figure only).
+/// What the pizza button says, the next one each time it comes back.
+const PIZZA: [&str; 16] = [
+    "Buy me a pizza", "File Labs is free. Pizza isn\u{2019}t.", "Copy, paste, pizza", "This folder needs more pizza",
+    "Error 404: pizza not found", "Will sort files for pizza", "Ctrl+P for pizza? Worth a try", "Pizza.zip: please extract",
+    "0 bytes of pizza remaining", "Move pizza to: developer", "My code compiles on pizza", "No ads. Just pepperoni.",
+    "You have 1 unpaid pizza", "Pizza drive is 0% full", "Recycle Bin empty. So is my plate.", "The X is free. So is the pizza button.",
+];
+
 fn cards_h(stats: i32) -> f32 { if stats == 1 { 50.0 } else { 78.0 } }
 
 fn card(ui: &Ui, rect: Rect, th: &Theme, icon: Option<(char, Color32)>) -> Rect {
-    let r = th.radius.min(10.0) as u8;
-    ui.painter().rect_filled(rect, CornerRadius::same(r), th.veil(8));
-    if th.bevel { edge98(ui.painter(), rect); } else { ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0_f32, th.edge.unwrap_or(th.veil(0x14))), StrokeKind::Inside); }
+    let r = th.radius as u8;
+    if th.apple { theme::shadow(ui.painter(), rect, r, 0x16); ui.painter().rect_filled(rect, CornerRadius::same(r), th.field); }
+    else { ui.painter().rect_filled(rect, CornerRadius::same(r), th.veil(8)); }
+    if th.apple {} else if th.bevel { edge98(ui.painter(), rect); } else { ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0_f32, th.edge.unwrap_or(th.veil(0x14))), StrokeKind::Inside); }
     let mut inner = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 9.0), pos2(rect.right() - 14.0, rect.bottom() - 9.0));
     if let Some((glyph, color)) = icon {
-        ui.painter().text(pos2(inner.left() + 9.0, inner.center().y), Align2::CENTER_CENTER, glyph, theme::icons(18.0), color);
-        inner.min.x += 30.0;
+        if th.blocks() { // the glyph in white on a rounded square of its colour
+            let sq = Rect::from_center_size(pos2(inner.left() + 15.0, inner.center().y), vec2(30.0, 30.0));
+            ui.painter().rect_filled(sq, CornerRadius::same(5), color);
+            ui.painter().text(sq.center(), Align2::CENTER_CENTER, glyph, theme::icons(16.0), Color32::WHITE);
+            inner.min.x += 40.0;
+        } else {
+            ui.painter().text(pos2(inner.left() + 9.0, inner.center().y), Align2::CENTER_CENTER, glyph, theme::icons(18.0), color);
+            inner.min.x += 30.0;
+        }
     }
     inner
 }
@@ -733,6 +761,18 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
         (Rect::from_min_size(pos2(r.left(), top), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 15.0), vec2(r.width(), 27.0)),
          Rect::from_min_size(pos2(r.left(), top + 42.0), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), top + 47.0 + l3), vec2(r.width(), 4.0)))
     };
+    // the two newer looks: the label's line, then a bar of blocks two lines tall, each with its figure and what it is
+    let blocks = th.blocks() && full;
+    let two = |r: Rect| (Rect::from_min_size(pos2(r.left(), r.center().y - 29.0), vec2(r.width(), 15.0)), Rect::from_min_size(pos2(r.left(), r.center().y - 9.0), vec2(r.width(), 38.0)));
+    let width = |ui: &Ui, s: &str, f: egui::FontId| ui.painter().layout_no_wrap(s.to_string(), f, Color32::WHITE).size().x;
+    let ink = |c: Color32| if 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32 > 165.0 { theme::hex("#1D1D1F") } else { Color32::WHITE };
+    // a block too narrow for its words stays a plain colour
+    let block = |ui: &Ui, r: Rect, c: CornerRadius, bg: Color32, ink: Color32, figure: &str, what: &str| {
+        ui.painter().rect_filled(r, c, bg);
+        if width(ui, figure, theme::semibold(13.0)).max(width(ui, what, theme::ui_font(11.0))) + 16.0 > r.width() { return; }
+        text_in(ui, Rect::from_min_max(pos2(r.left() + 9.0, r.top() + 3.0), pos2(r.right() - 7.0, r.top() + 20.0)), Align2::LEFT_CENTER, figure, theme::semibold(13.0), ink);
+        text_in(ui, Rect::from_min_max(pos2(r.left() + 9.0, r.top() + 19.0), pos2(r.right() - 7.0, r.bottom() - 4.0)), Align2::LEFT_CENTER, what, theme::ui_font(11.0), ink);
+    };
 
     // the drive the folder is on
     let d = &p.drive;
@@ -741,35 +781,53 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
         let colour = if used > 0.9 { theme::hex("#FF3347") } else { th.accent };
         let r = card(ui, at(0), th, full.then_some(('\u{EDA2}', colour)));
         let (l1, l2, _, bar) = rows(r, false);
+        let (l1, bar) = if blocks { two(r) } else { (l1, bar) };
         let pct = format!("{:.0}% full", used * 100.0);
         let pw = text_in(ui, l1, Align2::RIGHT_CENTER, &pct, theme::ui_font(11.0), if used > 0.9 { colour } else { th.dim });
         let name = format!("{}{}", d.root.trim_end_matches('\\'), if d.label.is_empty() { String::new() } else { format!("  {}", d.label) });
         let nw = text_in(ui, Rect::from_min_max(l1.min, pos2(l1.right() - pw - 8.0, l1.bottom())), Align2::LEFT_CENTER, &name, theme::semibold(11.0), th.fg);
         sub(ui, Rect::from_min_max(pos2(l1.left() + nw, l1.top()), pos2(l1.right() - pw - 8.0, l1.bottom())), &format!("  ·  {}{}", d.fs, if d.root.starts_with("\\\\") || app.drives.iter().any(|x| x.kind == shell::DriveKind::Network && x.root.to_string_lossy().eq_ignore_ascii_case(&d.root)) { " · network" } else { "" }), th.dim);
-        let fw = text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(d.free as i64), theme::semibold(20.0), th.fg);
-        sub(ui, Rect::from_min_max(pos2(l2.left() + fw, l2.top() + 3.0), l2.max), &format!("  free   ·   {} of {} used", fmt_size((d.total - d.free) as i64), fmt_size(d.total as i64)), th.dim);
-        if full { thin_bar(ui, bar, th, used, colour); }
+        if blocks {
+            // neither side gets too narrow to say its figure: the free space is what the card is for
+            let least = 78.0_f32.min(bar.width() / 2.0);
+            let x = (bar.left() + (bar.width() * used).clamp(least, bar.width() - least)).round();
+            let of = format!("used of {}", fmt_size(d.total as i64));
+            block(ui, Rect::from_min_max(bar.min, pos2(x, bar.bottom())), CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }, colour, ink(colour), &fmt_size((d.total - d.free) as i64),
+                if width(ui, &of, theme::ui_font(11.0)) + 16.0 > x - bar.left() { "used" } else { &of });
+            block(ui, Rect::from_min_max(pos2(x, bar.top()), bar.max), CornerRadius { nw: 0, sw: 0, ne: 5, se: 5 }, th.veil(0x1C), th.fg, &fmt_size(d.free as i64), "free");
+        } else {
+            let fw = text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(d.free as i64), theme::semibold(20.0), th.fg);
+            sub(ui, Rect::from_min_max(pos2(l2.left() + fw, l2.top() + 3.0), l2.max), &format!("  free   ·   {} of {} used", fmt_size((d.total - d.free) as i64), fmt_size(d.total as i64)), th.dim);
+            if full { thin_bar(ui, bar, th, used, colour); }
+        }
     }
 
     // this folder: how much, how many, and what it is made of
     let r = card(ui, at(1), th, full.then_some(('\u{E8B7}', theme::hex("#60A5FA"))));
     let (l1, l2, l3, bar) = rows(r, true);
+    let (l1, bar) = if blocks { two(r) } else { (l1, bar) };
     let st = &p.stats;
     let folders: i64 = p.listing.entries.iter().filter(|e| e.is_dir).map(|e| e.size().max(0)).sum();
-    sub(ui, l1, "This folder", th.dim);
-    text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(st.file_bytes + folders), theme::semibold(20.0), th.fg);
+    let lw = sub(ui, l1, "This folder", th.dim);
+    let sw = if blocks { text_in(ui, Rect::from_min_max(pos2(l1.left() + lw, l1.top()), l1.max), Align2::LEFT_CENTER, &format!("  ·  {}", fmt_size(st.file_bytes + folders)), theme::semibold(11.0), th.fg) }
+    else { text_in(ui, l2, Align2::LEFT_CENTER, &fmt_size(st.file_bytes + folders), theme::semibold(20.0), th.fg) };
     if full {
         let plural = |n: usize, w: &str| format!("{} {w}{}", group(n), if n == 1 { "" } else { "s" });
         let measuring = p.listing.entries.iter().any(|e| e.is_dir && e.size() == SIZE_PENDING);
-        sub(ui, l3, &format!("{} · {}{}", plural(st.dirs, "folder"), plural(st.files, "file"), if measuring { " · measuring…" } else { "" }), th.dim);
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x12));
+        let count = format!("{} · {}{}", plural(st.dirs, "folder"), plural(st.files, "file"), if measuring { " · measuring…" } else { "" });
+        if blocks { text_in(ui, Rect::from_min_max(pos2(l1.left() + lw + sw + 10.0, l1.top()), l1.max), Align2::RIGHT_CENTER, &count, theme::ui_font(11.0), th.dim); }
+        else { sub(ui, l3, &count, th.dim); ui.painter().rect_filled(bar, CornerRadius::ZERO, th.veil(0x12)); }
         let total: i64 = st.kinds.iter().map(|k| k.2).sum();
         let shown: Vec<_> = st.kinds.iter().filter(|k| k.2 * 100 >= total).collect(); // slivers under 1% would be noise
         let sum: i64 = shown.iter().map(|k| k.2).sum();
+        if blocks && sum == 0 { block(ui, bar, CornerRadius::same(5), th.veil(0x1C), th.dim, "Empty", ""); }
         let mut x = bar.left();
-        for (_, color, bytes) in &shown {
+        for (i, (name, color, bytes)) in shown.iter().enumerate() {
             let w = bar.width() * (*bytes as f32 / sum.max(1) as f32);
-            ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2((w - 1.0).max(1.0), bar.height())), CornerRadius::ZERO, *color);
+            if blocks && sum > 0 {
+                let (l, e) = (if i == 0 { 5 } else { 0 }, if i + 1 == shown.len() { 5 } else { 0 });
+                block(ui, Rect::from_min_max(pos2(x.round(), bar.top()), pos2(if e == 5 { bar.right() } else { (x + w).round() }, bar.bottom())), CornerRadius { nw: l, sw: l, ne: e, se: e }, *color, ink(*color), &fmt_size(*bytes), name);
+            } else if !blocks { ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2((w - 1.0).max(1.0), bar.height())), CornerRadius::ZERO, *color); }
             x += w;
         }
         if total > 0 && ui.rect_contains_pointer(bar.expand2(vec2(0.0, 4.0))) {
@@ -791,7 +849,7 @@ fn cards(app: &App, ui: &mut Ui, rect: Rect) {
         let newest = st.newest.and_then(|i| p.listing.entries.get(i as usize)); // the stats may still be of the listing before
         ('\u{E823}', "Latest change".to_string(), newest.map_or("—".to_string(), |e| ago(e.modified(), crate::entry::now_filetime())), newest.map(|e| e.name.to_string()).unwrap_or_default())
     };
-    let r = card(ui, at(2), th, full.then_some((glyph, th.dim)));
+    let r = card(ui, at(2), th, full.then_some((glyph, if th.light { th.dim } else { th.faint })));
     let (l1, l2, l3, _) = rows(r, true);
     sub(ui, l1, &title, th.dim);
     text_in(ui, l2, Align2::LEFT_CENTER, &value, theme::semibold(20.0), th.fg);

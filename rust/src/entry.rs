@@ -220,6 +220,8 @@ pub fn age_color(ft: i64, now_ft: i64) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Today as a day number, by the PC's own clock
+pub fn today() -> i64 { chrono::Datelike::num_days_from_ce(&local(now_filetime())) as i64 }
 pub fn now_filetime() -> i64 { filetime_of(std::time::SystemTime::now()) }
 
 /// The glyph (Segoe Fluent Icons) and colour a row shows until its real icon arrives, by kind of file.
