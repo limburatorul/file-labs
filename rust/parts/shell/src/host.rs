@@ -407,6 +407,11 @@ static ENDING: AtomicBool = AtomicBool::new(false);
 /// Windows is signing out or shutting down: the app quits for real (not to the tray) and saves on the way.
 pub fn session_ending() -> bool { ENDING.load(Ordering::Relaxed) }
 
+static NAV: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// Back (1) or Forward (2) asked for by a Browser Back/Forward key or app command since the last call, else 0.
+/// Mice without a driver and multimedia keyboards send these, not the side-button clicks winit reports.
+pub fn take_nav() -> i32 { NAV.swap(0, Ordering::Relaxed) }
+
 /// The mouse is over the maximize button (Windows, not the app, has the mouse there).
 pub fn max_button_hot() -> bool { MAX_HOT.load(Ordering::Relaxed) }
 
@@ -435,6 +440,16 @@ pub fn keep_without_system_menu(h: isize) {
             }
             WM_NCMOUSELEAVE | WM_MOUSEMOVE => if MAX_HOT.swap(false, Ordering::Relaxed) { let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false); },
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp.0 == HTMAXBUTTON => return LRESULT(0),
+            // answered here, so Windows does not turn the key into an app command and count it twice
+            WM_KEYDOWN | WM_APPCOMMAND if h.0 as isize == MAIN.load(Ordering::Relaxed) => {
+                let nav = if msg == WM_KEYDOWN { match wp.0 as u16 { 0xA6 => 1, 0xA7 => 2, _ => 0 } } // VK_BROWSER_BACK, VK_BROWSER_FORWARD
+                    else { match (lp.0 >> 16) & 0xFFF { 1 => 1, 2 => 2, _ => 0 } }; // APPCOMMAND_BROWSER_BACKWARD, _FORWARD
+                if nav != 0 {
+                    NAV.store(nav, Ordering::Relaxed);
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, false);
+                    return LRESULT((msg == WM_APPCOMMAND) as isize);
+                }
+            }
             // signing out: a close of our own goes in the queue now, ahead of the end, so settings and tabs are saved
             WM_QUERYENDSESSION => if h.0 as isize == MAIN.load(Ordering::Relaxed) && !ENDING.swap(true, Ordering::Relaxed) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); },
             WM_NCLBUTTONUP if wp.0 == HTMAXBUTTON => {

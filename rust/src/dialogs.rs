@@ -1129,8 +1129,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     if d.whats_new {
         let all = releases();
         // each month's picture (Marketing\banners), for the releases of that month; earlier ones have none
-        const BANNERS: [(&str, &[u8]); 4] = [("2026-09", include_bytes!("../assets/whatsnew-2026-09.jpg")), ("2026-10", include_bytes!("../assets/whatsnew-2026-10.jpg")),
-            ("2026-11", include_bytes!("../assets/whatsnew-2026-11.jpg")), ("2026-12", include_bytes!("../assets/whatsnew-2026-12.jpg"))];
+        const BANNERS: [(&str, &[u8]); 5] = [("2026-09", include_bytes!("../assets/whatsnew-2026-09.jpg")), ("2026-10", include_bytes!("../assets/whatsnew-2026-10.jpg")),
+            ("2026-11", include_bytes!("../assets/whatsnew-2026-11.jpg")), ("2026-12", include_bytes!("../assets/whatsnew-2026-12.jpg")),
+            ("2027-01", include_bytes!("../assets/whatsnew-2027-01.jpg"))];
         let mut on = d.wn_on.min(all.len().saturating_sub(1));
         let month = all.get(on).map(|r| r.date.format("%Y-%m").to_string()).unwrap_or_default();
         let banner = d.banners.entry(month.clone()).or_insert_with(|| BANNERS.iter().find(|b| b.0 == month).and_then(|b| image::load_from_memory(b.1).ok()).map(|img| {

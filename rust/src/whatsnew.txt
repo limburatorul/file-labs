@@ -1,6 +1,10 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.24 | 2027-01-01 | Back and Forward on every mouse
+**Fixed**
+- The side buttons of some mice did nothing. Mice that run without their maker's software, older ones, and multimedia keyboards send Back and Forward as keys, and File Labs listened only for side-button clicks. Both now go back and forward through the folders, in the pane under the pointer.
+
 ## 2.0.23 | 2026-12-31 | A clean exit after a PDF preview
 **Fixed**
 - After you previewed a PDF, File Labs ended with an error code when it closed. Nothing was lost and nothing showed on screen, but Windows recorded the exit as a crash. Seen on a PC with an AMD graphics card. It now closes cleanly.

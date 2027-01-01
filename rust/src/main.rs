@@ -621,6 +621,8 @@ impl App {
         // the mouse's side buttons: the pane under the pointer
         let (b4, b5, at) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2), i.pointer.hover_pos()));
         let under = at.and_then(|pt| (0..2).find(|&i| self.pane_rects[i].contains(pt))).unwrap_or(side);
+        let nav = shell::take_nav();
+        let (b4, b5) = (b4 || nav == 1, b5 || nav == 2);
         if b4 { self.active = under; self.panes[under].go_back(&mut self.s, &self.bg); }
         if b5 { self.active = under; self.panes[under].go_forward(&mut self.s, &self.bg); }
 
