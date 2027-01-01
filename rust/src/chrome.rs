@@ -807,6 +807,14 @@ fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
     let hints: [(&str, &str, Option<Cmd>); 12] = [("F2", "Rename", Some(Cmd::Rename)), ("F3", "Open", Some(Cmd::Open)), (copy_key, "Copy", Some(Cmd::CopyOther)), ("F6", "Move", Some(Cmd::MoveOther)),
         ("F7", "New folder", Some(Cmd::NewFolder)), ("Ctrl+N", "New file", Some(Cmd::NewFile)), ("F8", "Delete", Some(Cmd::Delete)), ("Ctrl+`", "Terminal", Some(Cmd::Terminal)),
         ("Ctrl+H", "Hidden", Some(Cmd::ToggleHidden)), ("Ctrl+P", "One / two panes", None), ("Alt+P", "Preview", None), ("", "Transfers", None)];
+    // a message is about the folders it was said over: gone once either pane shows another
+    let here = (app.status.clone(), app.panes[0].dir().to_string(), app.panes[1].dir().to_string());
+    match ui.data(|d| d.get_temp::<(String, String, String)>(Id::new("statusat"))) {
+        Some(at) if at.0 == here.0 && at != here => app.status.clear(),
+        _ => ui.data_mut(|d| d.insert_temp(Id::new("statusat"), here)),
+    }
+    // its room on the line, up to 60 %: the last key hints make way for it
+    let room = if app.status.is_empty() { 60.0 } else { (ui.fonts(|f| f.layout_no_wrap(app.status.clone(), theme::ui_font(11.5), th.dim).size().x) + 20.0).clamp(60.0, (rect.width() * 0.6).max(60.0)) };
     let status = if app.status.is_empty() { app.panes[side].dir().replace(THIS_PC, "This PC") } else { app.status.clone() };
     let mut x = rect.left() + 4.0;
     for (i, (key, label, cmd)) in hints.into_iter().enumerate() {
@@ -815,7 +823,7 @@ fn bottom(app: &mut App, ui: &mut Ui, rect: Rect, acts: &mut Vec<Act>) {
             else { ui.fonts(|f| f.layout_no_wrap(key.to_string(), font.clone(), th.fg).size().x) + 4.0 };
         let lw = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), th.fg).size().x);
         let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(kw + lw + 12.0, rect.height() - 8.0));
-        if r.right() > rect.right() - 60.0 { break; }
+        if r.right() > rect.right() - room { break; }
         let tip = match label {
             "Copy" => if app.s.f5_copies { "Copy to the other pane (F5). Ctrl+R refreshes." } else { "Copy to the other pane (Ctrl+F5). F5 refreshes." },
             "New folder" => "New folder (F7 or Ctrl+Shift+N)", "New file" => "New file (Ctrl+N)", "One / two panes" => "One pane or two (Ctrl+P)",

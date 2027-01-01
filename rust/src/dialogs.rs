@@ -749,27 +749,8 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             let running = du.groups.is_none();
             // Esc stops a search; with none running, it closes
             if du.notice.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) { if running { dup_act = Some(DupAct::Stop); } else { esc_close = true; } }
-            // the places searched, then how they are compared
+            // the places searched, then how they are compared: the buttons take their room first, the folders are cut to the rest
             ui.horizontal(|ui| {
-                let names = if du.roots.len() == 1 { du.roots[0].to_string_lossy().into_owned() } else { du.roots.iter().map(|r| name_of(&r.to_string_lossy())).collect::<Vec<_>>().join("  \u{b7}  ") };
-                let mut job = egui::text::LayoutJob::default();
-                job.append(&names, 0.0, egui::TextFormat::simple(theme::semibold(14.0), th.veil(0xD0)));
-                job.append("  \u{E70D}", 0.0, egui::TextFormat::simple(theme::icons(10.0), muted(&th)));
-                let g = ui.painter().layout_job(job);
-                let (rect, resp) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 8.0), egui::Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}\n\nAdd a folder, or take one out", du.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
-                if resp.hovered() { ui.painter().rect_filled(rect, rad(&th, 5.0), th.veil(0x14)); }
-                ui.painter().galley(rect.min + egui::vec2(7.0, 4.0), g, th.veil(0xD0));
-                let menu = egui::Id::new("dupes-places");
-                if resp.clicked() { ui.memory_mut(|m| m.toggle_popup(menu)); }
-                egui::popup::popup_below_widget(ui, menu, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                    ui.set_min_width(260.0);
-                    for (i, f) in du.roots.iter().enumerate() {
-                        if ui.add_enabled(du.roots.len() > 1, egui::Button::new(format!("Take out  {}", f.to_string_lossy()))).clicked() { dup_act = Some(DupAct::TakeOut(i)); }
-                    }
-                    ui.separator();
-                    if ui.button("Add folder\u{2026}").clicked() { dup_act = Some(DupAct::Add); }
-                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if tab_with(ui, &th, None, if running { "Stop" } else { "Search again" }, true, egui::vec2(14.0, 6.0)).clicked() { dup_act = Some(if running { DupAct::Stop } else { DupAct::Search }); }
                     ui.add_space(14.0);
@@ -780,6 +761,29 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                         if i > 0 { ui.add_space(2.0); }
                         if tab_with(ui, &th, None, label, du.by == by, egui::vec2(10.0, 5.0)).on_hover_text(tip).clicked() && du.by != by { du.by = by; dup_act = Some(DupAct::Search); }
                     }
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let names = if du.roots.len() == 1 { du.roots[0].to_string_lossy().into_owned() } else { du.roots.iter().map(|r| name_of(&r.to_string_lossy())).collect::<Vec<_>>().join("  \u{b7}  ") };
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(&names, 0.0, egui::TextFormat::simple(theme::semibold(14.0), th.veil(0xD0)));
+                    job.append("  \u{E70D}", 0.0, egui::TextFormat::simple(theme::icons(10.0), muted(&th)));
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - 24.0).max(40.0));
+                    let g = ui.painter().layout_job(job);
+                    let (rect, resp) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 8.0), egui::Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}\n\nAdd a folder, or take one out", du.roots.iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")));
+                    if resp.hovered() { ui.painter().rect_filled(rect, rad(&th, 5.0), th.veil(0x14)); }
+                    ui.painter().galley(rect.min + egui::vec2(7.0, 4.0), g, th.veil(0xD0));
+                    let menu = egui::Id::new("dupes-places");
+                    if resp.clicked() { ui.memory_mut(|m| m.toggle_popup(menu)); }
+                    egui::popup::popup_below_widget(ui, menu, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                        ui.set_min_width(260.0);
+                        for (i, f) in du.roots.iter().enumerate() {
+                            if ui.add_enabled(du.roots.len() > 1, egui::Button::new(format!("Take out  {}", f.to_string_lossy()))).clicked() { dup_act = Some(DupAct::TakeOut(i)); }
+                        }
+                        ui.separator();
+                        if ui.button("Add folder\u{2026}").clicked() { dup_act = Some(DupAct::Add); }
+                    });
+                    });
                 });
             });
             ui.add_space(8.0);

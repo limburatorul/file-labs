@@ -451,7 +451,10 @@ fn crumbs(ui: &mut Ui, rect: Rect, p: &mut Pane, cx: &mut Cx) {
     let id = Id::new(("filter", p.side));
     let before = p.filter.clone();
     let right = if p.filter.is_empty() && p.search.is_none() { 24.0 } else { 44.0 };
-    let edit = egui::TextEdit::singleline(&mut p.filter).id(id).frame(false).font(theme::ui_font(12.0)).hint_text("Filter · Enter searches");
+    let room = fr.width() - 24.0 - right - 8.0; // egui draws a hint past the box's end, over the funnel
+    let hint = "Filter · Enter searches";
+    let hint = if ui.fonts(|f| f.layout_no_wrap(hint.into(), theme::ui_font(12.0), th.fg).size().x) > room { "Filter" } else { hint };
+    let edit = egui::TextEdit::singleline(&mut p.filter).id(id).frame(false).font(theme::ui_font(12.0)).hint_text(hint);
     let resp = ui.put(Rect::from_min_max(pos2(fr.left() + 24.0, fr.top()), pos2(fr.right() - right, fr.bottom())), edit);
     if p.filter_focus { resp.request_focus(); p.filter_focus = false; }
     if p.filter != before && p.search.is_none() { p.apply_filter(); }
@@ -798,7 +801,7 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
         if x > rect.left() && x < rect.right() { ui.painter().vline(x.round() + 0.5, rect.y_range(), Stroke::new(1.0_f32, th.veil(0x18))); }
     }
     if n == 0 {
-        let msg = if p.loading && !p.listed { "" } else if p.search.as_ref().is_some_and(|q| q.searching) { "Searching…" } else if p.shown.is_some() || p.search.is_some() { "Nothing matches" } else { "" }; // an empty folder says so in the footer
+        let msg = if p.loading && !p.listed { "" } else if p.search.as_ref().is_some_and(|q| q.searching) { "Searching…" } else if p.search.is_none() && p.filter.to_lowercase().contains("content:") { "Press Enter to search" } else if p.shown.is_some() || p.search.is_some() { "Nothing matches" } else { "" }; // an empty folder says so in the footer
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, theme::ui_font(13.0), th.faint);
     }
 
@@ -901,7 +904,12 @@ fn list(ui: &mut Ui, rect: Rect, cols: &Cols, p: &mut Pane, cx: &mut Cx) {
     if resp.secondary_clicked() { ui.data_mut(|d| d.insert_temp(row_id, hover.is_some())); }
     // inside an archive the app's own menu, Windows has nothing for its entries
     if cx.s.native_menu && p.archive.is_none() { if resp.secondary_clicked() { cx.acts.push(Act::Cmd(side, Cmd::NativeMenu)); } }
-    else { resp.context_menu(|ui| { let on_row = ui.data(|d| d.get_temp(row_id)).unwrap_or(false); let m = MenuState::of(ui, p, on_row, cx.s, cx.undo, cx.other_dir); menu(ui, side, &m, cx.ext, cx.acts) }); }
+    else { resp.context_menu(|ui| {
+        let on_row = ui.data(|d| d.get_temp(row_id)).unwrap_or(false);
+        let m = MenuState::of(ui, p, on_row, cx.s, cx.undo, cx.other_dir);
+        let h = ui.ctx().screen_rect().height() - 16.0; // taller than the window: it scrolls, no line is cut off
+        egui::ScrollArea::vertical().max_height(h).min_scrolled_height(h).show(ui, |ui| menu(ui, side, &m, cx.ext, cx.acts));
+    }); }
 }
 
 /// Settings → Middle-click autoscroll: a middle click on the list's empty space puts a round marker there, as in a
