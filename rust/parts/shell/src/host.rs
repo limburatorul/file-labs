@@ -450,6 +450,20 @@ pub fn keep_without_system_menu(h: isize) {
                     return LRESULT((msg == WM_APPCOMMAND) as isize);
                 }
             }
+            // winit answers any change of a Windows setting by putting the window back in Windows' own light or dark, and the
+            // glass behind a light theme turned dark grey until the theme was picked again: the theme's own is kept
+            WM_SETTINGCHANGE => {
+                #[link(name = "dwmapi")]
+                extern "system" {
+                    fn DwmGetWindowAttribute(h: isize, attr: u32, value: *mut u32, size: u32) -> i32;
+                    fn DwmSetWindowAttribute(h: isize, attr: u32, value: *const u32, size: u32) -> i32;
+                }
+                let mut dark = 0u32;
+                let known = DwmGetWindowAttribute(h.0 as isize, 20, &mut dark, 4) == 0; // DWMWA_USE_IMMERSIVE_DARK_MODE
+                let r = DefSubclassProc(h, msg, wp, lp);
+                if known { DwmSetWindowAttribute(h.0 as isize, 20, &dark, 4); }
+                return r;
+            }
             // signing out: a close of our own goes in the queue now, ahead of the end, so settings and tabs are saved
             WM_QUERYENDSESSION => if h.0 as isize == MAIN.load(Ordering::Relaxed) && !ENDING.swap(true, Ordering::Relaxed) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); },
             WM_NCLBUTTONUP if wp.0 == HTMAXBUTTON => {
