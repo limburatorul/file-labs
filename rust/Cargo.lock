@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "filelabs-rs"
-version = "2.0.25"
+version = "2.0.26"
 dependencies = [
  "chrono",
  "eframe",

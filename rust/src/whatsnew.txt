@@ -1,6 +1,12 @@
 # Every release's notes, newest first, shown by What's new (as File Labs' whatsnew.txt).
 # "## version | date | title", then the notes: "- " a point, a line in ** ** a heading, anything else a paragraph.
 
+## 2.0.26 | 2027-01-02 | Safer batch renames
+**Fixed**
+- Renaming several files at once could lose one of them. It took two files trading names in the same batch, and a later name in it that could not be used. File Labs then put the old names back one over the other, and said every name was back. Now no file is ever replaced while names are put back, and you are told if one could not get its old name.
+- If File Labs is closed or crashes in the middle of a batch rename, Ctrl+Z puts the old names back after the next start.
+- When an undo of a rename fails, for example because the old name is taken, File Labs says so and keeps it, so Ctrl+Z can try again. Before, it said Undone and forgot it.
+
 ## 2.0.25 | 2027-01-01 | Cards you can read, and columns of their own for each pane
 **New**
 - The cards under the panes show their figures inside the bar: on the drive, how much is used and how much is free; on the folder, the size of each kind of file in it. This is in the File Labs and macOS 27 themes.
