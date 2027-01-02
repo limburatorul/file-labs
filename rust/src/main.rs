@@ -482,7 +482,7 @@ impl App {
                 Msg::BinStatus(text) => self.d.bin_status(text),
                 Msg::Picked(path) => { self.s.bg_image = path; self.s.dirty = true; }
                 Msg::Remember(e, journal) => self.remember(e, journal),
-                Msg::Undone(e, left, gone, changed, error) => self.undone(e, left, gone, changed, error),
+                Msg::Undone(e, left, gone, changed, error, journal) => self.undone(e, left, gone, changed, error, journal),
             }
         }
         for p in &mut self.panes {

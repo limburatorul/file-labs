@@ -1,5 +1,6 @@
 //! What the commands do: open, copy and move (through the Ferry engine), delete, rename, new, archives, undo, the
 //! clipboard, drags in and out. Anything that touches the disk for more than a moment runs on a worker and answers with a `Msg`.
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -103,6 +104,7 @@ pub fn read_journal(file: &Path, suffix: &str) -> Option<UndoEntry> {
     let text = std::fs::read_to_string(file).ok()?;
     let mut lines = text.lines();
     let (kind, dest) = lines.next()?.split_once('\t')?;
+    if kind == "rename" { return read_rename_journal(lines, suffix); }
     let mv = kind == "move";
     let (mut items, mut dirs) = (Vec::new(), Vec::new());
     for l in lines {
@@ -142,31 +144,69 @@ pub fn read_journal(file: &Path, suffix: &str) -> Option<UndoEntry> {
     Some(UndoEntry { what: format!("{} of {}{suffix}", if mv { "move" } else { "copy" }, one.unwrap_or_else(|| format!("{} items", crate::pane_ui::group(n)))), steps, job: None })
 }
 
-/// Renames all at once, through temporary names, so names swapped among themselves never collide. On a failure the ones
-/// already done are put back; what could not be put back is returned (where it is now, the name it should have).
-pub fn rename_all(pairs: &[(String, String)]) -> Result<(), (String, Vec<(String, String)>)> {
-    let tmp: Vec<String> = pairs.iter().enumerate().map(|(i, (from, _))| join(&parent_of(from).unwrap_or_default(), &format!("~flr{}-{i}.tmp", std::process::id()))).collect();
-    let back = |upto: usize, at_to: usize| -> Vec<(String, String)> {
-        let mut lost = Vec::new();
-        for i in 0..upto { // those still on their temporary name, and those already on their new one
-            let now = if i < at_to { &pairs[i].1 } else { &tmp[i] };
-            if std::fs::rename(now, &pairs[i].0).is_err() { lost.push((now.clone(), pairs[i].0.clone())); }
+/// Where `rename_all` notes its names while it works: a new file each time, as the last one may still be about to go.
+fn rename_journal(dir: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    journal_dir(dir).join(format!("rename-{}-{}.txt", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// A batch rename File Labs was closed in: each item goes back from where it stopped. Until the line "named", items are on
+/// their old or temporary name; after it, on the temporary or new one; after "back", on the temporary or old one again.
+fn read_rename_journal(lines: std::str::Lines, suffix: &str) -> Option<UndoEntry> {
+    let (mut items, mut named) = (Vec::new(), false);
+    for l in lines {
+        match l.split('\t').collect::<Vec<_>>()[..] {
+            ["named"] => named = true,
+            ["back"] => named = false,
+            [from, tmp, to, stamp] => if let Ok(stamp) = stamp.parse::<i64>() { items.push((from, tmp, to, stamp)); },
+            _ => {}
         }
-        lost
+    }
+    let exists = |p: &str| Path::new(p).exists();
+    let steps: Vec<Step> = items.into_iter().filter_map(|(from, tmp, to, stamp)| {
+        // neither on its temporary name nor on its old one: it couldn't leave the new one on the way back
+        let now = if exists(tmp) { tmp } else if (named || !exists(from)) && exists(to) { to } else { return None };
+        Some(Step { kind: StepKind::Rename, path: now.into(), to: from.into(), stamp })
+    }).collect();
+    (!steps.is_empty()).then(|| UndoEntry { what: format!("rename of {}{suffix}", plural(steps.len(), "item")), steps, job: None })
+}
+
+/// Renames all at once, through temporary names, so names swapped among themselves never collide. On a failure the ones
+/// already done are put back, through temporary names too; what could not be put back is returned (where it is now, the
+/// name it should have). No step replaces a file that is there (`ferry::move_back` fails instead, `std::fs::rename` doesn't).
+/// `journal` is written before the first rename, for `load_undo` if File Labs stops halfway; the caller deletes it once
+/// its undo history is saved.
+pub fn rename_all(pairs: &[(String, String)], journal: &Path) -> Result<(), (String, Vec<(String, String)>)> {
+    // never the same temporary name twice: an item an earlier failure left on one may still be there
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp: Vec<String> = pairs.iter().map(|(from, _)| join(&parent_of(from).unwrap_or_default(), &format!("~flr{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))).collect();
+    let mv = |from: &str, to: &str| ferry::move_back(Path::new(from), Path::new(to));
+    let mut out = String::from("rename\t\n");
+    for ((from, to), tmp) in pairs.iter().zip(&tmp) { out += &format!("{from}\t{tmp}\t{to}\t{}\n", ferry::stamp(Path::new(from))); }
+    if let Some(d) = journal.parent() { let _ = std::fs::create_dir_all(d); }
+    // without it (a full or read-only disk) the rename still goes on: only the way back after a crash is missing
+    let log = std::fs::File::create(journal).and_then(|mut f| f.write_all(out.as_bytes()).map(|_| f)).ok();
+    let note = |line: &str| if let Some(mut f) = log.as_ref() { let _ = writeln!(f, "{line}"); };
+    let back = |upto: usize, at_to: usize| -> Vec<(String, String)> {
+        // those already on their new name leave it first: it may be the old name of another
+        let now: Vec<&String> = (0..upto).map(|i| if i < at_to && mv(&pairs[i].1, &tmp[i]).is_err() { &pairs[i].1 } else { &tmp[i] }).collect();
+        note("back");
+        now.into_iter().zip(pairs).filter(|(now, (from, _))| mv(now, from).is_err()).map(|(now, (from, _))| (now.clone(), from.clone())).collect()
     };
     for (i, (from, _)) in pairs.iter().enumerate() {
-        if let Err(e) = std::fs::rename(from, &tmp[i]) { return Err((format!("{}: {e}", name_of(from)), back(i, 0))); }
+        if let Err(e) = mv(from, &tmp[i]) { return Err((format!("{}: {e}", name_of(from)), back(i, 0))); }
     }
+    note("named");
     for (i, (from, to)) in pairs.iter().enumerate() {
         let taken = Path::new(to).exists() && !from.eq_ignore_ascii_case(to);
-        let r = if taken { Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the name is taken")) } else { std::fs::rename(&tmp[i], to) };
+        let r = if taken { Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the name is taken")) } else { mv(&tmp[i], to) };
         if let Err(e) = r { return Err((format!("{}: {e}", name_of(to)), back(pairs.len(), i))); }
     }
     Ok(())
 }
 
 /// Undoes the steps, off the UI thread. Returns what is left to try again, and the notes for the status line.
-fn run_undo(steps: Vec<Step>) -> (Vec<Step>, usize, usize, Option<String>) {
+fn run_undo(steps: Vec<Step>, journal: &Path) -> (Vec<Step>, usize, usize, Option<String>) {
     shell::com_init_sta();
     let (mut left, mut gone, mut changed, mut error) = (Vec::new(), 0, 0, None::<String>);
     let exists = |p: &str| Path::new(p).exists();
@@ -176,8 +216,12 @@ fn run_undo(steps: Vec<Step>) -> (Vec<Step>, usize, usize, Option<String>) {
         if moved_on { changed += 1; }
         !moved_on
     }).collect();
-    let renames: Vec<(String, String)> = ready.iter().filter(|s| s.kind == StepKind::Rename && exists(&s.path)).map(|s| (s.path.clone(), s.to.clone())).collect();
-    if !renames.is_empty() { if let Err((e, lost)) = rename_all(&renames) { left.extend(lost.iter().map(|(now, want)| step(StepKind::Rename, now, want))); error.get_or_insert(e); } }
+    let renames: Vec<&Step> = ready.iter().filter(|s| s.kind == StepKind::Rename && exists(&s.path)).collect();
+    let pairs: Vec<(String, String)> = renames.iter().map(|s| (s.path.clone(), s.to.clone())).collect();
+    if !pairs.is_empty() { if let Err((e, lost)) = rename_all(&pairs, journal) { // none has its old name yet: all are tried again, from where each is now
+        left.extend(renames.iter().map(|s| lost.iter().find(|(_, want)| *want == s.path).map_or_else(|| (*s).clone(), |(now, _)| step(StepKind::Rename, now, &s.to))));
+        error.get_or_insert(e);
+    } }
     for s in ready.iter().filter(|s| s.kind == StepKind::Restore) {
         if !exists(&s.to) { gone += 1; continue; } // emptied from the bin: nothing left to bring back
         if let Err(e) = shell::bin_restore(std::slice::from_ref(&s.to)) { left.push(s.clone()); error.get_or_insert(e); }
@@ -910,16 +954,17 @@ impl App {
     pub fn rename_many(&mut self, dir: &str, pairs: Vec<(String, String)>) {
         let pairs: Vec<(String, String)> = pairs.into_iter().filter(|(a, b)| a != b).map(|(a, b)| (join(dir, &a), join(dir, &b))).collect();
         if pairs.is_empty() { return; }
-        match rename_all(&pairs) {
+        let journal = rename_journal(&self.s.dir);
+        match rename_all(&pairs, &journal) {
             Ok(()) => {
                 let steps = pairs.iter().map(|(from, to)| step(StepKind::Rename, to, from)).collect();
-                self.remember(UndoEntry { what: format!("rename of {}", plural(pairs.len(), "item")), steps, job: None }, None);
+                self.remember(UndoEntry { what: format!("rename of {}", plural(pairs.len(), "item")), steps, job: None }, Some(journal));
                 self.say(format!("{} renamed", plural(pairs.len(), "item")));
             }
-            Err((e, lost)) if lost.is_empty() => self.inform("Rename", format!("{e}\n\nEvery name was put back as it was.")),
+            Err((e, lost)) if lost.is_empty() => { let _ = std::fs::remove_file(&journal); self.inform("Rename", format!("{e}\n\nEvery name was put back as it was.")); }
             Err((e, lost)) => {
                 let n = lost.len(); // some couldn't get their old name back: Ctrl+Z tries again
-                self.remember(UndoEntry { what: format!("rename of {}", plural(n, "item")), steps: lost.iter().map(|(now, want)| step(StepKind::Rename, now, want)).collect(), job: None }, None);
+                self.remember(UndoEntry { what: format!("rename of {}", plural(n, "item")), steps: lost.iter().map(|(now, want)| step(StepKind::Rename, now, want)).collect(), job: None }, Some(journal));
                 self.inform("Rename", format!("{e}\n\n{} couldn't get their old name back, for example \u{201c}{}\u{201d}. Ctrl+Z tries again.", plural(n, "item"), name_of(&lost[0].0)));
             }
         }
@@ -972,18 +1017,19 @@ impl App {
         let Some(e) = at.filter(|&i| i < self.undo.len()).map(|i| self.undo.remove(i)) else { self.say("Nothing to undo"); return };
         self.undoing = true;
         self.say(format!("Undoing {}\u{2026}", e.what));
-        let bg = self.bg.clone();
-        std::thread::spawn(move || { let (left, gone, changed, error) = run_undo(e.steps.clone()); bg.send(Msg::Undone(e, left, gone, changed, error)); });
+        let (bg, journal) = (self.bg.clone(), rename_journal(&self.s.dir));
+        std::thread::spawn(move || { let (left, gone, changed, error) = run_undo(e.steps.clone(), &journal); bg.send(Msg::Undone(e, left, gone, changed, error, journal)); });
     }
 
-    pub fn undone(&mut self, e: UndoEntry, left: Vec<Step>, gone: usize, changed: usize, error: Option<String>) {
+    pub fn undone(&mut self, e: UndoEntry, left: Vec<Step>, gone: usize, changed: usize, error: Option<String>, journal: PathBuf) {
         self.undoing = false;
         let partly = !left.is_empty();
         let (what, all) = (e.what.clone(), e.steps.len());
+        let none = left.len() + changed >= all;
         if partly { self.undo.push(UndoEntry { steps: left, ..e }); }
-        self.save_undo(None);
+        self.save_undo(Some(journal));
         let notes: Vec<String> = [(gone, "no longer in the Recycle Bin"), (changed, "changed since, left alone")].iter().filter(|(n, _)| *n > 0).map(|(n, t)| format!("{n} {t}")).collect();
-        self.say(format!("{}{}{}", if changed == all { format!("Not undone: {what}") } else if partly { format!("Partly undone: {what}. Ctrl+Z tries the rest") } else { format!("Undone: {what}") },
+        self.say(format!("{}{}{}", if changed == all { format!("Not undone: {what}") } else if partly && none { format!("Not undone: {what}. Ctrl+Z tries again") } else if partly { format!("Partly undone: {what}. Ctrl+Z tries the rest") } else { format!("Undone: {what}") },
             if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) }, match (&error, partly) { (Some(e), true) => format!(": {e}"), _ => String::new() }));
         self.bg.send(Msg::RefreshAll);
     }
@@ -1146,13 +1192,13 @@ mod tests {
         std::fs::write(p("a.txt"), "a").unwrap();
         std::fs::write(p("b.txt"), "bb").unwrap();
         // two files swap names: no step may land on a name still in use
-        rename_all(&[(p("a.txt"), p("b.txt")), (p("b.txt"), p("a.txt"))]).unwrap();
+        rename_all(&[(p("a.txt"), p("b.txt")), (p("b.txt"), p("a.txt"))], &dir.join("j.txt")).unwrap();
         assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "bb");
         let e = UndoEntry { what: "rename of 2 items".into(), steps: vec![step(StepKind::Rename, &p("b.txt"), &p("a.txt")), step(StepKind::Rename, &p("a.txt"), &p("b.txt"))], job: None };
         write_undo(&dir, &[e]).unwrap();
         let back = load_undo(&dir);
         assert_eq!(back.len(), 1);
-        let (left, _, changed, _) = run_undo(back[0].steps.clone());
+        let (left, _, changed, _) = run_undo(back[0].steps.clone(), &dir.join("j.txt"));
         assert!(left.is_empty() && changed == 0);
         assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "a");
         // a journal left by a transfer that never finished comes back as an entry, and goes once read
@@ -1163,8 +1209,71 @@ mod tests {
         assert_eq!(back.last().unwrap().steps[0].kind, StepKind::Move);
         assert!(std::fs::read_dir(journal_dir(&dir)).unwrap().next().is_none());
         // something put in its place since is left alone
-        let (left, _, changed, _) = run_undo(back.last().unwrap().steps.clone());
+        let (left, _, changed, _) = run_undo(back.last().unwrap().steps.clone(), &dir.join("j.txt"));
         assert!(left.is_empty() && changed == 1 && Path::new(&p("a.txt")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_rename_puts_swapped_names_back() {
+        let dir = std::env::temp_dir().join(format!("flr-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        for n in ["a", "b", "c", "taken"] { std::fs::write(p(n), n).unwrap(); }
+        // a and b have swapped names by the time c fails: neither may land on the other on the way back
+        let (_, lost) = rename_all(&[(p("a"), p("b")), (p("b"), p("a")), (p("c"), p("taken"))], &journal_dir(&dir).join("r.txt")).unwrap_err();
+        assert!(lost.is_empty());
+        for n in ["a", "b", "c", "taken"] { assert_eq!(std::fs::read_to_string(p(n)).unwrap(), n); }
+        assert!(load_undo(&dir).is_empty()); // its journal has nothing to put back
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().is_file()).count(), 4 + 1); // and undo.txt: nothing left on a temporary name
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_cut_short_is_undone_after_a_restart() {
+        // stopped: 0 with a alone on its temporary name, 1 with b still on its own, 2 once all had their new names
+        for stop in 0..3 {
+            let dir = std::env::temp_dir().join(format!("flr-cutshort-{}-{stop}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+            for n in ["a", "b"] { std::fs::write(p(n), n).unwrap(); }
+            let journal = rename_journal(&dir);
+            rename_all(&[(p("a"), p("b")), (p("b"), p("a"))], &journal).unwrap();
+            let text = std::fs::read_to_string(&journal).unwrap();
+            let tmp: Vec<&str> = text.lines().skip(1).filter_map(|l| l.split('\t').nth(1)).collect();
+            if stop == 0 {
+                std::fs::rename(p("b"), tmp[0]).unwrap();
+                std::fs::rename(p("a"), p("b")).unwrap();
+                std::fs::write(&journal, text.replace("named\n", "")).unwrap();
+            }
+            if stop == 1 { std::fs::rename(p("a"), tmp[1]).unwrap(); }
+            let back = load_undo(&dir);
+            assert_eq!((back.len(), back[0].steps.len()), (1, if stop == 0 { 1 } else { 2 }));
+            assert!(back[0].what.ends_with("(interrupted)") && !journal.exists());
+            let (left, _, changed, _) = run_undo(back[0].steps.clone(), &rename_journal(&dir));
+            assert!(left.is_empty() && changed == 0);
+            for n in ["a", "b"] { assert_eq!(std::fs::read_to_string(p(n)).unwrap(), n); }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_rename_that_cannot_be_undone_yet_is_kept() {
+        let dir = std::env::temp_dir().join(format!("flr-undo-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        std::fs::write(p("new"), "mine").unwrap();
+        std::fs::write(p("old"), "other").unwrap(); // somebody took the old name since
+        let (left, _, _, error) = run_undo(vec![step(StepKind::Rename, &p("new"), &p("old"))], &rename_journal(&dir));
+        assert!(error.is_some() && left.len() == 1);
+        assert_eq!(std::fs::read_to_string(p("old")).unwrap(), "other");
+        std::fs::remove_file(p("old")).unwrap();
+        let (left, _, _, error) = run_undo(left, &rename_journal(&dir));
+        assert!(error.is_none() && left.is_empty());
+        assert_eq!(std::fs::read_to_string(p("old")).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1183,7 +1292,7 @@ mod tests {
         let e = read_journal(&journal, "").unwrap();
         assert_eq!(e.steps.len(), 1);
         std::fs::write(p("proj\\sub\\mine.txt"), "later").unwrap();
-        let (left, _, changed, _) = run_undo(e.steps);
+        let (left, _, changed, _) = run_undo(e.steps, &dir.join("k.txt"));
         assert!(left.is_empty() && changed == 1 && Path::new(&p("proj\\one.txt")).exists());
         // the journal read only after that (File Labs was closed): the copies one by one, never the added file
         let e = read_journal(&journal, "").unwrap();
